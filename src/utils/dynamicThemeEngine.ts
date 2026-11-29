@@ -195,8 +195,8 @@ export const VERSION_WALLPAPER_PRESETS: VersionWallpaperPreset[] = [
   {
     versionKey: 'V9.0',
     major: 9,
-    title: 'Arwana Bestari',
-    fullLabel: 'V9.0 Arwana Bestari',
+    title: 'Ikan Belida Bestari',
+    fullLabel: 'V9.0 Ikan Belida Bestari',
     faunaName: 'Ing Ngarsa Sung Tuladha (Keteladanan)',
     visualElements: 'Kearifan supervisi klinis Kepala Sekolah dan Pengawas berbasis data jurnal serta ketuntasan belajar.',
     lightingMood: 'Cahaya pantulan air jernih biru safir keteladanan bestari',
@@ -435,8 +435,8 @@ export const VERSION_WALLPAPER_PRESETS: VersionWallpaperPreset[] = [
   {
     versionKey: 'V21.0',
     major: 21,
-    title: 'Sanca Bertalenta',
-    fullLabel: 'V21.0 Sanca Bertalenta',
+    title: 'Uwok Bertalenta',
+    fullLabel: 'V21.0 Uwok Bertalenta',
     faunaName: 'Menghargai Kodrat Alam Anak',
     visualElements: 'Pemetaan bakat unik dan kecerdasan majemuk siswa selama 6 tahun masa SD menuju jenjang pendidikan berikutnya.',
     lightingMood: 'Cahaya pagi segar bernuansa hijau daun muda dan jade penuh talenta',
