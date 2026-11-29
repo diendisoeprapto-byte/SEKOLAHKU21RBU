@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="serbuBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#E11D48" />
+      <stop offset="100%" stop-color="#9F1239" />
+    </linearGradient>
+    <linearGradient id="goldAccent" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FDE047" />
+      <stop offset="100%" stop-color="#F59E0B" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#serbuBg)" />
+  <circle cx="256" cy="256" r="184" fill="#FFFFFF" fill-opacity="0.12" />
+  <path d="M256 92 L386 156 L386 276 C386 352 330 404 256 428 C182 404 126 352 126 276 L126 156 Z" fill="#FFFFFF" />
+  <path d="M256 118 L360 169 L360 272 C360 334 314 378 256 399 C198 378 152 334 152 272 L152 169 Z" fill="url(#serbuBg)" />
+  <path d="M256 146 L278 202 L338 202 L290 236 L308 292 L256 258 L204 292 L222 236 L174 202 L234 202 Z" fill="url(#goldAccent)" />
+  <rect x="176" y="314" width="160" height="44" rx="14" fill="#FFFFFF" />
+  <text x="256" y="344" font-family="Arial, Helvetica, sans-serif" font-size="28" font-weight="900" fill="#BE123C" text-anchor="middle">SERBU 21</text>
+</svg>

@@ -5,6 +5,7 @@ import { ACADEMIC_YEARS, CLASSES_LIST } from '../utils/storage';
 import { getDynamicThemeLocal } from '../utils/dynamicThemeEngine';
 import { useLiveLocation } from '../utils/liveLocation';
 import { LiveLocationModal } from './modals/LiveLocationModal';
+import { PWAInstallButton } from './pwa/PWAInstallButton';
 
 interface Props {
   profile: SchoolProfile;
@@ -268,28 +269,31 @@ export const Header: React.FC<Props> = ({
           {/* Stack: Location Badge (Above) & User Profile Button (Below) */}
           <div className="flex flex-col items-end gap-1.5">
             {!isStudentTakingExam && (
-              <button
-                type="button"
-                onClick={() => setIsLocationModalOpen(true)}
-                className="group flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-white transition cursor-pointer text-[11px] font-bold shadow-2xs active:scale-95"
-                title="Klik untuk melihat detail GPS Live, koordinat presisi, dan jadwal sholat realtime"
-              >
-                <span className="relative flex h-2 w-2">
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                  <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-300"></span>
-                </span>
-                <MapPin className="w-3 h-3 text-yellow-300 group-hover:scale-110 transition shrink-0" />
-                <span className="truncate max-w-[120px] sm:max-w-[160px] font-semibold text-white">
-                  {location.locationName}
-                </span>
-                <span className="hidden sm:inline text-[9px] bg-black/25 px-1.5 py-0.5 rounded font-mono text-yellow-200">
-                  {location.activePrayer
-                    ? `Sholat ${location.activePrayer}`
-                    : location.nextPrayer
-                    ? `${location.nextPrayer.name} ${location.nextPrayer.time}`
-                    : 'Live'}
-                </span>
-              </button>
+              <div className="flex items-center gap-1.5">
+                <PWAInstallButton variant="header" />
+                <button
+                  type="button"
+                  onClick={() => setIsLocationModalOpen(true)}
+                  className="group flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-white transition cursor-pointer text-[11px] font-bold shadow-2xs active:scale-95"
+                  title="Klik untuk melihat detail GPS Live, koordinat presisi, dan jadwal sholat realtime"
+                >
+                  <span className="relative flex h-2 w-2">
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                    <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-300"></span>
+                  </span>
+                  <MapPin className="w-3 h-3 text-yellow-300 group-hover:scale-110 transition shrink-0" />
+                  <span className="truncate max-w-[120px] sm:max-w-[160px] font-semibold text-white">
+                    {location.locationName}
+                  </span>
+                  <span className="hidden sm:inline text-[9px] bg-black/25 px-1.5 py-0.5 rounded font-mono text-yellow-200">
+                    {location.activePrayer
+                      ? `Sholat ${location.activePrayer}`
+                      : location.nextPrayer
+                      ? `${location.nextPrayer.name} ${location.nextPrayer.time}`
+                      : 'Live'}
+                  </span>
+                </button>
+              </div>
             )}
 
             {/* User Profile */}
@@ -469,6 +473,13 @@ export const Header: React.FC<Props> = ({
                         </button>
                       );
                     })()}
+
+                    {!isStudentTakingExam && (
+                      <PWAInstallButton
+                        variant="dropdown"
+                        onActionComplete={() => setIsUserMenuOpen(false)}
+                      />
+                    )}
 
                     {isAdminAccess && (
                       <div className="my-1 border-t border-slate-100" />

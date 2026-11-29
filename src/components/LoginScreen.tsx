@@ -37,6 +37,7 @@ import {
   checkAndBumpAppVersionCache,
 } from '../utils/appVersion';
 import { ChangelogModal } from './ChangelogModal';
+import { PWAInstallButton } from './pwa/PWAInstallButton';
 import schoolIllustration from '../assets/images/school_education_illustration_1795173778080.jpg';
 
 interface Props {
@@ -622,19 +623,22 @@ export const LoginScreen: React.FC<Props> = ({
           </form>
         </div>
 
-        {/* Bottom Footer + Interactive Version Badge */}
+        {/* Bottom Footer + Interactive Version Badge & PWA Install */}
         <div className="pt-4 border-t border-slate-200 flex flex-col items-center gap-2.5 text-center">
-          <button
-            type="button"
-            onClick={() => setShowChangelogModal(true)}
-            className="group inline-flex items-center gap-2 px-3.5 py-1.5 rounded-xl bg-white hover:bg-rose-50 border border-slate-200 hover:border-rose-300 text-xs font-semibold text-slate-700 hover:text-rose-700 transition cursor-pointer shadow-2xs active:scale-95"
-          >
-            <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0 group-hover:ring-4 group-hover:ring-emerald-100 transition-all" aria-hidden="true" />
-            <Info className="w-3.5 h-3.5 text-slate-400 group-hover:text-rose-600 transition" />
-            <span className="font-mono text-slate-800 group-hover:text-rose-700">
-              {APP_VERSION_FOOTER_TEXT}
-            </span>
-          </button>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowChangelogModal(true)}
+              className="group inline-flex items-center gap-2 px-3.5 py-1.5 rounded-xl bg-white hover:bg-rose-50 border border-slate-200 hover:border-rose-300 text-xs font-semibold text-slate-700 hover:text-rose-700 transition cursor-pointer shadow-2xs active:scale-95"
+            >
+              <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0 group-hover:ring-4 group-hover:ring-emerald-100 transition-all" aria-hidden="true" />
+              <Info className="w-3.5 h-3.5 text-slate-400 group-hover:text-rose-600 transition" />
+              <span className="font-mono text-slate-800 group-hover:text-rose-700">
+                {APP_VERSION_FOOTER_TEXT}
+              </span>
+            </button>
+            <PWAInstallButton variant="login" />
+          </div>
 
           <footer className="text-[11px] font-semibold text-slate-500 tracking-wide space-y-0.5">
             <div>SERBU 21 (Sistem Edukasi, Rapor, dan Basis Data Utama) • SDN Rawa Badak Utara 21</div>

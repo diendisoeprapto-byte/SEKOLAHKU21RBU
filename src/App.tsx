@@ -93,6 +93,7 @@ import { ChangePasswordModal } from './components/modals/ChangePasswordModal';
 import { AdminProfilePhotoModal } from './components/modals/AdminProfilePhotoModal';
 import { OwnershipCertificateModal } from './components/modals/OwnershipCertificateModal';
 import { ChangelogModal } from './components/ChangelogModal';
+import { OfflineIndicator } from './components/pwa/PWAInstallButton';
 import { APP_VERSION_FOOTER_TEXT, checkAndBumpAppVersionCache } from './utils/appVersion';
 import {
   _CREATOR_SIGNATURE_ENDI_DILANESA,
@@ -2103,6 +2104,7 @@ export default function App() {
           />
         </div>
       )}
+      <OfflineIndicator />
     </div>
   );
 }

@@ -1,0 +1,33 @@
+{
+  "id": "/",
+  "name": "SERBU 21 — SDN Rawa Badak Utara 21",
+  "short_name": "SERBU 21",
+  "description": "Sistem Edukasi, Rapor, dan Basis Data Utama SDN Rawa Badak Utara 21 (Kurikulum Merdeka, e-Rapor, Absensi, CBT, dan 7 Kebiasaan).",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "lang": "id",
+  "theme_color": "#E11D48",
+  "background_color": "#FFFDF9",
+  "icons": [
+    {
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}
