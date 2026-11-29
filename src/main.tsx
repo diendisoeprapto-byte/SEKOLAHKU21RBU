@@ -12,8 +12,10 @@ import { registerSW } from 'virtual:pwa-register';
 import App from './App.tsx';
 import './index.css';
 import { verifySystemOwnershipIntegrity } from './utils/ownershipWatermark';
+import { restoreSavedCustomPwaIcon } from './utils/pwaIconGenerator';
 
 verifySystemOwnershipIntegrity();
+restoreSavedCustomPwaIcon();
 
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
   registerSW({

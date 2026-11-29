@@ -39,6 +39,7 @@ import {
   Package,
   Globe,
   Palette,
+  Info,
 } from 'lucide-react';
 import {
   ActiveExamHeaderStatus,
@@ -49,6 +50,7 @@ import {
   isAbkExcludedFromTka,
 } from '../types';
 import { isEndiSoepraptoUser } from '../utils/sarahAttachments';
+import { APP_VERSION_FOOTER_TEXT } from '../utils/appVersion';
 
 export const canAccessLearningAdmin = (user: ActiveUser, profile?: SchoolProfile): boolean => {
   if (user.role === 'siswa') return false;
@@ -115,6 +117,7 @@ interface Props {
   activeExamStatus?: ActiveExamHeaderStatus | null;
   onLogout?: () => void;
   isExamActive?: boolean;
+  onOpenChangelog?: () => void;
 }
 
 export const Sidebar: React.FC<Props> = ({
@@ -130,6 +133,7 @@ export const Sidebar: React.FC<Props> = ({
   activeExamStatus,
   onLogout,
   isExamActive = false,
+  onOpenChangelog,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
@@ -1098,6 +1102,22 @@ export const Sidebar: React.FC<Props> = ({
               </button>
             )}
           </nav>
+        )}
+
+        {onOpenChangelog && (
+          <div className="pt-3 mt-3 border-t border-slate-200/80">
+            <button
+              type="button"
+              onClick={onOpenChangelog}
+              className="w-full px-3 py-2 rounded-xl bg-slate-50 hover:bg-rose-50 border border-slate-200 hover:border-rose-300 text-[11px] font-mono font-bold text-slate-700 hover:text-rose-700 flex items-center justify-between gap-2 transition cursor-pointer"
+            >
+              <span className="flex items-center gap-1.5 truncate">
+                <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+                <span className="truncate">{APP_VERSION_FOOTER_TEXT}</span>
+              </span>
+              <Info className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+            </button>
+          </div>
         )}
       </div>
     </aside>

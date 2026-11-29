@@ -52,6 +52,7 @@ import {
 import { getActiveSchoolNpsn } from '../utils/examAnswerKeyFirestore';
 import { setCachedLoginAppearanceUrl } from '../utils/authSession';
 import { APP_VERSION } from '../utils/appVersion';
+import { PwaIconGeneratorPanel } from './pwa/PwaIconGeneratorPanel';
 
 interface Props {
   profile: SchoolProfile;
@@ -1042,6 +1043,16 @@ export const DynamicThemeStudio: React.FC<Props> = ({
           </div>
         )}
       </div>
+
+      {/* Generator & Ekspor Ikon PWA SERBU 21 (SVG + 4 PNG Canvas Exports + Manifest Snippets) */}
+      <PwaIconGeneratorPanel
+        showToast={showToast}
+        activeThemePrimary={activeScheme?.primary}
+        activeThemeSecondary={activeScheme?.secondary}
+        activeThemeAccent={activeScheme?.accent}
+        activeWallpaperUrl={activeWallpaperSrc}
+        schoolLogoUrl={profile.logoSekolahUrl}
+      />
     </section>
   );
 };

@@ -1,11 +1,12 @@
 import React, { useMemo, useEffect, useState, useRef } from 'react';
-import { Menu, Calendar, Clock, GraduationCap, Power, KeyRound, Lock, Camera, MapPin, Compass, ChevronDown, Palette, Sun, Moon } from 'lucide-react';
+import { Menu, Calendar, Clock, GraduationCap, Power, KeyRound, Lock, Camera, MapPin, Compass, ChevronDown, Palette, Sun, Moon, Info } from 'lucide-react';
 import { SchoolProfile, ActiveUser, ActiveExamHeaderStatus, hasAdminMenuAccess } from '../types';
 import { ACADEMIC_YEARS, CLASSES_LIST } from '../utils/storage';
 import { getDynamicThemeLocal } from '../utils/dynamicThemeEngine';
 import { useLiveLocation } from '../utils/liveLocation';
 import { LiveLocationModal } from './modals/LiveLocationModal';
 import { PWAInstallButton } from './pwa/PWAInstallButton';
+import { APP_VERSION, APP_VERSION_CODENAME } from '../utils/appVersion';
 
 interface Props {
   profile: SchoolProfile;
@@ -23,6 +24,7 @@ interface Props {
   isExamActive?: boolean;
   onOpenThemeStudio?: () => void;
   onToggleThemeMode?: () => void;
+  onOpenChangelog?: () => void;
 }
 
 export const Header: React.FC<Props> = ({
@@ -41,6 +43,7 @@ export const Header: React.FC<Props> = ({
   isExamActive = false,
   onOpenThemeStudio,
   onToggleThemeMode,
+  onOpenChangelog,
 }) => {
   const [isLocationModalOpen, setIsLocationModalOpen] = useState(false);
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
@@ -159,6 +162,20 @@ export const Header: React.FC<Props> = ({
                 <span className="bg-yellow-300 text-slate-900 text-[10px] font-extrabold px-2.5 py-0.5 rounded-full uppercase">
                   {activeUser.role}
                 </span>
+                {onOpenChangelog && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenChangelog();
+                    }}
+                    className="bg-white/15 hover:bg-white/25 text-white border border-white/30 text-[10px] font-mono font-bold px-2 py-0.5 rounded-full inline-flex items-center gap-1 transition cursor-pointer"
+                    title={`Lihat Catatan Pembaruan ${APP_VERSION} (${APP_VERSION_CODENAME})`}
+                  >
+                    <Info className="w-3 h-3 text-yellow-300" />
+                    <span>{APP_VERSION}</span>
+                  </button>
+                )}
               </div>
               <p className="text-xs text-rose-100">
                 Sistem Edukasi, Rapor, dan Basis Data Utama • {profile.provinsi} • Kurikulum Merdeka

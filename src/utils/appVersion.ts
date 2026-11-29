@@ -29,6 +29,16 @@ export interface ChangelogVersionItem {
 
 export const CHANGELOG_DATA: ChangelogVersionItem[] = [
   {
+    version: 'v5.7.0',
+    date: '29 November 2026',
+    title: 'Pembaruan Rilis v5.7.0: Analisis Indikator 7 Kebiasaan, Evaluasi Siswa Terbaik & Generator Ikon PWA',
+    highlights: [
+      'Menambahkan analisis otomatis indikator 7 Kebiasaan Anak Indonesia Hebat ke dalam 3 kategori mutu (Sangat Baik ≥ 80%, Baik 60–79%, dan Kurang / Masih Perlu Ditingkatkan < 60%) beserta grafik keberhasilan.',
+      'Menambahkan evaluasi otomatis Siswa Absensi Terbaik dan Siswa dengan 7 Kebiasaan Terbaik di rekapitulasi kelas beserta aturan tie-breaker dan ambang batas yang bisa diatur.',
+      'Menambahkan aset & utilitas ekspor Ikon PWA SERBU 21 (192x192, 512x512, maskable, dan apple-touch-icon) bertema biru tua, aurora cyan, dan aksen emas yang selaras dengan wallpaper SERBU 21.',
+    ],
+  },
+  {
     version: 'v5.6.0',
     date: '29 November 2026',
     title: 'Pembaruan Roadmap 26 Versi Karakter Pendidikan & Pemindahan Sakelar Mode ke Pengaturan',

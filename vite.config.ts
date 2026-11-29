@@ -14,11 +14,11 @@ export default defineConfig(() => {
         // Gunakan public/manifest.json sebagai single source of truth agar kompatibel & bisa di-install langsung
         manifest: false,
         includeAssets: [
-          'icon.svg',
-          'apple-touch-icon.png',
-          'pwa-192x192.png',
-          'pwa-512x512.png',
-          'pwa-maskable-512x512.png',
+          'icon-serbu21.svg',
+          'apple-touch-icon-180x180.png',
+          'icon-192x192.png',
+          'icon-512x512.png',
+          'icon-512x512-maskable.png',
           'assets/sarah-avatar-standard.png',
         ],
         workbox: {

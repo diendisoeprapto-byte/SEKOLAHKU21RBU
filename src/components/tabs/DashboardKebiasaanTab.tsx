@@ -100,6 +100,7 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
   const [habitSortOrder, setHabitSortOrder] = useState<'desc' | 'asc'>('desc');
   const [habitCategoryFilter, setHabitCategoryFilter] = useState<'semua' | HabitCategoryKey>('semua');
   const [rankingBasisMode, setRankingBasisMode] = useState<'hari_lapor' | 'kaldik'>('hari_lapor');
+  const [useMockPreviewFallback, setUseMockPreviewFallback] = useState<boolean>(true);
 
   // Filters
   const [selectedClassFilter, setSelectedClassFilter] = useState<string>('Semua Kelas');
@@ -204,9 +205,68 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
     return reports.filter((item) => isDateInSemester(item.tanggal, activeYear, activeSemester));
   }, [reports, activeYear, activeSemester]);
 
+  const mockPreviewReports = useMemo<KebiasaanReportItem[]>(() => {
+    const baseYm = getDefaultMonthForSemester(activeYear, activeSemester, todayStr);
+    const dates = [`${baseYm}-02`, `${baseYm}-03`, `${baseYm}-04`, `${baseYm}-05`, `${baseYm}-06`];
+    const sourceStudents =
+      students.length > 0
+        ? students.slice(0, 12)
+        : [
+            { id: 'mock_1', nama: 'Ahmad Faiz Pratama', kelas: 'Kelas 6A' },
+            { id: 'mock_2', nama: 'Siti Rahma Azzahra', kelas: 'Kelas 6A' },
+            { id: 'mock_3', nama: 'Budi Santoso', kelas: 'Kelas 6B' },
+            { id: 'mock_4', nama: 'Dewi Lestari', kelas: 'Kelas 5A' },
+            { id: 'mock_5', nama: 'Rian Hidayat', kelas: 'Kelas 5B' },
+            { id: 'mock_6', nama: 'Nadia Putri Maharani', kelas: 'Kelas 1A' },
+          ];
+
+    const profiles = [
+      // Sangat baik (6-7/7)
+      { bangunPagi: true, ibadah: true, mandiGosokGigi: true, sarapanSehat: true, berpamitan: true, membacaBuku: true, membantuOrangTua: false },
+      { bangunPagi: true, ibadah: true, mandiGosokGigi: true, sarapanSehat: true, berpamitan: true, membacaBuku: false, membantuOrangTua: false },
+      // Baik (4-5/7)
+      { bangunPagi: true, ibadah: true, mandiGosokGigi: false, sarapanSehat: true, berpamitan: true, membacaBuku: false, membantuOrangTua: false },
+      // Kurang (<4/7)
+      { bangunPagi: true, ibadah: true, mandiGosokGigi: false, sarapanSehat: true, berpamitan: false, membacaBuku: false, membantuOrangTua: false },
+    ];
+
+    const list: KebiasaanReportItem[] = [];
+    sourceStudents.forEach((st, sIdx) => {
+      const p = profiles[sIdx % profiles.length];
+      dates.forEach((dt, dIdx) => {
+        const kebiasaan = {
+          bangunPagi: p.bangunPagi,
+          ibadah: p.ibadah || dIdx % 2 === 0,
+          mandiGosokGigi: p.mandiGosokGigi && dIdx !== 3,
+          sarapanSehat: p.sarapanSehat,
+          berpamitan: p.berpamitan && dIdx % 3 !== 2,
+          membacaBuku: p.membacaBuku && dIdx % 2 === 0,
+          membantuOrangTua: sIdx === 0 && dIdx % 2 === 0,
+        };
+        const skor = Object.values(kebiasaan).filter(Boolean).length;
+        list.push({
+          id: `mock_preview_${st.id}_${dt}`,
+          studentId: st.id,
+          namaSiswa: st.nama,
+          kelas: st.kelas,
+          tanggal: dt,
+          waktuKirim: '06:35 WIB',
+          kebiasaan,
+          skor,
+          catatanSiswa: 'Data pratinjau sampel 7 Kebiasaan Anak Indonesia Hebat.',
+          createdAt: `${dt}T06:35:00.000Z`,
+        });
+      });
+    });
+    return list;
+  }, [students, activeYear, activeSemester, todayStr]);
+
+  const isMockFallbackActive = !loading && termReports.length === 0 && useMockPreviewFallback;
+  const effectiveTermReports = isMockFallbackActive ? mockPreviewReports : termReports;
+
   // Filtered reports
   const filteredReports = useMemo(() => {
-    return termReports.filter((item) => {
+    return effectiveTermReports.filter((item) => {
       if (selectedClassFilter !== 'Semua Kelas' && item.kelas !== selectedClassFilter) {
         return false;
       }
@@ -221,24 +281,24 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
       }
       return true;
     });
-  }, [termReports, selectedClassFilter, selectedDateFilter, searchQuery]);
+  }, [effectiveTermReports, selectedClassFilter, selectedDateFilter, searchQuery]);
 
   // Statistik Agregat (per semester aktif)
   const isTodayInActiveSemester = isDateInSemester(todayStr, activeYear, activeSemester);
   const todayReportsCount = useMemo(() => {
     if (!isTodayInActiveSemester) return 0;
-    return termReports.filter((r) => r.tanggal === todayStr).length;
-  }, [termReports, todayStr, isTodayInActiveSemester]);
+    return effectiveTermReports.filter((r) => r.tanggal === todayStr).length;
+  }, [effectiveTermReports, todayStr, isTodayInActiveSemester]);
 
   const avgScore = useMemo(() => {
-    if (termReports.length === 0) return 0;
-    const total = termReports.reduce((acc, curr) => acc + (curr.skor || 0), 0);
-    return Math.round((total / termReports.length) * 10) / 10;
-  }, [termReports]);
+    if (effectiveTermReports.length === 0) return 0;
+    const total = effectiveTermReports.reduce((acc, curr) => acc + (curr.skor || 0), 0);
+    return Math.round((total / effectiveTermReports.length) * 10) / 10;
+  }, [effectiveTermReports]);
 
   const perfectScoreCount = useMemo(() => {
-    return termReports.filter((r) => r.skor === 7).length;
-  }, [termReports]);
+    return effectiveTermReports.filter((r) => r.skor === 7).length;
+  }, [effectiveTermReports]);
 
   // =========================================================================
   // PERHITUNGAN OTOMATIS: SISWA DENGAN 7 KEBIASAAN TERBAIK
@@ -752,11 +812,31 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
         </div>
 
         {/* Aggregate Stats Cards */}
+        {!loading && termReports.length === 0 && (
+          <div className="no-print p-3.5 rounded-2xl bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 text-amber-900">
+              <Sparkles className="w-4 h-4 text-amber-600 shrink-0" />
+              <span>
+                {isMockFallbackActive
+                  ? 'Mode Pratinjau Data Sampel aktif (Firestore belum memiliki laporan pada semester ini; tampilan grafik & peringkat siap diuji tanpa menulis ke database).'
+                  : 'Belum ada laporan 7 kebiasaan di Firestore pada semester aktif.'}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setUseMockPreviewFallback((prev) => !prev)}
+              className="px-3 py-1 rounded-xl bg-white hover:bg-amber-100 border border-amber-300 text-amber-900 font-bold text-[11px] cursor-pointer transition"
+            >
+              {isMockFallbackActive ? 'Sembunyikan Pratinjau Sampel' : 'Aktifkan Pratinjau Sampel'}
+            </button>
+          </div>
+        )}
+
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
           <div className="p-4 rounded-2xl bg-gradient-to-br from-amber-50 to-amber-100/60 border border-amber-200 shadow-2xs">
             <span className="text-amber-800 font-bold block text-[11px]">Total Laporan ({activeSemester})</span>
             <div className="flex items-baseline gap-2 mt-1">
-              <span className="text-2xl font-display font-black text-amber-950">{termReports.length}</span>
+              <span className="text-2xl font-display font-black text-amber-950">{effectiveTermReports.length}</span>
               <span className="text-amber-700 text-[10px] font-semibold">laporan</span>
             </div>
           </div>
@@ -1094,14 +1174,16 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
                               >
                                 <Eye className="w-4 h-4" />
                               </button>
-                              <button
-                                type="button"
-                                onClick={() => item.id && setDeleteTargetReportId(item.id)}
-                                className="p-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 transition cursor-pointer"
-                                title="Hapus Laporan ini"
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
+                              {!String(item.id || '').startsWith('mock_preview_') && (
+                                <button
+                                  type="button"
+                                  onClick={() => item.id && setDeleteTargetReportId(item.id)}
+                                  className="p-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 transition cursor-pointer"
+                                  title="Hapus Laporan ini"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              )}
                             </div>
                           </td>
                         </tr>

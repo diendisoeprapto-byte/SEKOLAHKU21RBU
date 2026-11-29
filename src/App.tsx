@@ -1592,6 +1592,7 @@ export default function App() {
               activeUser.role !== 'siswa' ? () => setActiveTab('tema-dinamis') : undefined
             }
             onToggleThemeMode={handleToggleDynamicThemeMode}
+            onOpenChangelog={() => setIsChangelogModalOpen(true)}
           />
 
           <div className="max-w-[1600px] w-full mx-auto flex-1 flex flex-col lg:flex-row gap-6 p-4 sm:p-6">
@@ -1611,6 +1612,7 @@ export default function App() {
                 activeExamStatus={activeExamStatus}
                 onLogout={handleLogout}
                 isExamActive={isExamActive}
+                onOpenChangelog={() => setIsChangelogModalOpen(true)}
               />
             )}
 
