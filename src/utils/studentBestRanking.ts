@@ -60,6 +60,8 @@ export interface SevenHabitsEvaluationOptions {
   minLowestHabit?: number; // default 60
 }
 
+export type HabitCategoryKey = 'sangat_baik' | 'baik' | 'perlu_peningkatan';
+
 export interface SevenHabitsRankedStudent extends SevenHabitsEvaluationInput {
   effectiveDays: number;
   habitPercentages: SevenHabitsCounts;
@@ -68,6 +70,8 @@ export interface SevenHabitsRankedStudent extends SevenHabitsEvaluationInput {
   lowestHabitScore: number;
   lowestHabitKey: keyof SevenHabitsCounts;
   lowestHabitLabel: string;
+  habitCategory: HabitCategoryKey;
+  habitCategoryLabel: 'Sangat Baik' | 'Baik' | 'Perlu Peningkatan';
   isBestSevenHabits: boolean;
   statusLabel: 'Memenuhi Kriteria' | 'Hampir Memenuhi — Perlu Penguatan Pembiasaan';
 }
@@ -209,6 +213,16 @@ export function evaluateSevenHabitsRanking(
     const averageScore = roundOneDecimal(sumPct / habitKeys.length);
     const hasReports = (student.totalReports ?? totalDoneCount) > 0;
 
+    let habitCategory: HabitCategoryKey = 'perlu_peningkatan';
+    let habitCategoryLabel: SevenHabitsRankedStudent['habitCategoryLabel'] = 'Perlu Peningkatan';
+    if (averageScore >= 80) {
+      habitCategory = 'sangat_baik';
+      habitCategoryLabel = 'Sangat Baik';
+    } else if (averageScore >= 60) {
+      habitCategory = 'baik';
+      habitCategoryLabel = 'Baik';
+    }
+
     const isBestSevenHabits =
       safeEffectiveDays > 0 &&
       hasReports &&
@@ -225,6 +239,8 @@ export function evaluateSevenHabitsRanking(
       lowestHabitScore,
       lowestHabitKey,
       lowestHabitLabel: SEVEN_HABIT_LABELS[lowestHabitKey],
+      habitCategory,
+      habitCategoryLabel,
       isBestSevenHabits,
       statusLabel: isBestSevenHabits
         ? 'Memenuhi Kriteria'

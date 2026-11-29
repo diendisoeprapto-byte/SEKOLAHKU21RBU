@@ -25,6 +25,8 @@ import {
   Check,
   BarChart3,
   Crown,
+  TrendingUp,
+  TrendingDown,
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { collection, onSnapshot, query, orderBy, deleteDoc, doc, addDoc } from 'firebase/firestore';
@@ -38,12 +40,14 @@ import { KebiasaanIndicatorAnalysis } from '../kebiasaan/KebiasaanIndicatorAnaly
 import {
   BestSevenHabitsHighlightPanel,
   DEFAULT_SEVEN_HABITS_THRESHOLDS,
+  HabitCategoryBadge,
   SevenHabitsThresholdsConfig,
 } from '../kebiasaan/BestStudentsHighlightPanel';
 import {
   buildSevenHabitsEvaluationInputs,
   computeEffectiveDaysForScope,
   evaluateSevenHabitsRanking,
+  HabitCategoryKey,
 } from '../../utils/studentBestRanking';
 
 export const MONTH_NAMES = [
@@ -93,6 +97,9 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
   const [rankingThresholds, setRankingThresholds] = useState<SevenHabitsThresholdsConfig>(
     DEFAULT_SEVEN_HABITS_THRESHOLDS
   );
+  const [habitSortOrder, setHabitSortOrder] = useState<'desc' | 'asc'>('desc');
+  const [habitCategoryFilter, setHabitCategoryFilter] = useState<'semua' | HabitCategoryKey>('semua');
+  const [rankingBasisMode, setRankingBasisMode] = useState<'hari_lapor' | 'kaldik'>('hari_lapor');
 
   // Filters
   const [selectedClassFilter, setSelectedClassFilter] = useState<string>('Semua Kelas');
@@ -241,10 +248,27 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
     return rankingMonthFilter;
   }, [selectedDateFilter, rankingMonthFilter]);
 
+  const rankingHabitReportsScope = useMemo(() => {
+    if (!effectiveMonthForRanking) return filteredReports;
+    return filteredReports.filter((r) => r.tanggal?.startsWith(effectiveMonthForRanking));
+  }, [filteredReports, effectiveMonthForRanking]);
+
+  const uniqueReportDatesCount = useMemo(() => {
+    const uniqueDates = new Set<string>();
+    rankingHabitReportsScope.forEach((r) => {
+      if (r.tanggal) uniqueDates.add(r.tanggal);
+    });
+    return uniqueDates.size;
+  }, [rankingHabitReportsScope]);
+
   const rankingEffectiveDays = useMemo(() => {
     const customNum = Number(rankingThresholds.customEffectiveDays);
     if (rankingThresholds.customEffectiveDays.trim() !== '' && Number.isFinite(customNum) && customNum > 0) {
       return Math.floor(customNum);
+    }
+    if (selectedDateFilter) return 1;
+    if (rankingBasisMode === 'hari_lapor' && uniqueReportDatesCount > 0) {
+      return uniqueReportDatesCount;
     }
     const kaldikEffective = computeEffectiveDaysForScope({
       activeYear,
@@ -256,26 +280,18 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
     });
     if (kaldikEffective > 0) return kaldikEffective;
 
-    const uniqueDates = new Set<string>();
-    filteredReports.forEach((r) => {
-      if (r.tanggal) uniqueDates.add(r.tanggal);
-    });
-    return Math.max(1, uniqueDates.size);
+    return Math.max(1, uniqueReportDatesCount);
   }, [
     rankingThresholds.customEffectiveDays,
+    selectedDateFilter,
+    rankingBasisMode,
+    uniqueReportDatesCount,
     activeYear,
     activeSemester,
     kaldikDays,
     todayStr,
     effectiveMonthForRanking,
-    selectedDateFilter,
-    filteredReports,
   ]);
-
-  const rankingHabitReportsScope = useMemo(() => {
-    if (!effectiveMonthForRanking) return filteredReports;
-    return filteredReports.filter((r) => r.tanggal?.startsWith(effectiveMonthForRanking));
-  }, [filteredReports, effectiveMonthForRanking]);
 
   const habitsRanked = useMemo(() => {
     const inputs = buildSevenHabitsEvaluationInputs({
@@ -299,6 +315,25 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
     rankingThresholds.minVeryGoodHabits,
     rankingThresholds.minLowestHabitScore,
   ]);
+
+  const displayedHabitsTableRows = useMemo(() => {
+    const withTrueRank = habitsRanked.map((row, idx) => ({
+      ...row,
+      trueRank: idx + 1,
+    }));
+    const filteredByCat =
+      habitCategoryFilter === 'semua'
+        ? withTrueRank
+        : withTrueRank.filter((row) => row.habitCategory === habitCategoryFilter);
+
+    if (habitSortOrder === 'desc') return filteredByCat;
+    return filteredByCat.slice().sort((a, b) => {
+      if (a.averageScore !== b.averageScore) return a.averageScore - b.averageScore;
+      if (a.veryGoodCount !== b.veryGoodCount) return a.veryGoodCount - b.veryGoodCount;
+      if (a.lowestHabitScore !== b.lowestHabitScore) return a.lowestHabitScore - b.lowestHabitScore;
+      return (a.nama || '').localeCompare(b.nama || '', 'id');
+    });
+  }, [habitsRanked, habitCategoryFilter, habitSortOrder]);
 
   const habitsStatusMap = useMemo(() => {
     const map = new Map<string, (typeof habitsRanked)[number]>();
@@ -804,9 +839,9 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
               }`}
             >
               <Crown className="w-4 h-4 text-indigo-400" />
-              <span>Laporan 7 Kebiasaan Terbaik</span>
+              <span>Pemeringkatan &amp; 7 Kebiasaan Terbaik</span>
               <span className="px-2 py-0.5 rounded-full bg-white/15 text-[10px] font-mono">
-                {habitsRanked.filter((h) => h.isBestSevenHabits).length}
+                {habitsRanked.length}
               </span>
             </button>
 
@@ -1032,11 +1067,19 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
                             </span>
                           </td>
                           <td className="p-3 text-center">
-                            {habitRank?.isBestSevenHabits ? (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-indigo-100 text-indigo-800 border border-indigo-300 text-[10px] font-black">
-                                <Crown className="w-3 h-3 shrink-0" />
-                                <span>7 Kebiasaan Terbaik</span>
-                              </span>
+                            {habitRank ? (
+                              <div className="flex flex-col items-center justify-center gap-1">
+                                <HabitCategoryBadge
+                                  category={habitRank.habitCategory}
+                                  label={habitRank.habitCategoryLabel}
+                                />
+                                {habitRank.isBestSevenHabits && (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-100 text-indigo-800 border border-indigo-200 text-[9px] font-black">
+                                    <Crown className="w-2.5 h-2.5 shrink-0" />
+                                    <span>Terbaik ({habitRank.averageScore}%)</span>
+                                  </span>
+                                )}
+                              </div>
                             ) : (
                               <span className="text-[10px] text-slate-400 font-semibold">—</span>
                             )}
@@ -1071,7 +1114,7 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
           </div>
         )}
 
-        {/* KONTEN TAB 2: LAPORAN SISWA 7 KEBIASAAN TERBAIK */}
+        {/* KONTEN TAB 2: PEMERINGKATAN OTOMATIS & 7 KEBIASAAN TERBAIK */}
         {activeSubTab === 'kebiasaan_terbaik' && (
           <div className="space-y-5">
             <BestSevenHabitsHighlightPanel
@@ -1079,6 +1122,38 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
               effectiveDays={rankingEffectiveDays}
               thresholds={rankingThresholds}
               onChangeThresholds={setRankingThresholds}
+              activeCategoryFilter={habitCategoryFilter}
+              onChangeCategoryFilter={setHabitCategoryFilter}
+              extraControls={
+                !selectedDateFilter && rankingThresholds.customEffectiveDays.trim() === '' ? (
+                  <div className="inline-flex items-center rounded-xl bg-slate-100 p-0.5 border border-slate-200">
+                    <button
+                      type="button"
+                      onClick={() => setRankingBasisMode('hari_lapor')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                        rankingBasisMode === 'hari_lapor'
+                          ? 'bg-slate-900 text-white shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                      title="Hitung persentase berdasarkan jumlah hari yang sudah memiliki laporan masuk"
+                    >
+                      Hari Lapor ({Math.max(1, uniqueReportDatesCount)} hr)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRankingBasisMode('kaldik')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                        rankingBasisMode === 'kaldik'
+                          ? 'bg-slate-900 text-white shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                      title="Hitung persentase berdasarkan seluruh hari efektif kalender pendidikan"
+                    >
+                      Hari Efektif Kaldik
+                    </button>
+                  </div>
+                ) : null
+              }
               scopeLabel={`${selectedClassFilter}${
                 selectedDateFilter
                   ? ` • ${selectedDateFilter}`
@@ -1089,84 +1164,205 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
             />
 
             <div className="space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-display font-black text-sm text-slate-800 flex items-center gap-2">
-                  <Award className="w-4 h-4 text-indigo-600" />
-                  Tabel Peringkat &amp; Rekapitulasi 7 Kebiasaan Per Siswa
-                </span>
-                <span className="text-xs font-bold text-slate-500 bg-slate-100 px-3 py-1 rounded-xl border border-slate-200">
-                  {habitsRanked.length} Siswa • {rankingEffectiveDays} Hari Efektif
-                </span>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <span className="font-display font-black text-sm text-slate-800 flex items-center gap-2">
+                    <Award className="w-4 h-4 text-indigo-600" />
+                    Daftar Pemeringkatan 7 Kebiasaan Siswa (Berurutan)
+                  </span>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Menampilkan {displayedHabitsTableRows.length} dari {habitsRanked.length} siswa • Basis {rankingEffectiveDays} Hari
+                  </p>
+                </div>
+
+                <div className="no-print flex flex-wrap items-center gap-2">
+                  {/* Toggle Urutan Tertinggi <-> Terendah */}
+                  <div className="inline-flex items-center rounded-xl bg-slate-100 p-1 border border-slate-200">
+                    <button
+                      type="button"
+                      onClick={() => setHabitSortOrder('desc')}
+                      className={`px-3 py-1.5 rounded-lg text-[11px] font-display font-black flex items-center gap-1.5 transition cursor-pointer ${
+                        habitSortOrder === 'desc'
+                          ? 'bg-emerald-600 text-white shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      <TrendingUp className="w-3.5 h-3.5" />
+                      <span>Tertinggi → Terendah</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setHabitSortOrder('asc')}
+                      className={`px-3 py-1.5 rounded-lg text-[11px] font-display font-black flex items-center gap-1.5 transition cursor-pointer ${
+                        habitSortOrder === 'asc'
+                          ? 'bg-rose-600 text-white shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      <TrendingDown className="w-3.5 h-3.5" />
+                      <span>Terendah → Tertinggi</span>
+                    </button>
+                  </div>
+
+                  {/* Filter Kategori Badge */}
+                  <div className="inline-flex items-center flex-wrap gap-1 rounded-xl bg-slate-100 p-1 border border-slate-200">
+                    <button
+                      type="button"
+                      onClick={() => setHabitCategoryFilter('semua')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                        habitCategoryFilter === 'semua'
+                          ? 'bg-slate-900 text-white'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Semua
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setHabitCategoryFilter('sangat_baik')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                        habitCategoryFilter === 'sangat_baik'
+                          ? 'bg-emerald-600 text-white'
+                          : 'text-emerald-800 hover:bg-emerald-100'
+                      }`}
+                    >
+                      Sangat Baik
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setHabitCategoryFilter('baik')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                        habitCategoryFilter === 'baik'
+                          ? 'bg-sky-600 text-white'
+                          : 'text-sky-800 hover:bg-sky-100'
+                      }`}
+                    >
+                      Baik
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setHabitCategoryFilter('perlu_peningkatan')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                        habitCategoryFilter === 'perlu_peningkatan'
+                          ? 'bg-rose-600 text-white'
+                          : 'text-rose-800 hover:bg-rose-100'
+                      }`}
+                    >
+                      Perlu Peningkatan
+                    </button>
+                  </div>
+                </div>
               </div>
 
               <div className="overflow-x-auto border-2 border-slate-200 rounded-3xl shadow-xs">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
                     <tr className="bg-slate-100 text-slate-800 uppercase font-black border-b border-slate-200">
-                      <th className="p-3 w-10 text-center">No</th>
+                      <th className="p-3 w-16 text-center">Peringkat</th>
                       <th className="p-3 min-w-[180px]">Nama Peserta Didik</th>
                       <th className="p-3 text-center">Kelas</th>
                       <th className="p-3 text-center">Hari Lapor</th>
-                      <th className="p-3 text-center">Rerata 7 Kebiasaan</th>
+                      <th className="p-3 text-center min-w-[160px]">Persentase 7 Kebiasaan</th>
                       <th className="p-3 text-center">Kebiasaan ≥ 80%</th>
                       <th className="p-3 text-center">Kebiasaan Terendah</th>
-                      <th className="p-3 text-center min-w-[170px]">Status 7 Kebiasaan</th>
+                      <th className="p-3 text-center min-w-[180px]">Kategori &amp; Status</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {habitsRanked.length === 0 ? (
+                    {displayedHabitsTableRows.length === 0 ? (
                       <tr>
                         <td colSpan={8} className="p-8 text-center text-slate-500">
-                          Belum ada data siswa pada filter saat ini.
+                          Belum ada data siswa pada filter atau kategori saat ini.
                         </td>
                       </tr>
                     ) : (
-                      habitsRanked.map((row, idx) => (
-                        <tr key={row.id || idx} className="hover:bg-slate-50 transition">
-                          <td className="p-3 text-center font-bold text-slate-500">{idx + 1}</td>
-                          <td className="p-3">
-                            <span className="font-display font-black text-slate-900 block text-xs">
-                              {row.nama}
-                            </span>
-                            {row.nisn && (
-                              <span className="text-[10px] font-mono text-slate-500">
-                                NISN: {row.nisn}
+                      displayedHabitsTableRows.map((row, idx) => {
+                        const rankBadgeStyle =
+                          row.trueRank === 1
+                            ? 'bg-amber-400 text-slate-950 border-amber-500'
+                            : row.trueRank === 2
+                            ? 'bg-slate-300 text-slate-900 border-slate-400'
+                            : row.trueRank === 3
+                            ? 'bg-orange-300 text-orange-950 border-orange-400'
+                            : 'bg-slate-100 text-slate-700 border-slate-200';
+
+                        const barColorClass =
+                          row.habitCategory === 'sangat_baik'
+                            ? 'bg-emerald-500'
+                            : row.habitCategory === 'baik'
+                            ? 'bg-sky-500'
+                            : 'bg-rose-500';
+
+                        const scoreTextClass =
+                          row.habitCategory === 'sangat_baik'
+                            ? 'text-emerald-700'
+                            : row.habitCategory === 'baik'
+                            ? 'text-sky-700'
+                            : 'text-rose-700';
+
+                        return (
+                          <tr key={row.id || idx} className="hover:bg-slate-50 transition">
+                            <td className="p-3 text-center">
+                              <span
+                                className={`inline-flex items-center justify-center w-8 h-7 rounded-lg font-mono font-black text-xs border ${rankBadgeStyle}`}
+                              >
+                                #{row.trueRank}
                               </span>
-                            )}
-                          </td>
-                          <td className="p-3 text-center">
-                            <span className="px-2 py-0.5 rounded-lg bg-slate-100 text-slate-800 font-bold text-[11px]">
-                              {row.kelas}
-                            </span>
-                          </td>
-                          <td className="p-3 text-center font-mono font-bold text-slate-700">
-                            {row.totalReports || 0} hari
-                          </td>
-                          <td className="p-3 text-center font-mono font-black text-indigo-700">
-                            {row.averageScore}%
-                          </td>
-                          <td className="p-3 text-center font-mono font-bold text-slate-800">
-                            {row.veryGoodCount} / 7
-                          </td>
-                          <td className="p-3 text-center text-[11px] text-slate-600">
-                            {row.lowestHabitLabel} ({row.lowestHabitScore}%)
-                          </td>
-                          <td className="p-3 text-center">
-                            {row.isBestSevenHabits ? (
-                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-indigo-100 text-indigo-800 border border-indigo-300 text-[10px] font-black">
-                                <Crown className="w-3 h-3 shrink-0" />
-                                <span>7 Kebiasaan Terbaik</span>
+                            </td>
+                            <td className="p-3">
+                              <span className="font-display font-black text-slate-900 block text-xs">
+                                {row.nama}
                               </span>
-                            ) : (row.totalReports || 0) > 0 ? (
-                              <span className="inline-flex items-center px-2 py-0.5 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-bold">
-                                Perlu Penguatan
+                              {row.nisn && (
+                                <span className="text-[10px] font-mono text-slate-500">
+                                  NISN: {row.nisn}
+                                </span>
+                              )}
+                            </td>
+                            <td className="p-3 text-center">
+                              <span className="px-2 py-0.5 rounded-lg bg-slate-100 text-slate-800 font-bold text-[11px]">
+                                {row.kelas}
                               </span>
-                            ) : (
-                              <span className="text-[10px] text-slate-400 font-semibold">—</span>
-                            )}
-                          </td>
-                        </tr>
-                      ))
+                            </td>
+                            <td className="p-3 text-center font-mono font-bold text-slate-700">
+                              {row.totalReports || 0} hari
+                            </td>
+                            <td className="p-3">
+                              <div className="flex items-center gap-2">
+                                <div className="flex-1 h-2.5 rounded-full bg-slate-100 border border-slate-200 overflow-hidden min-w-[72px]">
+                                  <div
+                                    className={`h-full rounded-full transition-all ${barColorClass}`}
+                                    style={{ width: `${Math.min(100, Math.max(0, row.averageScore))}%` }}
+                                  />
+                                </div>
+                                <span className={`font-mono font-black text-xs w-12 text-right ${scoreTextClass}`}>
+                                  {row.averageScore}%
+                                </span>
+                              </div>
+                            </td>
+                            <td className="p-3 text-center font-mono font-bold text-slate-800">
+                              {row.veryGoodCount} / 7
+                            </td>
+                            <td className="p-3 text-center text-[11px] text-slate-600">
+                              {row.lowestHabitLabel} ({row.lowestHabitScore}%)
+                            </td>
+                            <td className="p-3 text-center">
+                              <div className="flex flex-wrap items-center justify-center gap-1">
+                                <HabitCategoryBadge
+                                  category={row.habitCategory}
+                                  label={row.habitCategoryLabel}
+                                />
+                                {row.isBestSevenHabits && (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-indigo-100 text-indigo-800 border border-indigo-300 text-[10px] font-black">
+                                    <Crown className="w-3 h-3 shrink-0" />
+                                    <span>Terbaik</span>
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })
                     )}
                   </tbody>
                 </table>
