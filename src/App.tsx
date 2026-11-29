@@ -73,6 +73,16 @@ import { Sidebar, TabId } from './components/Sidebar';
 import { LoginScreen } from './components/LoginScreen';
 import { SecurityGuard } from './components/SecurityGuard';
 import { EndiSuperAccessPanel } from './components/EndiSuperAccessPanel';
+import { DynamicThemeStudio } from './components/DynamicThemeStudio';
+import {
+  applyDynamicThemeToDocument,
+  getDynamicThemeLocal,
+  saveDynamicThemeLocal,
+  saveDynamicThemeToSchoolFirestore,
+  subscribeToSchoolDynamicTheme,
+  syncThemeWithAppReleaseVersion,
+  toggleThemeMode,
+} from './utils/dynamicThemeEngine';
 
 // Modals
 import { ImageZoomModal } from './components/modals/ImageZoomModal';
@@ -294,6 +304,77 @@ export default function App() {
     const timer = setInterval(checkDateRollover, 15000);
     return () => clearInterval(timer);
   }, []);
+
+  // Sinkronisasi & Penerapan Tema Dinamis Global (localStorage + Firestore schools/{npsn})
+  useEffect(() => {
+    const localOrProfileTheme = profile.dynamicTheme?.enabled
+      ? profile.dynamicTheme
+      : getDynamicThemeLocal(profile.npsn);
+    applyDynamicThemeToDocument(localOrProfileTheme || null);
+  }, [profile.dynamicTheme, profile.npsn]);
+
+  useEffect(() => {
+    const unsubTheme = subscribeToSchoolDynamicTheme(profile.npsn, (cloudTheme) => {
+      const normalized = cloudTheme && cloudTheme.enabled ? cloudTheme : null;
+      saveDynamicThemeLocal(normalized, profile.npsn);
+      applyDynamicThemeToDocument(normalized);
+      setProfile((prev) => {
+        const prevStr = JSON.stringify(prev.dynamicTheme || null);
+        const nextStr = JSON.stringify(normalized);
+        if (prevStr === nextStr) return prev;
+        const next = { ...prev };
+        if (normalized) {
+          next.dynamicTheme = normalized;
+          if (normalized.syncLoginWallpaper && normalized.wallpaperUrl) {
+            next.loginBackgroundUrl = normalized.wallpaperUrl;
+          }
+        } else {
+          delete next.dynamicTheme;
+        }
+        saveStoredProfile(next);
+        return next;
+      });
+    });
+    return () => unsubTheme();
+  }, [profile.npsn]);
+
+  // Sinkronkan wallpaper & tema secara otomatis ketika versi SERBU naik ke generasi baru
+  useEffect(() => {
+    let active = true;
+    const currentCfg = profile.dynamicTheme?.enabled
+      ? profile.dynamicTheme
+      : getDynamicThemeLocal(profile.npsn);
+    void syncThemeWithAppReleaseVersion(profile.npsn, currentCfg, {
+      currentUserName: activeUserRef.current?.name,
+    }).then((syncedConfig) => {
+      if (!active || !syncedConfig) return;
+      setProfile((prev) => {
+        const next: SchoolProfile = {
+          ...prev,
+          dynamicTheme: syncedConfig,
+          ...(syncedConfig.syncLoginWallpaper && syncedConfig.wallpaperUrl
+            ? { loginBackgroundUrl: syncedConfig.wallpaperUrl }
+            : {}),
+        };
+        saveStoredProfile(next);
+        return next;
+      });
+    });
+    return () => {
+      active = false;
+    };
+  }, [profile.npsn]);
+
+  const handleToggleDynamicThemeMode = React.useCallback(() => {
+    const current = profile.dynamicTheme?.enabled
+      ? profile.dynamicTheme
+      : getDynamicThemeLocal(profile.npsn);
+    const { updatedConfig } = toggleThemeMode(current, profile.npsn);
+    const nextProfile = { ...profile, dynamicTheme: updatedConfig };
+    setProfile(nextProfile);
+    saveStoredProfile(nextProfile);
+    void saveDynamicThemeToSchoolFirestore(updatedConfig, profile.npsn).catch(() => {});
+  }, [profile]);
 
   // Test Firebase connection & Multi-device Cloud Sync
   useEffect(() => {
@@ -1506,6 +1587,10 @@ export default function App() {
             activeExamStatus={activeExamStatus}
             onLogoSecretClick={handleSecretLogoClick}
             isExamActive={isExamActive}
+            onOpenThemeStudio={
+              activeUser.role !== 'siswa' ? () => setActiveTab('tema-dinamis') : undefined
+            }
+            onToggleThemeMode={handleToggleDynamicThemeMode}
           />
 
           <div className="max-w-[1600px] w-full mx-auto flex-1 flex flex-col lg:flex-row gap-6 p-4 sm:p-6">
@@ -1607,6 +1692,7 @@ export default function App() {
                   activeClass={activeClass}
                   activeYear={activeYear}
                   activeSemester={activeSemester}
+                  kaldikDays={kaldikDays}
                   showToast={showToast}
                 />
               )}
@@ -1917,6 +2003,18 @@ export default function App() {
                   isAdmin={hasAdminMenuAccess(activeUser)}
                   allowResetAdmin={activeUser.role === 'admin'}
                   onOpenChangePassword={() => setIsChangePasswordModalOpen(true)}
+                  onNavigateTab={setActiveTab}
+                  onToggleThemeMode={handleToggleDynamicThemeMode}
+                />
+              )}
+
+              {/* Tab Tema Dinamis Berbasis Wallpaper */}
+              {activeUser.role !== 'siswa' && activeTab === 'tema-dinamis' && (
+                <DynamicThemeStudio
+                  profile={profile}
+                  activeUser={activeUser}
+                  onSaveProfile={handleSaveProfile}
+                  showToast={showToast}
                 />
               )}
 

@@ -23,15 +23,28 @@ import {
   X,
   FileText,
   Check,
+  BarChart3,
+  Crown,
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { collection, onSnapshot, query, orderBy, deleteDoc, doc, addDoc } from 'firebase/firestore';
 import { db } from '../../utils/firebase';
-import { KebiasaanReportItem, TUJUH_KEBIASAAN_LIST, Student, SchoolProfile, Teacher } from '../../types';
+import { KebiasaanReportItem, TUJUH_KEBIASAAN_LIST, Student, SchoolProfile, Teacher, KaldikDay } from '../../types';
 import { CLASSES_LIST } from '../../utils/storage';
 import { getLocalTodayStr } from '../../utils/dateUtils';
 import { formatNipLabel, resolveKepalaSekolah, resolveWaliKelas } from '../../utils/teacherSync';
 import { getDefaultMonthForSemester, isDateInSemester } from '../../utils/semesterUtils';
+import { KebiasaanIndicatorAnalysis } from '../kebiasaan/KebiasaanIndicatorAnalysis';
+import {
+  BestSevenHabitsHighlightPanel,
+  DEFAULT_SEVEN_HABITS_THRESHOLDS,
+  SevenHabitsThresholdsConfig,
+} from '../kebiasaan/BestStudentsHighlightPanel';
+import {
+  buildSevenHabitsEvaluationInputs,
+  computeEffectiveDaysForScope,
+  evaluateSevenHabitsRanking,
+} from '../../utils/studentBestRanking';
 
 export const MONTH_NAMES = [
   { value: '01', label: 'Januari' },
@@ -55,6 +68,7 @@ interface Props {
   activeClass?: string;
   activeYear?: string;
   activeSemester?: string;
+  kaldikDays?: KaldikDay[];
   showToast: (msg: string, type?: 'success' | 'error') => void;
 }
 
@@ -65,12 +79,20 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
   activeClass: initialClass = 'Semua Kelas',
   activeYear = '2026/2027',
   activeSemester = 'Semester 1',
+  kaldikDays = [],
   showToast,
 }) => {
   const [reports, setReports] = useState<KebiasaanReportItem[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [realtimeStatus, setRealtimeStatus] = useState<'connecting' | 'connected' | 'offline'>('connecting');
   const [lastUpdatedTime, setLastUpdatedTime] = useState<string>('');
+
+  // Active Tab inside Laporan 7 Kebiasaan ('rekap_masuk' | 'kebiasaan_terbaik' | 'indikator')
+  const [activeSubTab, setActiveSubTab] = useState<'rekap_masuk' | 'kebiasaan_terbaik' | 'indikator'>('rekap_masuk');
+  const [rankingMonthFilter, setRankingMonthFilter] = useState<string>('');
+  const [rankingThresholds, setRankingThresholds] = useState<SevenHabitsThresholdsConfig>(
+    DEFAULT_SEVEN_HABITS_THRESHOLDS
+  );
 
   // Filters
   const [selectedClassFilter, setSelectedClassFilter] = useState<string>('Semua Kelas');
@@ -210,6 +232,82 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
   const perfectScoreCount = useMemo(() => {
     return termReports.filter((r) => r.skor === 7).length;
   }, [termReports]);
+
+  // =========================================================================
+  // PERHITUNGAN OTOMATIS: SISWA DENGAN 7 KEBIASAAN TERBAIK
+  // =========================================================================
+  const effectiveMonthForRanking = useMemo(() => {
+    if (selectedDateFilter) return '';
+    return rankingMonthFilter;
+  }, [selectedDateFilter, rankingMonthFilter]);
+
+  const rankingEffectiveDays = useMemo(() => {
+    const customNum = Number(rankingThresholds.customEffectiveDays);
+    if (rankingThresholds.customEffectiveDays.trim() !== '' && Number.isFinite(customNum) && customNum > 0) {
+      return Math.floor(customNum);
+    }
+    const kaldikEffective = computeEffectiveDaysForScope({
+      activeYear,
+      activeSemester,
+      kaldikDays,
+      todayStr,
+      monthFilter: effectiveMonthForRanking,
+      specificDate: selectedDateFilter,
+    });
+    if (kaldikEffective > 0) return kaldikEffective;
+
+    const uniqueDates = new Set<string>();
+    filteredReports.forEach((r) => {
+      if (r.tanggal) uniqueDates.add(r.tanggal);
+    });
+    return Math.max(1, uniqueDates.size);
+  }, [
+    rankingThresholds.customEffectiveDays,
+    activeYear,
+    activeSemester,
+    kaldikDays,
+    todayStr,
+    effectiveMonthForRanking,
+    selectedDateFilter,
+    filteredReports,
+  ]);
+
+  const rankingHabitReportsScope = useMemo(() => {
+    if (!effectiveMonthForRanking) return filteredReports;
+    return filteredReports.filter((r) => r.tanggal?.startsWith(effectiveMonthForRanking));
+  }, [filteredReports, effectiveMonthForRanking]);
+
+  const habitsRanked = useMemo(() => {
+    const inputs = buildSevenHabitsEvaluationInputs({
+      students,
+      reports: rankingHabitReportsScope,
+      classFilter: selectedClassFilter,
+      searchQuery,
+    });
+    return evaluateSevenHabitsRanking(inputs, rankingEffectiveDays, {
+      minAvg: rankingThresholds.minHabitAvg,
+      minVeryGoodCount: rankingThresholds.minVeryGoodHabits,
+      minLowestHabit: rankingThresholds.minLowestHabitScore,
+    });
+  }, [
+    students,
+    rankingHabitReportsScope,
+    selectedClassFilter,
+    searchQuery,
+    rankingEffectiveDays,
+    rankingThresholds.minHabitAvg,
+    rankingThresholds.minVeryGoodHabits,
+    rankingThresholds.minLowestHabitScore,
+  ]);
+
+  const habitsStatusMap = useMemo(() => {
+    const map = new Map<string, (typeof habitsRanked)[number]>();
+    habitsRanked.forEach((item) => {
+      map.set(item.id, item);
+      map.set(`${item.nama.toLowerCase()}__${item.kelas}`, item);
+    });
+    return map;
+  }, [habitsRanked]);
 
   // Handler Hapus Laporan Tunggal (via in-app confirmation modal)
   const confirmDeleteSingleReport = async () => {
@@ -677,7 +775,80 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
           </div>
         </div>
 
-        {/* Filter Bar */}
+        {/* Tab Menu Terpisah Seksi Laporan 7 Kebiasaan */}
+        <div className="no-print flex flex-wrap items-center justify-between gap-3 p-1.5 rounded-2xl bg-slate-100 border border-slate-200">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setActiveSubTab('rekap_masuk')}
+              className={`px-4 py-2.5 rounded-xl text-xs sm:text-sm font-display font-black flex items-center gap-2 transition cursor-pointer ${
+                activeSubTab === 'rekap_masuk'
+                  ? 'bg-slate-900 text-white shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
+              }`}
+            >
+              <Users className="w-4 h-4 text-amber-400" />
+              <span>Tabel Rekapitulasi Laporan Masuk</span>
+              <span className="px-2 py-0.5 rounded-full bg-white/15 text-[10px] font-mono">
+                {filteredReports.length}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveSubTab('kebiasaan_terbaik')}
+              className={`px-4 py-2.5 rounded-xl text-xs sm:text-sm font-display font-black flex items-center gap-2 transition cursor-pointer ${
+                activeSubTab === 'kebiasaan_terbaik'
+                  ? 'bg-slate-900 text-white shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
+              }`}
+            >
+              <Crown className="w-4 h-4 text-indigo-400" />
+              <span>Laporan 7 Kebiasaan Terbaik</span>
+              <span className="px-2 py-0.5 rounded-full bg-white/15 text-[10px] font-mono">
+                {habitsRanked.filter((h) => h.isBestSevenHabits).length}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveSubTab('indikator')}
+              className={`px-4 py-2.5 rounded-xl text-xs sm:text-sm font-display font-black flex items-center gap-2 transition cursor-pointer ${
+                activeSubTab === 'indikator'
+                  ? 'bg-slate-900 text-white shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
+              }`}
+            >
+              <BarChart3 className="w-4 h-4 text-emerald-400" />
+              <span>Analisis Indikator &amp; Grafik</span>
+            </button>
+          </div>
+
+          {/* Filter Periode Bulan Khusus Peringkat 7 Kebiasaan Terbaik (opsional) */}
+          {activeSubTab === 'kebiasaan_terbaik' && !selectedDateFilter && (
+            <div className="flex items-center gap-2 px-2">
+              <span className="text-[11px] font-bold text-slate-600">Periode Peringkat:</span>
+              <input
+                type="month"
+                value={rankingMonthFilter}
+                onChange={(e) => setRankingMonthFilter(e.target.value)}
+                className="px-2.5 py-1.5 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-800 outline-none"
+                title="Kosongkan untuk menghitung seluruh semester aktif"
+              />
+              {rankingMonthFilter && (
+                <button
+                  type="button"
+                  onClick={() => setRankingMonthFilter('')}
+                  className="text-[11px] font-bold text-rose-600 hover:underline cursor-pointer"
+                >
+                  Semua ({activeSemester})
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Filter Bar (Aktif di kedua Tab agar filter kelas/tanggal langsung memperbarui tabel & grafik indikator) */}
         <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 grid grid-cols-1 sm:grid-cols-12 gap-3 items-center text-xs">
           {/* Search by Name */}
           <div className="sm:col-span-5 relative">
@@ -729,160 +900,288 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
           </div>
         </div>
 
-        {/* Tabel Data Laporan Responsif */}
-        <div className="space-y-3">
-          <div className="flex items-center justify-between">
-            <span className="font-display font-black text-sm text-slate-800 flex items-center gap-2">
-              <Users className="w-4 h-4 text-amber-500" />
-              Tabel Rekapitulasi Laporan Masuk
-            </span>
-            <span className="text-xs font-bold text-slate-500 bg-slate-100 px-3 py-1 rounded-xl border border-slate-200">
-              Menampilkan {filteredReports.length} dari {termReports.length} Laporan ({activeSemester})
-            </span>
-          </div>
+        {/* KONTEN TAB 1: TABEL REKAPITULASI LAPORAN MASUK */}
+        {activeSubTab === 'rekap_masuk' && (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-display font-black text-sm text-slate-800 flex items-center gap-2">
+                <Users className="w-4 h-4 text-amber-500" />
+                Tabel Rekapitulasi Laporan Masuk
+              </span>
+              <span className="text-xs font-bold text-slate-500 bg-slate-100 px-3 py-1 rounded-xl border border-slate-200">
+                Menampilkan {filteredReports.length} dari {termReports.length} Laporan ({activeSemester})
+              </span>
+            </div>
 
-          <div className="overflow-x-auto border-2 border-slate-200 rounded-3xl shadow-xs">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="bg-slate-100 text-slate-800 uppercase font-black border-b border-slate-200">
-                  <th className="p-3 w-10 text-center">No</th>
-                  <th className="p-3 min-w-[110px]">Tanggal &amp; Waktu</th>
-                  <th className="p-3 min-w-[180px]">Nama Peserta Didik</th>
-                  <th className="p-3 text-center">Kelas</th>
-                  <th className="p-3 text-center min-w-[220px]">Status 7 Kebiasaan</th>
-                  <th className="p-3 text-center">Skor</th>
-                  <th className="p-3 text-center w-24">Aksi</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {loading ? (
-                  <tr>
-                    <td colSpan={7} className="p-8 text-center text-slate-500 font-medium">
-                      <div className="flex items-center justify-center gap-2">
-                        <RefreshCw className="w-5 h-5 animate-spin text-amber-500" />
-                        <span>Menghubungkan ke collection Firestore `laporan_kebiasaan`...</span>
-                      </div>
-                    </td>
+            <div className="overflow-x-auto border-2 border-slate-200 rounded-3xl shadow-xs">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-100 text-slate-800 uppercase font-black border-b border-slate-200">
+                    <th className="p-3 w-10 text-center">No</th>
+                    <th className="p-3 min-w-[110px]">Tanggal &amp; Waktu</th>
+                    <th className="p-3 min-w-[180px]">Nama Peserta Didik</th>
+                    <th className="p-3 text-center">Kelas</th>
+                    <th className="p-3 text-center min-w-[200px]">Status 7 Kebiasaan</th>
+                    <th className="p-3 text-center">Skor</th>
+                    <th className="p-3 text-center min-w-[150px]">Status Kebiasaan</th>
+                    <th className="p-3 text-center w-24 no-print">Aksi</th>
                   </tr>
-                ) : filteredReports.length === 0 ? (
-                  <tr>
-                    <td colSpan={7} className="p-8 text-center text-slate-500 font-medium space-y-2">
-                      <p>Belum ada data laporan kebiasaan pada {activeSemester} ({activeYear}).</p>
-                      {isTodayInActiveSemester && (
-                        <button
-                          type="button"
-                          onClick={handleSeedSampleData}
-                          className="text-xs text-indigo-600 hover:underline font-bold cursor-pointer"
-                        >
-                          + Tambahkan Data Sampel Awal
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                ) : (
-                  filteredReports.map((item, idx) => {
-                    const matchedStudent = students.find(
-                      (s) => s.nama.toLowerCase() === item.namaSiswa.toLowerCase() || s.id === item.studentId
-                    );
-
-                    return (
-                      <tr key={item.id || idx} className="hover:bg-slate-50 transition">
-                        <td className="p-3 text-center font-bold text-slate-500">{idx + 1}</td>
-                        <td className="p-3">
-                          <span className="font-mono font-bold text-slate-800 block text-xs">
-                            {item.tanggal}
-                          </span>
-                          <span className="text-[10px] text-slate-500 flex items-center gap-1 mt-0.5">
-                            <Clock className="w-3 h-3 text-slate-400" /> {item.waktuKirim || '06:30 WIB'}
-                          </span>
-                        </td>
-                        <td className="p-3">
-                          <div className="flex items-center gap-2.5">
-                            <img
-                              src={matchedStudent?.fotoUrl || 'https://images.unsplash.com/photo-1544005313-94ddf0286df2?w=150'}
-                              alt={item.namaSiswa}
-                              className="w-8 h-8 rounded-xl object-cover border border-slate-300 shrink-0 bg-white"
-                            />
-                            <div>
-                              <span className="font-display font-black text-slate-900 block text-xs">
-                                {item.namaSiswa}
-                              </span>
-                              {matchedStudent?.nisn && (
-                                <span className="text-[10px] font-mono text-slate-500">
-                                  NISN: {matchedStudent.nisn}
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                        </td>
-                        <td className="p-3 text-center">
-                          <span className="px-2.5 py-1 rounded-xl bg-slate-100 text-slate-800 font-black text-[11px] border border-slate-200">
-                            {item.kelas}
-                          </span>
-                        </td>
-                        <td className="p-3 text-center">
-                          {/* 7 Habit Badges Indicators */}
-                          <div className="flex items-center justify-center gap-1.5 flex-wrap">
-                            {TUJUH_KEBIASAAN_LIST.map((h) => {
-                              const done = Boolean(item.kebiasaan?.[h.id as keyof typeof item.kebiasaan]);
-                              return (
-                                <span
-                                  key={h.id}
-                                  title={`${h.label}: ${done ? 'Sudah Dilaksanakan' : 'Belum Dilaksanakan'}`}
-                                  className={`w-6 h-6 rounded-lg text-xs flex items-center justify-center border transition ${
-                                    done
-                                      ? 'bg-emerald-100 text-emerald-800 border-emerald-300 font-bold shadow-2xs'
-                                      : 'bg-slate-100 text-slate-400 border-slate-200 opacity-40 grayscale'
-                                  }`}
-                                >
-                                  {h.icon}
-                                </span>
-                              );
-                            })}
-                          </div>
-                        </td>
-                        <td className="p-3 text-center">
-                          <span
-                            className={`px-3 py-1 rounded-full text-xs font-black inline-flex items-center gap-1 ${
-                              item.skor === 7
-                                ? 'bg-amber-100 text-amber-900 border border-amber-300 shadow-2xs'
-                                : item.skor >= 5
-                                ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
-                                : 'bg-slate-100 text-slate-700 border border-slate-300'
-                            }`}
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {loading ? (
+                    <tr>
+                      <td colSpan={8} className="p-8 text-center text-slate-500 font-medium">
+                        <div className="flex items-center justify-center gap-2">
+                          <RefreshCw className="w-5 h-5 animate-spin text-amber-500" />
+                          <span>Menghubungkan ke collection Firestore `laporan_kebiasaan`...</span>
+                        </div>
+                      </td>
+                    </tr>
+                  ) : filteredReports.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="p-8 text-center text-slate-500 font-medium space-y-2">
+                        <p>Belum ada data laporan kebiasaan pada {activeSemester} ({activeYear}).</p>
+                        {isTodayInActiveSemester && (
+                          <button
+                            type="button"
+                            onClick={handleSeedSampleData}
+                            className="text-xs text-indigo-600 hover:underline font-bold cursor-pointer"
                           >
-                            {item.skor === 7 && <Sparkles className="w-3 h-3 text-amber-500 fill-current" />}
-                            <span>{item.skor} / 7</span>
-                          </span>
-                        </td>
-                        <td className="p-3 text-center">
-                          <div className="flex items-center justify-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => setActiveModalReport(item)}
-                              className="p-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 transition cursor-pointer"
-                              title="Lihat Rincian Catatan 7 Kebiasaan Siswa"
+                            + Tambahkan Data Sampel Awal
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredReports.map((item, idx) => {
+                      const matchedStudent = students.find(
+                        (s) => s.nama.toLowerCase() === item.namaSiswa.toLowerCase() || s.id === item.studentId
+                      );
+                      const habitRank =
+                        (matchedStudent?.id && habitsStatusMap.get(matchedStudent.id)) ||
+                        habitsStatusMap.get(`${item.namaSiswa.toLowerCase()}__${item.kelas}`);
+
+                      return (
+                        <tr key={item.id || idx} className="hover:bg-slate-50 transition">
+                          <td className="p-3 text-center font-bold text-slate-500">{idx + 1}</td>
+                          <td className="p-3">
+                            <span className="font-mono font-bold text-slate-800 block text-xs">
+                              {item.tanggal}
+                            </span>
+                            <span className="text-[10px] text-slate-500 flex items-center gap-1 mt-0.5">
+                              <Clock className="w-3 h-3 text-slate-400" /> {item.waktuKirim || '06:30 WIB'}
+                            </span>
+                          </td>
+                          <td className="p-3">
+                            <div className="flex items-center gap-2.5">
+                              <img
+                                src={matchedStudent?.fotoUrl || 'https://images.unsplash.com/photo-1544005313-94ddf0286df2?w=150'}
+                                alt={item.namaSiswa}
+                                className="w-8 h-8 rounded-xl object-cover border border-slate-300 shrink-0 bg-white"
+                              />
+                              <div>
+                                <span className="font-display font-black text-slate-900 block text-xs">
+                                  {item.namaSiswa}
+                                </span>
+                                {matchedStudent?.nisn && (
+                                  <span className="text-[10px] font-mono text-slate-500">
+                                    NISN: {matchedStudent.nisn}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          </td>
+                          <td className="p-3 text-center">
+                            <span className="px-2.5 py-1 rounded-xl bg-slate-100 text-slate-800 font-black text-[11px] border border-slate-200">
+                              {item.kelas}
+                            </span>
+                          </td>
+                          <td className="p-3 text-center">
+                            {/* 7 Habit Badges Indicators */}
+                            <div className="flex items-center justify-center gap-1.5 flex-wrap">
+                              {TUJUH_KEBIASAAN_LIST.map((h) => {
+                                const done = Boolean(item.kebiasaan?.[h.id as keyof typeof item.kebiasaan]);
+                                return (
+                                  <span
+                                    key={h.id}
+                                    title={`${h.label}: ${done ? 'Sudah Dilaksanakan' : 'Belum Dilaksanakan'}`}
+                                    className={`w-6 h-6 rounded-lg text-xs flex items-center justify-center border transition ${
+                                      done
+                                        ? 'bg-emerald-100 text-emerald-800 border-emerald-300 font-bold shadow-2xs'
+                                        : 'bg-slate-100 text-slate-400 border-slate-200 opacity-40 grayscale'
+                                    }`}
+                                  >
+                                    {h.icon}
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          </td>
+                          <td className="p-3 text-center">
+                            <span
+                              className={`px-3 py-1 rounded-full text-xs font-black inline-flex items-center gap-1 ${
+                                item.skor === 7
+                                  ? 'bg-amber-100 text-amber-900 border border-amber-300 shadow-2xs'
+                                  : item.skor >= 5
+                                  ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                                  : 'bg-slate-100 text-slate-700 border border-slate-300'
+                              }`}
                             >
-                              <Eye className="w-4 h-4" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => item.id && setDeleteTargetReportId(item.id)}
-                              className="p-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 transition cursor-pointer"
-                              title="Hapus Laporan ini"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          </div>
+                              {item.skor === 7 && <Sparkles className="w-3 h-3 text-amber-500 fill-current" />}
+                              <span>{item.skor} / 7</span>
+                            </span>
+                          </td>
+                          <td className="p-3 text-center">
+                            {habitRank?.isBestSevenHabits ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-indigo-100 text-indigo-800 border border-indigo-300 text-[10px] font-black">
+                                <Crown className="w-3 h-3 shrink-0" />
+                                <span>7 Kebiasaan Terbaik</span>
+                              </span>
+                            ) : (
+                              <span className="text-[10px] text-slate-400 font-semibold">—</span>
+                            )}
+                          </td>
+                          <td className="p-3 text-center no-print">
+                            <div className="flex items-center justify-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setActiveModalReport(item)}
+                                className="p-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 transition cursor-pointer"
+                                title="Lihat Rincian Catatan 7 Kebiasaan Siswa"
+                              >
+                                <Eye className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => item.id && setDeleteTargetReportId(item.id)}
+                                className="p-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 transition cursor-pointer"
+                                title="Hapus Laporan ini"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* KONTEN TAB 2: LAPORAN SISWA 7 KEBIASAAN TERBAIK */}
+        {activeSubTab === 'kebiasaan_terbaik' && (
+          <div className="space-y-5">
+            <BestSevenHabitsHighlightPanel
+              habitsRanked={habitsRanked}
+              effectiveDays={rankingEffectiveDays}
+              thresholds={rankingThresholds}
+              onChangeThresholds={setRankingThresholds}
+              scopeLabel={`${selectedClassFilter}${
+                selectedDateFilter
+                  ? ` • ${selectedDateFilter}`
+                  : effectiveMonthForRanking
+                  ? ` • ${effectiveMonthForRanking}`
+                  : ` • ${activeSemester}`
+              }`}
+            />
+
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-display font-black text-sm text-slate-800 flex items-center gap-2">
+                  <Award className="w-4 h-4 text-indigo-600" />
+                  Tabel Peringkat &amp; Rekapitulasi 7 Kebiasaan Per Siswa
+                </span>
+                <span className="text-xs font-bold text-slate-500 bg-slate-100 px-3 py-1 rounded-xl border border-slate-200">
+                  {habitsRanked.length} Siswa • {rankingEffectiveDays} Hari Efektif
+                </span>
+              </div>
+
+              <div className="overflow-x-auto border-2 border-slate-200 rounded-3xl shadow-xs">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-slate-100 text-slate-800 uppercase font-black border-b border-slate-200">
+                      <th className="p-3 w-10 text-center">No</th>
+                      <th className="p-3 min-w-[180px]">Nama Peserta Didik</th>
+                      <th className="p-3 text-center">Kelas</th>
+                      <th className="p-3 text-center">Hari Lapor</th>
+                      <th className="p-3 text-center">Rerata 7 Kebiasaan</th>
+                      <th className="p-3 text-center">Kebiasaan ≥ 80%</th>
+                      <th className="p-3 text-center">Kebiasaan Terendah</th>
+                      <th className="p-3 text-center min-w-[170px]">Status 7 Kebiasaan</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {habitsRanked.length === 0 ? (
+                      <tr>
+                        <td colSpan={8} className="p-8 text-center text-slate-500">
+                          Belum ada data siswa pada filter saat ini.
                         </td>
                       </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
+                    ) : (
+                      habitsRanked.map((row, idx) => (
+                        <tr key={row.id || idx} className="hover:bg-slate-50 transition">
+                          <td className="p-3 text-center font-bold text-slate-500">{idx + 1}</td>
+                          <td className="p-3">
+                            <span className="font-display font-black text-slate-900 block text-xs">
+                              {row.nama}
+                            </span>
+                            {row.nisn && (
+                              <span className="text-[10px] font-mono text-slate-500">
+                                NISN: {row.nisn}
+                              </span>
+                            )}
+                          </td>
+                          <td className="p-3 text-center">
+                            <span className="px-2 py-0.5 rounded-lg bg-slate-100 text-slate-800 font-bold text-[11px]">
+                              {row.kelas}
+                            </span>
+                          </td>
+                          <td className="p-3 text-center font-mono font-bold text-slate-700">
+                            {row.totalReports || 0} hari
+                          </td>
+                          <td className="p-3 text-center font-mono font-black text-indigo-700">
+                            {row.averageScore}%
+                          </td>
+                          <td className="p-3 text-center font-mono font-bold text-slate-800">
+                            {row.veryGoodCount} / 7
+                          </td>
+                          <td className="p-3 text-center text-[11px] text-slate-600">
+                            {row.lowestHabitLabel} ({row.lowestHabitScore}%)
+                          </td>
+                          <td className="p-3 text-center">
+                            {row.isBestSevenHabits ? (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-indigo-100 text-indigo-800 border border-indigo-300 text-[10px] font-black">
+                                <Crown className="w-3 h-3 shrink-0" />
+                                <span>7 Kebiasaan Terbaik</span>
+                              </span>
+                            ) : (row.totalReports || 0) > 0 ? (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-bold">
+                                Perlu Penguatan
+                              </span>
+                            ) : (
+                              <span className="text-[10px] text-slate-400 font-semibold">—</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
           </div>
-        </div>
+        )}
+
+        {/* KONTEN TAB 2: ANALISIS INDIKATOR & GRAFIK KEBERHASILAN */}
+        {activeSubTab === 'indikator' && (
+          <KebiasaanIndicatorAnalysis
+            reports={filteredReports}
+            contextLabel={`${selectedClassFilter}${selectedDateFilter ? ` • ${selectedDateFilter}` : ''} • ${activeSemester}`}
+          />
+        )}
       </div>
 
       {/* MODAL RINCIAN LAPORAN 7 KEBIASAAN */}
@@ -1463,6 +1762,13 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
                     </table>
                   </div>
                 )}
+
+                {/* 5B. ANALISIS INDIKATOR & GRAFIK KEBERHASILAN */}
+                <KebiasaanIndicatorAnalysis
+                  reports={monthlyReports}
+                  contextLabel={`${monthlySelectedMonthName} ${printYear} • ${printClass}`}
+                  compactPrint
+                />
 
                 {/* 6. CATATAN & EVALUASI PEMBIASAAN */}
                 <div className="border border-slate-900 rounded-xl p-3 bg-slate-50/40 text-xs space-y-1 print-break-inside-avoid">

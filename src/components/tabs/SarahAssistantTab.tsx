@@ -2091,10 +2091,13 @@ export const SarahAssistantTab: React.FC<Props> = ({
   return (
     <section className="space-y-6">
       {/* Header Banner */}
-      <div className="relative overflow-hidden rounded-[2rem] bg-gradient-to-r from-rose-600 via-rose-700 to-indigo-700 p-6 sm:p-8 text-white shadow-lg no-print">
+      <div
+        data-executive-banner="true"
+        className="relative overflow-hidden rounded-[2rem] bg-slate-950 border-2 border-slate-800 p-6 sm:p-8 text-white shadow-xl no-print"
+      >
         <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
           <div className="flex items-start gap-4 max-w-2xl">
-            <div className="hidden sm:flex w-16 h-16 rounded-2xl overflow-hidden border-2 border-white/50 bg-white/15 shrink-0 shadow-md items-center justify-center">
+            <div className="hidden sm:flex w-16 h-16 rounded-2xl overflow-hidden border-2 border-slate-700 bg-slate-900 shrink-0 shadow-md items-center justify-center">
               {!avatarLoadError ? (
                 <img
                   src={sarahHeaderAvatarSrc}
@@ -2109,41 +2112,41 @@ export const SarahAssistantTab: React.FC<Props> = ({
             </div>
             <div className="space-y-2">
               <div className="flex flex-wrap items-center gap-2">
-                <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/15 border border-white/25 text-[11px] font-black uppercase tracking-wider">
+                <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-slate-800/90 border border-slate-700 text-[11px] font-black uppercase tracking-wider text-amber-300 shadow-2xs">
                   <Sparkles className="w-3.5 h-3.5 text-amber-300" />
                   <span>Asisten AI Terintegrasi SERBU 21</span>
                 </div>
                 <button
                   type="button"
                   onClick={() => setIsInfoModalOpen(true)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-pink-500/35 hover:bg-pink-500/55 border border-pink-200/50 text-[11px] font-bold text-white transition cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-pink-950/70 hover:bg-pink-900/80 border border-pink-700/60 text-[11px] font-bold text-pink-200 transition cursor-pointer shadow-2xs"
                   title="Tentang & Dedikasi SARAH"
                 >
-                  <Heart className="w-3.5 h-3.5 text-pink-200 fill-pink-200" />
+                  <Heart className="w-3.5 h-3.5 text-pink-300 fill-pink-300" />
                   <span>Tentang SARAH</span>
                 </button>
               </div>
-              <h1 className="font-display font-black text-2xl sm:text-3xl tracking-tight">
+              <h1 className="font-display font-black text-2xl sm:text-3xl tracking-tight text-white">
                 SARAH — Sistem Asisten Adaptif, Ramah, Amanah &amp; Humanis
               </h1>
-              <p className="text-xs sm:text-sm text-rose-100 leading-relaxed">
+              <p className="text-xs sm:text-sm text-slate-200 leading-relaxed">
                 Sahabat pendidik berjiwa kasih sayang untuk tanya jawab bebas, membuat LKPD menarik siap cetak, Modul Ajar Berdiferensiasi, soal CBT otomatis, serta memantau diskusi belajar siswa.
               </p>
             </div>
           </div>
 
           <div className="grid grid-cols-3 gap-2.5 shrink-0">
-            <div className="bg-white/15 backdrop-blur-xs border border-white/20 rounded-2xl p-3 text-center">
-              <span className="text-[10px] uppercase font-extrabold text-rose-100 block">Memori KB</span>
-              <span className="text-xl font-display font-black">{knowledgeDocs.length}</span>
+            <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-3 text-center shadow-md">
+              <span className="text-[10px] uppercase font-extrabold text-amber-300 block">Memori KB</span>
+              <span className="text-xl font-display font-black text-white">{knowledgeDocs.length}</span>
             </div>
-            <div className="bg-white/15 backdrop-blur-xs border border-white/20 rounded-2xl p-3 text-center">
-              <span className="text-[10px] uppercase font-extrabold text-rose-100 block">Media Ajar</span>
-              <span className="text-xl font-display font-black">{mediaAjarDocs.length}</span>
+            <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-3 text-center shadow-md">
+              <span className="text-[10px] uppercase font-extrabold text-amber-300 block">Media Ajar</span>
+              <span className="text-xl font-display font-black text-white">{mediaAjarDocs.length}</span>
             </div>
-            <div className="bg-white/15 backdrop-blur-xs border border-white/20 rounded-2xl p-3 text-center">
-              <span className="text-[10px] uppercase font-extrabold text-rose-100 block">Tanya Siswa</span>
-              <span className="text-xl font-display font-black">{studentLogs.length}</span>
+            <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-3 text-center shadow-md">
+              <span className="text-[10px] uppercase font-extrabold text-amber-300 block">Tanya Siswa</span>
+              <span className="text-xl font-display font-black text-white">{studentLogs.length}</span>
             </div>
           </div>
         </div>

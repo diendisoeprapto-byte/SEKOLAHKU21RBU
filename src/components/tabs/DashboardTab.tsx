@@ -151,30 +151,33 @@ export const DashboardTab: React.FC<Props> = ({
       {/* ============================================================== */}
       {/* 1. TOP BANNER EKSEKUTIF BERANDA SEKOLAH                        */}
       {/* ============================================================== */}
-      <div className="bg-gradient-to-r from-rose-600 via-rose-700 to-amber-500 rounded-3xl p-6 sm:p-8 text-white shadow-xl flex flex-col lg:flex-row items-center justify-between gap-6">
+      <div
+        data-executive-banner="true"
+        className="relative overflow-hidden bg-slate-950 text-white rounded-3xl p-6 sm:p-8 shadow-xl flex flex-col lg:flex-row items-center justify-between gap-6 border-2 border-slate-800"
+      >
         <div className="space-y-2">
-          <span className="inline-flex items-center gap-1.5 bg-white/20 px-3.5 py-1 rounded-full text-xs font-extrabold uppercase backdrop-blur-md">
+          <span className="inline-flex items-center gap-1.5 bg-slate-800/90 px-3.5 py-1 rounded-full text-xs font-extrabold uppercase text-amber-300 border border-slate-700 shadow-2xs">
             <Award className="w-3.5 h-3.5 text-yellow-300" /> Beranda Resmi • {profile.name}
           </span>
-          <h2 className="text-2xl sm:text-3xl font-display font-black tracking-tight">
+          <h2 className="text-2xl sm:text-3xl font-display font-black tracking-tight text-white">
             Sistem Informasi Akademik & Kurikulum Merdeka
           </h2>
-          <p className="text-xs sm:text-sm text-rose-100 max-w-3xl leading-relaxed">
+          <p className="text-xs sm:text-sm text-slate-200 max-w-3xl leading-relaxed">
             Menampilkan data kunci seluruh rombel (1A – 6B), monitoring profil tenaga pendidik,
             kehadiran barcode real-time, kesetaraan gender, serta status sinkronisasi
             cloud multi-perangkat.
           </p>
         </div>
 
-        <div className="bg-white/15 backdrop-blur-md p-4 sm:p-5 rounded-2xl border border-white/25 text-center shrink-0 min-w-[220px]">
-          <span className="text-[11px] uppercase font-bold text-yellow-200 block">Rombel Aktif Pilihan</span>
-          <div className="text-xl sm:text-2xl font-display font-black mt-0.5">
+        <div className="bg-slate-900/90 p-4 sm:p-5 rounded-2xl border border-slate-700/80 text-center shrink-0 min-w-[220px] shadow-md">
+          <span className="text-[11px] uppercase font-bold text-amber-300 block">Rombel Aktif Pilihan</span>
+          <div className="text-xl sm:text-2xl font-display font-black mt-0.5 text-white">
             {activeClass}
           </div>
-          <span className="text-xs text-rose-100 block mt-1">
-            <strong>{activeYear}</strong> • <strong>{activeSemester}</strong>
+          <span className="text-xs text-slate-200 block mt-1">
+            <strong className="text-white">{activeYear}</strong> • <strong className="text-white">{activeSemester}</strong>
           </span>
-          <span className="text-[11px] text-yellow-100 block mt-0.5">
+          <span className="text-[11px] text-amber-200/90 block mt-0.5">
             Wali Kelas: {homeroomTeacher ? homeroomTeacher.nama : 'Belum Ditugaskan'}
           </span>
         </div>

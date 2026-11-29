@@ -1,7 +1,8 @@
 import React, { useMemo, useEffect, useState, useRef } from 'react';
-import { Menu, Calendar, Clock, GraduationCap, Power, KeyRound, Lock, Camera, MapPin, Compass, ChevronDown } from 'lucide-react';
+import { Menu, Calendar, Clock, GraduationCap, Power, KeyRound, Lock, Camera, MapPin, Compass, ChevronDown, Palette, Sun, Moon } from 'lucide-react';
 import { SchoolProfile, ActiveUser, ActiveExamHeaderStatus, hasAdminMenuAccess } from '../types';
 import { ACADEMIC_YEARS, CLASSES_LIST } from '../utils/storage';
+import { getDynamicThemeLocal } from '../utils/dynamicThemeEngine';
 import { useLiveLocation } from '../utils/liveLocation';
 import { LiveLocationModal } from './modals/LiveLocationModal';
 
@@ -19,6 +20,8 @@ interface Props {
   activeExamStatus?: ActiveExamHeaderStatus | null;
   onLogoSecretClick?: () => void;
   isExamActive?: boolean;
+  onOpenThemeStudio?: () => void;
+  onToggleThemeMode?: () => void;
 }
 
 export const Header: React.FC<Props> = ({
@@ -35,6 +38,8 @@ export const Header: React.FC<Props> = ({
   activeExamStatus,
   onLogoSecretClick,
   isExamActive = false,
+  onOpenThemeStudio,
+  onToggleThemeMode,
 }) => {
   const [isLocationModalOpen, setIsLocationModalOpen] = useState(false);
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
@@ -407,6 +412,63 @@ export const Header: React.FC<Props> = ({
                         </div>
                       </button>
                     )}
+
+                    {activeUser.role !== 'siswa' && onOpenThemeStudio && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsUserMenuOpen(false);
+                          onOpenThemeStudio();
+                        }}
+                        className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-2xl text-left text-xs font-bold text-slate-700 hover:bg-rose-50 hover:text-rose-700 transition cursor-pointer"
+                      >
+                        <div className="w-8 h-8 rounded-xl bg-rose-100 text-rose-600 flex items-center justify-center shrink-0">
+                          <Palette className="w-4 h-4" />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="font-extrabold text-slate-800">Tema Dinamis &amp; Wallpaper</div>
+                          <div className="text-[10px] text-slate-400 font-medium">
+                            {(profile.dynamicTheme?.enabled ? profile.dynamicTheme.versionTitle : getDynamicThemeLocal(profile.npsn)?.versionTitle) || 'Sesuaikan tema warna aplikasi'}
+                          </div>
+                        </div>
+                      </button>
+                    )}
+
+                    {onToggleThemeMode && (() => {
+                      const activeMode =
+                        (profile.dynamicTheme?.enabled ? profile.dynamicTheme.mode : getDynamicThemeLocal(profile.npsn)?.mode) ||
+                        (typeof document !== 'undefined' && document.documentElement.getAttribute('data-serbu-theme-mode') === 'dark' ? 'dark' : 'light');
+                      const isDark = activeMode === 'dark';
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onToggleThemeMode();
+                          }}
+                          className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-2xl text-left text-xs font-bold text-slate-700 hover:bg-slate-100 transition cursor-pointer"
+                        >
+                          <div className="w-8 h-8 rounded-xl bg-slate-100 text-slate-700 flex items-center justify-center shrink-0">
+                            {isDark ? <Moon className="w-4 h-4 text-sky-500" /> : <Sun className="w-4 h-4 text-amber-500" />}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="font-extrabold text-slate-800">
+                              {isDark ? 'Mode Gelap Aktif' : 'Mode Terang Aktif'}
+                            </div>
+                            <div className="text-[10px] text-slate-400 font-medium">
+                              Klik untuk beralih ke {isDark ? 'Mode Terang' : 'Mode Gelap'}
+                            </div>
+                          </div>
+                          <span
+                            aria-hidden="true"
+                            className={`w-10 h-5.5 rounded-full p-0.5 flex items-center transition-colors shrink-0 ${
+                              isDark ? 'bg-slate-900 justify-end' : 'bg-amber-400/90 justify-start'
+                            }`}
+                          >
+                            <span className="w-4.5 h-4.5 rounded-full bg-white shadow-xs" />
+                          </span>
+                        </button>
+                      );
+                    })()}
 
                     {isAdminAccess && (
                       <div className="my-1 border-t border-slate-100" />

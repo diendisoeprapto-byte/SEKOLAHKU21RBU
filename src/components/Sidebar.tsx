@@ -38,6 +38,7 @@ import {
   Lock,
   Package,
   Globe,
+  Palette,
 } from 'lucide-react';
 import {
   ActiveExamHeaderStatus,
@@ -98,6 +99,7 @@ export type TabId =
   | 'pustaka-kkg'
   | 'asisten-sarah'
   | 'administrasi-pembelajaran'
+  | 'tema-dinamis'
   | 'super-access-endi';
 
 interface Props {
@@ -264,13 +266,13 @@ export const Sidebar: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => window.dispatchEvent(new Event('serbu21-open-tanya-sarah'))}
-              className="w-full px-4 py-3 rounded-2xl font-display font-extrabold text-xs sm:text-sm flex items-center justify-between gap-2 text-left transition bg-gradient-to-r from-rose-50 via-pink-50 to-indigo-50 border-2 border-rose-200 text-rose-900 hover:from-rose-100 hover:to-indigo-100 shadow-2xs cursor-pointer"
+              className="w-full px-4 py-3 rounded-2xl font-display font-extrabold text-xs sm:text-sm flex items-center justify-between gap-2 text-left transition bg-white dark:bg-slate-900/80 text-slate-900 dark:text-slate-100 border-2 border-indigo-200 dark:border-indigo-900/60 hover:bg-indigo-50/60 dark:hover:bg-indigo-950/40 shadow-2xs cursor-pointer"
             >
               <span className="flex items-center gap-2.5 min-w-0">
-                <MessageCircleHeart className="w-5 h-5 text-rose-600 shrink-0" />
-                <span className="truncate">Tanya SARAH (Tutor AI)</span>
+                <MessageCircleHeart className="w-5 h-5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                <span className="truncate font-black">Tanya SARAH (Tutor AI)</span>
               </span>
-              <span className="text-[9px] font-black uppercase px-2 py-0.5 rounded-full bg-rose-600 text-white shrink-0">
+              <span className="text-[9px] font-black uppercase px-2 py-0.5 rounded-full bg-indigo-600 text-white shrink-0">
                 AI
               </span>
             </button>
@@ -281,23 +283,23 @@ export const Sidebar: React.FC<Props> = ({
             onClick={() => onSelectTab('asisten-sarah')}
             className={`w-full px-4 py-3 rounded-2xl font-display font-extrabold text-xs sm:text-sm flex items-center justify-between gap-2 text-left transition border-2 cursor-pointer ${
               activeTab === 'asisten-sarah'
-                ? 'bg-gradient-to-r from-rose-600 via-rose-700 to-indigo-700 text-white shadow-md border-transparent'
-                : 'border-rose-200 bg-gradient-to-r from-rose-50/90 via-pink-50/80 to-indigo-50/90 text-indigo-950 hover:from-rose-100 hover:to-indigo-100'
+                ? 'bg-slate-950 text-white border-slate-800 shadow-md ring-2 ring-indigo-500/40'
+                : 'bg-white dark:bg-slate-900/80 text-slate-900 dark:text-slate-100 border-indigo-200/80 dark:border-indigo-900/60 hover:bg-indigo-50/50 dark:hover:bg-indigo-950/40 shadow-2xs'
             }`}
           >
             <span className="flex items-center gap-2.5 min-w-0">
               <Sparkles
                 className={`w-5 h-5 shrink-0 ${
-                  activeTab === 'asisten-sarah' ? 'text-amber-300' : 'text-rose-600'
+                  activeTab === 'asisten-sarah' ? 'text-amber-300' : 'text-indigo-600 dark:text-indigo-400'
                 }`}
               />
-              <span className="truncate">Asisten SARAH (AI)</span>
+              <span className="truncate font-black tracking-wide">Asisten SARAH (AI)</span>
             </span>
             <span
               className={`text-[9px] font-black uppercase px-2 py-0.5 rounded-full shrink-0 ${
                 activeTab === 'asisten-sarah'
-                  ? 'bg-white/20 text-white'
-                  : 'bg-rose-600 text-white'
+                  ? 'bg-indigo-600 text-white'
+                  : 'bg-indigo-100 dark:bg-indigo-950 text-indigo-800 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800'
               }`}
             >
               AI
@@ -450,15 +452,20 @@ export const Sidebar: React.FC<Props> = ({
             {/* Top Standalone: Beranda Sekolah */}
             {(!searchQuery || 'beranda sekolah dashboard'.includes(searchQuery)) && (
               <button
+                type="button"
                 onClick={() => onSelectTab('dashboard')}
-                className={`w-full px-4 py-3.5 rounded-2xl font-display font-extrabold text-xs sm:text-sm flex items-center gap-3 text-left transition border ${
+                className={`w-full px-4 py-3.5 rounded-2xl font-display font-extrabold text-xs sm:text-sm flex items-center gap-3 text-left transition border-2 cursor-pointer ${
                   activeTab === 'dashboard'
-                    ? 'bg-gradient-to-r from-rose-600 to-rose-700 text-white shadow-md border-transparent'
-                    : 'border-rose-200 bg-rose-50/70 text-rose-900 hover:bg-rose-100'
+                    ? 'bg-slate-950 text-white border-slate-800 shadow-md ring-2 ring-slate-700/50'
+                    : 'bg-white dark:bg-slate-900/80 text-slate-900 dark:text-slate-100 border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 shadow-2xs'
                 }`}
               >
-                <Home className="w-5 h-5" />
-                <span>Beranda Sekolah</span>
+                <Home
+                  className={`w-5 h-5 shrink-0 ${
+                    activeTab === 'dashboard' ? 'text-amber-400' : 'text-slate-700 dark:text-slate-300'
+                  }`}
+                />
+                <span className="font-black tracking-wide">Beranda Sekolah</span>
               </button>
             )}
 
@@ -1023,6 +1030,20 @@ export const Sidebar: React.FC<Props> = ({
                     >
                       <Database className="w-4 h-4" />
                       <span>2 Logo & Backup Data</span>
+                    </button>
+                  )}
+                  {(!searchQuery || 'tema dinamis wallpaper warna gelap terang anoa zosterops v1 v26'.includes(searchQuery)) && (
+                    <button
+                      type="button"
+                      onClick={() => onSelectTab('tema-dinamis')}
+                      className={`w-full px-3 py-2 rounded-xl font-display font-extrabold text-xs flex items-center gap-2.5 text-left transition cursor-pointer ${
+                        activeTab === 'tema-dinamis'
+                          ? 'bg-rose-600 text-white shadow-xs'
+                          : 'text-slate-700 hover:bg-rose-50'
+                      }`}
+                    >
+                      <Palette className="w-4 h-4" />
+                      <span>Tema Dinamis &amp; Wallpaper</span>
                     </button>
                   )}
                   {isAdminAccess && onOpenAdminProfile && (!searchQuery || 'ubah ganti logo foto profil admin avatar sekolah kemendikbud'.includes(searchQuery)) && (

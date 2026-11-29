@@ -1,14 +1,57 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @layer base {
   :root {
     --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
     --font-display: 'Nunito', system-ui, -apple-system, sans-serif;
+
+    /* Base Default Light Theme Variables */
+    --serbu-bg: #FFFDF9;
+    --serbu-surface: #FFFFFF;
+    --serbu-surface-soft: #F8FAFC;
+    --serbu-primary: #E11D48;
+    --serbu-primary-hover: #BE123C;
+    --serbu-primary-contrast: #FFFFFF;
+    --serbu-primary-soft: #FFE4E6;
+    --serbu-secondary: #BE123C;
+    --serbu-secondary-contrast: #FFFFFF;
+    --serbu-secondary-soft: #FFF1F2;
+    --serbu-accent: #F59E0B;
+    --serbu-accent-contrast: #0F172A;
+    --serbu-text: #0F172A;
+    --serbu-muted: #64748B;
+    --serbu-border: #E2E8F0;
+    --serbu-header-from: #E11D48;
+    --serbu-header-via: #BE123C;
+    --serbu-header-to: #9F1239;
+    --serbu-header-text: #FFFFFF;
+  }
+
+  /* Seamless Transition Between Themes */
+  html,
+  body,
+  main,
+  aside,
+  aside > div,
+  header,
+  footer,
+  section,
+  div[class*="rounded-2xl"],
+  div[class*="rounded-3xl"],
+  button:not(.no-theme-transition),
+  input,
+  select,
+  textarea {
+    transition: background-color 200ms cubic-bezier(0.16, 1, 0.3, 1),
+                border-color 200ms cubic-bezier(0.16, 1, 0.3, 1),
+                color 200ms cubic-bezier(0.16, 1, 0.3, 1);
   }
 
   body {
     font-family: var(--font-sans);
-    background-color: #FFFDF9;
+    background-color: var(--serbu-bg);
+    color: var(--serbu-text);
     background-image: radial-gradient(#FDE68A 1px, transparent 1px), radial-gradient(#FECDD3 1px, #FFFDF9 1px);
     background-size: 36px 36px;
     background-position: 0 0, 18px 18px;
@@ -304,3 +347,264 @@
     background: #ffffff !important;
   }
 }
+
+/* ==========================================================================
+   MODUL TEMA DINAMIS SERBU 21 (Light & Dark Wallpaper-Derived CSS Variables)
+   ========================================================================== */
+html body {
+  background-color: var(--serbu-bg);
+  color: var(--serbu-text);
+  background-image:
+    radial-gradient(color-mix(in srgb, var(--serbu-border) 70%, transparent) 1px, transparent 1px),
+    radial-gradient(color-mix(in srgb, var(--serbu-primary) 16%, transparent) 1px, var(--serbu-bg) 1px);
+  background-size: 36px 36px;
+  background-position: 0 0, 18px 18px;
+}
+
+:where(html[data-serbu-theme-mode="dark"], html.dark) body {
+  background-color: var(--serbu-bg) !important;
+  color: var(--serbu-text) !important;
+  background-image:
+    radial-gradient(rgba(255, 255, 255, 0.08) 1px, transparent 1px),
+    radial-gradient(color-mix(in srgb, var(--serbu-primary) 22%, transparent) 1px, var(--serbu-bg) 1px) !important;
+  background-size: 36px 36px;
+  background-position: 0 0, 18px 18px;
+}
+
+html ::selection {
+  background-color: var(--serbu-primary);
+  color: var(--serbu-primary-contrast);
+}
+
+.sidebar-scroll::-webkit-scrollbar-track {
+  background: var(--serbu-primary-soft);
+}
+.sidebar-scroll::-webkit-scrollbar-thumb {
+  background: var(--serbu-primary);
+}
+
+:where(html[data-serbu-theme-mode="dark"], html.dark) .sidebar-scroll::-webkit-scrollbar-track {
+  background: var(--serbu-surface) !important;
+}
+:where(html[data-serbu-theme-mode="dark"], html.dark) .sidebar-scroll::-webkit-scrollbar-thumb {
+  background: var(--serbu-border) !important;
+}
+
+/* Header gradient & contrast */
+header {
+  background-image: linear-gradient(
+    90deg,
+    var(--serbu-header-from),
+    var(--serbu-header-via),
+    var(--serbu-header-to)
+  ) !important;
+  color: var(--serbu-header-text);
+  border-bottom: 1px solid color-mix(in srgb, var(--serbu-border) 35%, transparent);
+}
+
+/* Brand accent adaptation across SERBU 21 (preserving semantic emerald/amber/purple badges) */
+html[data-serbu-theme="custom"] .bg-rose-600 {
+  background-color: var(--serbu-primary) !important;
+  color: var(--serbu-primary-contrast) !important;
+}
+html[data-serbu-theme="custom"] .hover\:bg-rose-700:hover,
+html[data-serbu-theme="custom"] .bg-rose-700 {
+  background-color: var(--serbu-primary-hover) !important;
+}
+html[data-serbu-theme="custom"] .from-rose-600 {
+  --tw-gradient-from: var(--serbu-primary) var(--tw-gradient-from-position) !important;
+}
+html[data-serbu-theme="custom"] .to-rose-700 {
+  --tw-gradient-to: var(--serbu-secondary) var(--tw-gradient-to-position) !important;
+}
+html[data-serbu-theme="custom"] .via-rose-700 {
+  --tw-gradient-via: var(--serbu-primary-hover) var(--tw-gradient-via-position) !important;
+}
+html[data-serbu-theme="custom"] .text-rose-600,
+html[data-serbu-theme="custom"] .text-rose-700 {
+  color: var(--serbu-primary) !important;
+}
+html[data-serbu-theme="custom"] .border-rose-500,
+html[data-serbu-theme="custom"] .border-rose-600 {
+  border-color: var(--serbu-primary) !important;
+}
+html[data-serbu-theme="custom"] .border-rose-100,
+html[data-serbu-theme="custom"] .border-rose-200 {
+  border-color: var(--serbu-border) !important;
+}
+html[data-serbu-theme="custom"] .bg-rose-50,
+html[data-serbu-theme="custom"] .bg-rose-50\/30,
+html[data-serbu-theme="custom"] .bg-rose-50\/70,
+html[data-serbu-theme="custom"] .bg-rose-50\/90,
+html[data-serbu-theme="custom"] .bg-rose-100 {
+  background-color: var(--serbu-primary-soft) !important;
+}
+html[data-serbu-theme="custom"] .accent-rose-600 {
+  accent-color: var(--serbu-primary) !important;
+}
+
+/* Light-mode custom surfaces */
+:where(html[data-serbu-theme-mode="light"]:not(.dark)) main .bg-white:not(.a4-rapor-sheet):not(.f4-rapor-sheet):not(.lkpd-print-sheet):not([data-theme-preview]),
+:where(html[data-serbu-theme-mode="light"]:not(.dark)) aside > div,
+:where(html[data-serbu-theme-mode="light"]:not(.dark)) footer {
+  background-color: var(--serbu-surface);
+  border-color: var(--serbu-border);
+}
+
+/* Comprehensive Dark-mode surface, text, border & input adaptation */
+:where(html[data-serbu-theme-mode="dark"], html.dark) main :is(.bg-white, .bg-slate-50, .bg-slate-50\/80, .bg-slate-50\/90, .bg-slate-100, .bg-slate-100\/80):not(.a4-rapor-sheet):not(.f4-rapor-sheet):not(.lkpd-print-sheet):not([data-theme-preview]):not(.a4-rapor-sheet *):not(.f4-rapor-sheet *),
+:where(html[data-serbu-theme-mode="dark"], html.dark) aside :is(.bg-white, .bg-white\/80, .bg-slate-50, .bg-slate-100, .bg-slate-100\/80, .bg-slate-200\/70):not([data-theme-preview]),
+:where(html[data-serbu-theme-mode="dark"], html.dark) footer,
+:where(html[data-serbu-theme-mode="dark"], html.dark) [data-login-panel="true"],
+:where(html[data-serbu-theme-mode="dark"], html.dark) [data-login-panel="true"] :is(.bg-white, .bg-slate-50, .bg-slate-100, .bg-slate-200\/70):not([data-theme-preview]),
+:where(html[data-serbu-theme-mode="dark"], html.dark) header .bg-white.rounded-3xl,
+:where(html[data-serbu-theme-mode="dark"], html.dark) .fixed.inset-0 :is(.bg-white, .bg-slate-50):not([data-theme-preview]):not(.a4-rapor-sheet *):not(.f4-rapor-sheet *) {
+  background-color: var(--serbu-surface) !important;
+  background-image: none !important;
+  color: var(--serbu-text) !important;
+  border-color: var(--serbu-border) !important;
+}
+
+:where(html[data-serbu-theme-mode="dark"], html.dark) header select {
+  background-color: var(--serbu-surface) !important;
+  color: var(--serbu-text) !important;
+  border: 1px solid var(--serbu-border);
+}
+
+:where(html[data-serbu-theme-mode="dark"], html.dark) :is(main, aside, footer, [data-login-panel="true"], header .bg-white.rounded-3xl, .fixed.inset-0) :is(.text-slate-900, .text-slate-800, .text-slate-700):not(.a4-rapor-sheet *):not(.f4-rapor-sheet *):not([data-theme-preview] *):not(.bg-yellow-300):not(.bg-amber-400):not(.bg-amber-500):not(.bg-emerald-500) {
+  color: var(--serbu-text) !important;
+}
+
+:where(html[data-serbu-theme-mode="dark"], html.dark) :is(main, aside, footer, [data-login-panel="true"], header .bg-white.rounded-3xl, .fixed.inset-0) :is(.text-slate-600, .text-slate-500, .text-slate-400):not(.a4-rapor-sheet *):not(.f4-rapor-sheet *):not([data-theme-preview] *) {
+  color: var(--serbu-muted) !important;
+}
+
+:where(html[data-serbu-theme-mode="dark"], html.dark) :is(main, aside, footer, [data-login-panel="true"], .fixed.inset-0) :is(.border-slate-100, .border-slate-200, .border-slate-300, .border-rose-100, .border-rose-200, .border-sky-100, .border-sky-200, .border-amber-100, .border-amber-200):not(.a4-rapor-sheet *):not(.f4-rapor-sheet *):not([data-theme-preview] *) {
+  border-color: var(--serbu-border) !important;
+}
+
+:where(html[data-serbu-theme-mode="dark"], html.dark) :is(main, aside, [data-login-panel="true"], .fixed.inset-0) :is(input:not([type="checkbox"]):not([type="radio"]):not([type="color"]), select, textarea):not(.a4-rapor-sheet *):not(.f4-rapor-sheet *):not([data-theme-preview] *) {
+  background-color: var(--serbu-bg) !important;
+  color: var(--serbu-text) !important;
+  border-color: var(--serbu-border) !important;
+}
+
+/* Soft tinted semantic panels in Dark mode */
+:where(html[data-serbu-theme-mode="dark"], html.dark) :is(main, aside, .fixed.inset-0) :is(.bg-emerald-50, .bg-emerald-50\/60, .bg-emerald-50\/90, .bg-sky-50, .bg-sky-50\/80, .bg-indigo-50, .bg-indigo-50\/90, .bg-purple-50\/60, .bg-purple-50\/90, .bg-amber-50, .bg-amber-50\/70, .bg-teal-50\/70, .bg-rose-50, .bg-rose-50\/30, .bg-rose-50\/70, .bg-rose-50\/90, .bg-rose-100):not(.a4-rapor-sheet *):not(.f4-rapor-sheet *):not([data-theme-preview] *) {
+  background-color: var(--serbu-surface-soft) !important;
+  border-color: var(--serbu-border) !important;
+}
+
+:where(html[data-serbu-theme-mode="dark"], html.dark) :is(main, aside, .fixed.inset-0) :is(.text-emerald-900, .text-indigo-900, .text-indigo-950, .text-purple-900, .text-sky-800, .text-sky-900, .text-amber-900, .text-amber-950, .text-teal-900, .text-rose-900, .text-rose-950):not(.a4-rapor-sheet *):not(.f4-rapor-sheet *):not([data-theme-preview] *) {
+  color: var(--serbu-text) !important;
+}
+
+:where(html[data-serbu-theme-mode="dark"], html.dark) :is(main, aside, .fixed.inset-0) :is(.text-emerald-700, .text-sky-700, .text-indigo-700, .text-amber-700, .text-rose-700):not(.a4-rapor-sheet *):not(.f4-rapor-sheet *):not([data-theme-preview] *) {
+  color: #CBD5E1 !important;
+}
+
+/* Table styling in Dark mode */
+:where(html[data-serbu-theme-mode="dark"], html.dark) table:not(.a4-rapor-sheet table):not(.f4-rapor-sheet table) {
+  border-color: var(--serbu-border) !important;
+}
+:where(html[data-serbu-theme-mode="dark"], html.dark) table:not(.a4-rapor-sheet table):not(.f4-rapor-sheet table) th {
+  background-color: var(--serbu-surface-soft) !important;
+  color: var(--serbu-text) !important;
+  border-color: var(--serbu-border) !important;
+}
+:where(html[data-serbu-theme-mode="dark"], html.dark) table:not(.a4-rapor-sheet table):not(.f4-rapor-sheet table) td {
+  border-color: var(--serbu-border) !important;
+}
+
+/* Keep active sidebar button text legible and prevent disappearance */
+aside nav button[class*="bg-gradient"],
+aside button[class*="bg-gradient"],
+aside button.bg-rose-600,
+aside button[class*="bg-slate-950"],
+aside button[class*="bg-slate-900"],
+aside button[class*="bg-slate-800"],
+aside button[class*="bg-sky-600"],
+aside button[class*="bg-purple-600"],
+aside button[class*="bg-emerald-600"] {
+  background-color: #020617 !important;
+  color: #ffffff !important;
+}
+
+aside nav button[class*="bg-gradient"] span,
+aside nav button[class*="bg-gradient"] svg,
+aside button[class*="bg-gradient"] span,
+aside button[class*="bg-gradient"] svg,
+aside button.bg-rose-600 span,
+aside button.bg-rose-600 svg,
+aside button[class*="bg-slate-950"] span,
+aside button[class*="bg-slate-950"] svg,
+aside button[class*="bg-slate-900"] span,
+aside button[class*="bg-slate-900"] svg,
+aside button[class*="bg-slate-800"] span,
+aside button[class*="bg-slate-800"] svg,
+aside button[class*="bg-sky-600"] span,
+aside button[class*="bg-sky-600"] svg,
+aside button[class*="bg-purple-600"] span,
+aside button[class*="bg-purple-600"] svg,
+aside button[class*="bg-emerald-600"] span,
+aside button[class*="bg-emerald-600"] svg {
+  color: #ffffff !important;
+}
+
+aside button[class*="bg-slate-950"] .text-amber-300,
+aside button[class*="bg-slate-950"] .text-amber-400,
+aside button[class*="bg-slate-900"] .text-amber-300,
+aside button[class*="bg-slate-900"] .text-amber-400 {
+  color: #fcd34d !important;
+}
+
+/* Protect executive top banner text and background from being washed out by theme engine overrides */
+[data-executive-banner="true"] {
+  background-color: #020617 !important;
+  background-image: none !important;
+  color: #ffffff !important;
+  border-color: #1e293b !important;
+}
+[data-executive-banner="true"] h1,
+[data-executive-banner="true"] h2,
+[data-executive-banner="true"] h3 {
+  color: #ffffff !important;
+}
+[data-executive-banner="true"] p {
+  color: #e2e8f0 !important;
+}
+[data-executive-banner="true"] .text-slate-200,
+[data-executive-banner="true"] .text-slate-300 {
+  color: #e2e8f0 !important;
+}
+[data-executive-banner="true"] .text-amber-200,
+[data-executive-banner="true"] .text-amber-300,
+[data-executive-banner="true"] .text-yellow-200,
+[data-executive-banner="true"] .text-yellow-300 {
+  color: #fde68a !important;
+}
+[data-executive-banner="true"] .text-rose-100 {
+  color: #ffe4e6 !important;
+}
+
+main :is(.bg-gradient-to-r.from-slate-900, .bg-gradient-to-r.from-purple-900, .bg-gradient-to-r.from-rose-950) :is(h2, h1, p, span, strong) {
+  color: inherit !important;
+}
+main :is(.bg-gradient-to-r.from-slate-900, .bg-gradient-to-r.from-purple-900, .bg-gradient-to-r.from-rose-950) .text-slate-300 {
+  color: #cbd5e1 !important;
+}
+main :is(.bg-gradient-to-r.from-slate-900, .bg-gradient-to-r.from-purple-900, .bg-gradient-to-r.from-rose-950) .text-rose-100 {
+  color: #ffe4e6 !important;
+}
+main :is(.bg-gradient-to-r.from-slate-900, .bg-gradient-to-r.from-purple-900, .bg-gradient-to-r.from-rose-950) .text-amber-200 {
+  color: #fde68a !important;
+}
+
+@media print {
+  html body {
+    background: #ffffff !important;
+    background-image: none !important;
+    color: #0f172a !important;
+  }
+}
+

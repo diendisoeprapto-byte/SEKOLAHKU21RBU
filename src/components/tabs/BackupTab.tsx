@@ -22,8 +22,17 @@ import {
   Lock,
   BookOpenCheck,
   FileSpreadsheet,
+  Palette,
+  Sun,
+  Moon,
 } from 'lucide-react';
 import { ActiveUser, ExamDeletionLogEntry, SchoolProfile, Student, Teacher } from '../../types';
+import {
+  DEFAULT_SERBU_THEME_CONFIG,
+  getDynamicThemeLocal,
+  getStoredThemeMode,
+  toggleThemeMode,
+} from '../../utils/dynamicThemeEngine';
 import {
   exportFullSystemJSON,
   getStoredExamDeletionLog,
@@ -66,6 +75,8 @@ interface Props {
   isAdmin?: boolean;
   allowResetAdmin?: boolean;
   onOpenChangePassword?: () => void;
+  onNavigateTab?: (tab: any) => void;
+  onToggleThemeMode?: () => void;
 }
 
 function formatIsoTime(iso?: string): string {
@@ -91,6 +102,8 @@ export const BackupTab: React.FC<Props> = ({
   isAdmin = false,
   allowResetAdmin = true,
   onOpenChangePassword,
+  onNavigateTab,
+  onToggleThemeMode,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isSyncing, setIsSyncing] = useState(false);
@@ -1311,6 +1324,99 @@ export const BackupTab: React.FC<Props> = ({
             </div>
           </div>
         )}
+
+        {/* Pengaturan Tampilan Mode Terang / Gelap & Wallpaper Versi */}
+        {(() => {
+          const activeConfig =
+            (profile.dynamicTheme?.enabled ? profile.dynamicTheme : getDynamicThemeLocal(profile.npsn)) ||
+            DEFAULT_SERBU_THEME_CONFIG;
+          const activeMode =
+            activeConfig.mode ||
+            getStoredThemeMode(profile.npsn) ||
+            (typeof document !== 'undefined' &&
+            document.documentElement.getAttribute('data-serbu-theme-mode') === 'dark'
+              ? 'dark'
+              : 'light');
+          const isDark = activeMode === 'dark';
+
+          const handleTriggerMode = (targetMode: 'light' | 'dark') => {
+            if (activeMode === targetMode) return;
+            if (onToggleThemeMode) {
+              onToggleThemeMode();
+            } else {
+              const { updatedConfig } = toggleThemeMode(activeConfig, profile.npsn);
+              onSaveProfile({ ...profile, dynamicTheme: updatedConfig });
+            }
+          };
+
+          return (
+            <div className="p-6 rounded-3xl bg-slate-50 border border-slate-200 space-y-4">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h4 className="font-display font-black text-sm text-slate-900 flex items-center gap-2">
+                      <Palette className="w-4 h-4 text-rose-600" />
+                      <span>Tampilan Antarmuka, Mode Gelap/Terang &amp; Wallpaper Versi</span>
+                    </h4>
+                    <span className="px-2 py-0.5 rounded-full bg-white border border-slate-200 text-[10px] font-bold text-slate-600">
+                      {activeConfig.versionTitle || 'V5.0 Elang Merdeka'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-600">
+                    Beralih antara tampilan Mode Terang dan Mode Gelap berkontras tinggi atau kelola galeri wallpaper versi V1.0–V26.0.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3 shrink-0">
+                  {/* Interactive Segmented Light / Dark Switch */}
+                  <div
+                    role="group"
+                    aria-label="Pilih mode tampilan terang atau gelap"
+                    className="inline-flex items-center p-1 rounded-2xl bg-slate-200/80 border border-slate-300/70 shadow-inner"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleTriggerMode('light')}
+                      aria-pressed={!isDark}
+                      className={`px-3.5 py-2 rounded-xl text-xs font-display font-extrabold flex items-center gap-1.5 transition cursor-pointer ${
+                        !isDark
+                          ? 'bg-white text-slate-900 shadow-sm'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      <Sun className="w-3.5 h-3.5 text-amber-500" />
+                      <span>Terang</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleTriggerMode('dark')}
+                      aria-pressed={isDark}
+                      className={`px-3.5 py-2 rounded-xl text-xs font-display font-extrabold flex items-center gap-1.5 transition cursor-pointer ${
+                        isDark
+                          ? 'bg-slate-950 text-white shadow-sm'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      <Moon className="w-3.5 h-3.5 text-sky-400" />
+                      <span>Gelap</span>
+                    </button>
+                  </div>
+
+                  {onNavigateTab && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigateTab('tema-dinamis')}
+                      className="bg-rose-600 hover:bg-rose-700 text-white font-display font-bold px-4 py-2.5 rounded-xl text-xs cursor-pointer shadow-xs flex items-center gap-1.5"
+                    >
+                      <Palette className="w-3.5 h-3.5" />
+                      <span>Galeri Wallpaper (V1.0–V26.0)</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+        })()}
 
         {/* Reset System to Factory SDN RBU 21 Defaults */}
         <div className="p-6 rounded-3xl bg-rose-50 border border-rose-200 flex flex-col sm:flex-row items-center justify-between gap-4">

@@ -375,6 +375,29 @@ export function formatGeminiError(error) {
   return normalized;
 }
 
+function generateLocalSarahFallback(contents, systemInstruction) {
+  const query = typeof contents === 'string' ? contents : JSON.stringify(contents);
+  const qLower = query.toLowerCase();
+  
+  let fallbackText = "Halo Bapak/Ibu Guru dan siswa hebat SDN Rawa Badak Utara 21! Saat ini layanan AI online sedang mencapai batas kuota sesaat (429 Quota / Rate Limit). Namun SARAH tetap siap mendampingi Anda secara mandiri melalui basis data lokal sekolah:\n\n";
+  
+  if (qLower.includes('modul ajar') || qLower.includes('rpp')) {
+    fallbackText += "### 📚 Panduan Singkat Penyusunan Modul Ajar Berdiferensiasi (Kurikulum Merdeka)\n1. **Identitas**: SDN Rawa Badak Utara 21, Fase/Kelas sesuai rombel.\n2. **Tujuan Pembelajaran (TP) & KKTP**: Disesuaikan dengan capaian pembelajaran kurikulum.\n3. **Kegiatan Pendahuluan**: Apersepsi hangat dan doa bersama.\n4. **Kegiatan Inti**: Eksplorasi bermakna (*meaningful*) dan menyenangkan (*joyful*).\n5. **Asesmen & Refleksi**: Penilaian formatif serta penguatan 7 Kebiasaan Anak Indonesia Hebat.";
+  } else if (qLower.includes('lkpd')) {
+    fallbackText += "### 📝 Template Singkat LKPD Siap Cetak\n1. **Kop Identitas**: Nama Siswa, Kelas, Hari/Tanggal, Mata Pelajaran.\n2. **Cerita Pemantik**: Pengantar singkat yang memotivasi belajar.\n3. **Langkah Kerja**: Panduan bertahap yang mudah dipahami.\n4. **Tabel Aktivitas**: Kolom isian terstruktur.\n5. **Refleksi Perasaanku**: Bagian emosi (Senang, Semangat, Butuh Bantuan).";
+  } else if (qLower.includes('cbt') || qLower.includes('soal') || qLower.includes('ujian')) {
+    fallbackText += "### 💻 Panduan CBT & Asesmen Sekolah\n- Pastikan siswa masuk dengan NISN dan token ujian yang aktif.\n- Sistem CBT SERBU 21 mendukung 6 tipe soal (Pilihan Ganda, Isian, Uraian, dll) dengan penilaian otomatis.\n- Jika ujian belum selesai, kunci akses ketat menjaga integritas jawaban siswa.";
+  } else {
+    fallbackText += "Sebagai asisten SARAH (Sistem Asisten Adaptif, Ramah, Amanah & Humanis), saya sarankan Anda memeriksa menu Kurikulum, CBT, e-Rapor, maupun Absensi Barcode yang tersedia di dashboard SERBU 21. Silakan coba kirim ulang pesan Anda dalam beberapa saat ke depan ketika kuota jaringan AI pulih.";
+  }
+
+  return {
+    text: fallbackText,
+    fromCache: false,
+    model: 'local-fallback-sarah',
+  };
+}
+
 function readResponseCache(cacheKey) {
   if (!cacheKey) return null;
   const entry = responseCache.get(cacheKey);
@@ -890,7 +913,13 @@ export async function askSarahGemini({
         }
       }
 
-      throw bestError;
+      if (bestError) {
+        const details = parseGeminiErrorDetails(bestError);
+        if (details.statusCode === 429 || details.cleanMessage.toLowerCase().includes('resource_exhausted') || details.cleanMessage.toLowerCase().includes('quota')) {
+          return generateLocalSarahFallback(contents, systemInstruction);
+        }
+        throw bestError;
+      }
     } finally {
       releaseQueueSlot();
     }
@@ -1045,7 +1074,17 @@ export async function askSarahGeminiStream({
       }
     }
 
-    throw bestError;
+    if (bestError) {
+      const details = parseGeminiErrorDetails(bestError);
+      if (details.statusCode === 429 || details.cleanMessage.toLowerCase().includes('resource_exhausted') || details.cleanMessage.toLowerCase().includes('quota')) {
+        const fallback = generateLocalSarahFallback(contents, systemInstruction);
+        if (typeof onChunk === 'function') {
+          onChunk(fallback.text, fallback.text);
+        }
+        return fallback;
+      }
+      throw bestError;
+    }
   } finally {
     releaseQueueSlot();
   }

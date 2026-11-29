@@ -22,6 +22,46 @@ export interface SchoolProfile {
   examLockEnabled?: boolean;
   showStudentScoreImmediate?: boolean;
   isLearningAdminPublic?: boolean;
+  dynamicTheme?: DynamicThemeConfig;
+}
+
+export type DynamicThemeMode = 'light' | 'dark';
+
+export interface DynamicThemeScheme {
+  bg: string;
+  surface: string;
+  primary: string;
+  secondary: string;
+  accent: string;
+  text: string;
+  muted: string;
+  border: string;
+  rationale: string;
+}
+
+export interface DynamicThemeConfig {
+  enabled: boolean;
+  mode: DynamicThemeMode;
+  versionKey?: string; // 'V1.0' .. 'V26.0' atau 'custom'
+  versionTitle?: string; // misal 'V1.0 Anoa Perintis'
+  faunaElement?: string;
+  lightingMood?: string;
+  wallpaperUrl?: string;
+  syncLoginWallpaper?: boolean;
+  autoFollowAppVersion?: boolean;
+  activeScheme: DynamicThemeScheme;
+  lightScheme: DynamicThemeScheme;
+  darkScheme: DynamicThemeScheme;
+  contrastSummary?: {
+    lightTextOnBg: number;
+    lightTextOnSurface: number;
+    lightOnPrimary: number;
+    darkTextOnBg: number;
+    darkTextOnSurface: number;
+    darkOnPrimary: number;
+  };
+  updatedAt: string;
+  updatedBy: string;
 }
 
 export interface InventoryItem {

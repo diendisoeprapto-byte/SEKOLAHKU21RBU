@@ -81,14 +81,19 @@ export const LoginScreen: React.FC<Props> = ({
   const [adminCreds, setAdminCreds] = useState<AdminCredentialsDoc | null>(null);
 
   const heroCandidates = React.useMemo(() => {
+    const dynamicWall =
+      profile.dynamicTheme?.enabled && profile.dynamicTheme?.syncLoginWallpaper
+        ? profile.dynamicTheme.wallpaperUrl
+        : undefined;
     return [
+      dynamicWall,
       cloudLoginBgUrl,
       profile.loginBackgroundUrl,
       '/assets/image_13.png',
       '/image_13.png',
       schoolIllustration,
     ].filter(Boolean) as string[];
-  }, [cloudLoginBgUrl, profile.loginBackgroundUrl]);
+  }, [cloudLoginBgUrl, profile.loginBackgroundUrl, profile.dynamicTheme]);
 
   const [selectedRole, setSelectedRole] = useState<LoginRoleTab>(() => {
     try {
@@ -421,24 +426,18 @@ export const LoginScreen: React.FC<Props> = ({
         </div>
 
         {/* Bottom Welcome Text Overlay */}
-        <div className="absolute bottom-9 left-8 right-8 z-10 max-w-2xl space-y-2">
-          <div className="inline-block px-3 py-1 rounded-lg bg-rose-600/90 text-white text-[11px] font-extrabold uppercase tracking-wider shadow-sm">
-            Portal Edukasi &amp; Evaluasi Sekolah Dasar
-          </div>
-          <h1 className="font-display font-black text-3xl lg:text-4xl tracking-tight text-white leading-tight drop-shadow-md">
-            SELAMAT DATANG DI WEB SERBU 21
-          </h1>
-          <p className="text-sm lg:text-base font-bold text-amber-100 drop-shadow">
-            (Sistem Edukasi, Rapor, dan Basis Data Utama)
-          </p>
-          <p className="text-xs text-white/85 max-w-xl leading-relaxed">
+        <div className="absolute bottom-9 left-8 right-8 z-10 max-w-2xl mx-auto text-center space-y-2.5">
+          <p className="text-xs sm:text-sm text-white/95 max-w-xl mx-auto leading-relaxed drop-shadow">
             Terintegrasi layanan Presensi Harian, CBT &amp; Simulasi TKA, Rapor Kurikulum Merdeka, Perpustakaan Digital, dan Asisten Virtual SARAH.
           </p>
         </div>
       </div>
 
       {/* RIGHT COLUMN: Clean Compact Login Form */}
-      <div className="w-full md:w-[42%] lg:w-[40%] min-h-screen bg-slate-50 flex flex-col justify-between px-6 py-7 sm:px-10 lg:px-12 border-l border-slate-200">
+      <div
+        data-login-panel="true"
+        className="w-full md:w-[42%] lg:w-[40%] min-h-screen bg-slate-50 flex flex-col justify-between px-6 py-7 sm:px-10 lg:px-12 border-l border-slate-200"
+      >
         {/* Top Mobile Brand Strip */}
         <div className="flex items-center justify-between md:hidden pb-4 border-b border-slate-200">
           <div className="flex items-center gap-2.5" onClick={onLogoSecretClick}>

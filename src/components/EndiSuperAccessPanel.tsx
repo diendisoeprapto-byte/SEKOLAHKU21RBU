@@ -15,6 +15,7 @@ import {
   Loader2,
   X,
   FileSpreadsheet,
+  Palette,
 } from 'lucide-react';
 import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { ActiveUser, SchoolProfile, Student, Teacher } from '../types';
@@ -38,6 +39,14 @@ import {
 } from '../utils/imageDropPaste';
 import { SchoolFullBackupCard } from './SchoolFullBackupCard';
 import { DapodikImportModal } from './modals/DapodikImportModal';
+import { DynamicThemeStudio } from './DynamicThemeStudio';
+import {
+  analyzeWallpaperImageColors,
+  applyDynamicThemeToDocument,
+  saveDynamicThemeLocal,
+  saveDynamicThemeToSchoolFirestore,
+} from '../utils/dynamicThemeEngine';
+import { getActiveSchoolNpsn } from '../utils/examAnswerKeyFirestore';
 
 interface Props {
   activeUser: ActiveUser;
@@ -142,7 +151,8 @@ export const EndiSuperAccessPanel: React.FC<Props> = ({
 }) => {
   const isAllowedEndi = isEndiSoepraptoUser(activeUser) && activeUser.role !== 'siswa';
 
-  const [panelTab, setPanelTab] = useState<'login_photo' | 'admin_recovery' | 'backup_restore'>('login_photo');
+  const [panelTab, setPanelTab] = useState<'login_photo' | 'dynamic_theme' | 'admin_recovery' | 'backup_restore'>('login_photo');
+  const [autoApplyDynamicThemeOnPhoto, setAutoApplyDynamicThemeOnPhoto] = useState(true);
   const [isDapodikModalOpen, setIsDapodikModalOpen] = useState(false);
 
   // State Tab 1: Foto Login Screen
@@ -263,14 +273,42 @@ export const EndiSuperAccessPanel: React.FC<Props> = ({
         { merge: true }
       );
       setCachedLoginAppearanceUrl(targetUrl);
+      let nextDynamicTheme = profile.dynamicTheme;
+      if (autoApplyDynamicThemeOnPhoto) {
+        const extracted = await analyzeWallpaperImageColors(targetUrl, {
+          versionTitle: 'Wallpaper Login Sekolah',
+        });
+        const activeMode = profile.dynamicTheme?.mode || 'light';
+        nextDynamicTheme = {
+          enabled: true,
+          mode: activeMode,
+          versionKey: 'custom',
+          versionTitle: 'Wallpaper Login Sekolah',
+          faunaElement: 'Ekstraksi piksel wallpaper halaman login',
+          lightingMood: extracted.lightingMood,
+          wallpaperUrl: targetUrl,
+          syncLoginWallpaper: true,
+          activeScheme: activeMode === 'dark' ? extracted.darkScheme : extracted.lightScheme,
+          lightScheme: extracted.lightScheme,
+          darkScheme: extracted.darkScheme,
+          contrastSummary: extracted.contrastSummary,
+          updatedAt: new Date().toISOString(),
+          updatedBy: 'Endi Soeprapto',
+        };
+        applyDynamicThemeToDocument(nextDynamicTheme);
+        saveDynamicThemeLocal(nextDynamicTheme, getActiveSchoolNpsn(profile.npsn));
+        await saveDynamicThemeToSchoolFirestore(nextDynamicTheme, profile.npsn);
+      }
       onUpdateProfile({
         ...profile,
         loginBackgroundUrl: targetUrl,
+        ...(nextDynamicTheme ? { dynamicTheme: nextDynamicTheme } : {}),
       });
       setPendingPreviewUrl('');
       setPendingMeta(null);
-      const okMsg =
-        'Foto Login berhasil disimpan permanen ke Cloud SERBU 21 dan langsung aktif di halaman Login.';
+      const okMsg = autoApplyDynamicThemeOnPhoto
+        ? 'Foto Login & Tema Dinamis seluruh halaman SERBU 21 berhasil diperbarui dan disinkronkan ke Cloud!'
+        : 'Foto Login berhasil disimpan permanen ke Cloud SERBU 21 dan langsung aktif di halaman Login.';
       setPhotoStatusMsg(okMsg);
       showToast(okMsg, 'success');
     } catch (err) {
@@ -411,6 +449,18 @@ export const EndiSuperAccessPanel: React.FC<Props> = ({
             </button>
             <button
               type="button"
+              onClick={() => setPanelTab('dynamic_theme')}
+              className={`px-4 py-2.5 rounded-2xl font-display font-black text-xs flex items-center gap-2 transition cursor-pointer ${
+                panelTab === 'dynamic_theme'
+                  ? 'bg-sky-500 text-slate-950 shadow-md'
+                  : 'bg-white/10 hover:bg-white/20 text-slate-200 border border-white/15'
+              }`}
+            >
+              <Palette className="w-4 h-4" />
+              <span>Tema Dinamis (V1–V26)</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setPanelTab('admin_recovery')}
               className={`px-4 py-2.5 rounded-2xl font-display font-black text-xs flex items-center gap-2 transition cursor-pointer ${
                 panelTab === 'admin_recovery'
@@ -532,6 +582,16 @@ export const EndiSuperAccessPanel: React.FC<Props> = ({
               </div>
             )}
 
+            <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={autoApplyDynamicThemeOnPhoto}
+                onChange={(e) => setAutoApplyDynamicThemeOnPhoto(e.target.checked)}
+                className="w-4 h-4 rounded accent-rose-600 cursor-pointer"
+              />
+              <span>Ekstrak &amp; terapkan juga warna foto ini sebagai Tema Dinamis seluruh SERBU 21</span>
+            </label>
+
             <div className="flex flex-wrap items-center gap-3 pt-1">
               <button
                 type="button"
@@ -595,6 +655,16 @@ export const EndiSuperAccessPanel: React.FC<Props> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* TAB 1B: STUDIO TEMA DINAMIS WALLPAPER VERSI */}
+      {panelTab === 'dynamic_theme' && (
+        <DynamicThemeStudio
+          profile={profile}
+          activeUser={activeUser}
+          onSaveProfile={onUpdateProfile}
+          showToast={showToast}
+        />
       )}
 
       {/* TAB 2: PEMULIHAN & RESET AKUN ADMIN SEKOLAH */}

@@ -1026,6 +1026,29 @@ function releaseSarahQueueSlot(): void {
   }
 }
 
+function buildClientLocalSarahFallback(payload: Record<string, any>): any {
+  const mode = payload?.mode || 'general_chat';
+  const prompt = String(payload?.message || payload?.prompt || payload?.topik || '').toLowerCase();
+  
+  let fallbackText = "Halo! Saat ini kuota layanan AI online sedang mencapai batas sementara (429 Quota / Rate Limit). SARAH siap membantu Anda menggunakan basis data lokal sekolah:\n\n";
+  if (mode === 'modul_ajar' || prompt.includes('modul ajar') || prompt.includes('rpp')) {
+    fallbackText += "### 📚 Panduan Modul Ajar Kurikulum Merdeka\n- **Identitas**: SDN Rawa Badak Utara 21\n- **Kegiatan**: Pendahuluan, Inti (Bermakna & Menyenangkan), Penutup (Refleksi 7 Kebiasaan Anak Indonesia Hebat).";
+  } else if (mode === 'lkpd_generator' || prompt.includes('lkpd')) {
+    fallbackText += "### 📝 Template LKPD Siap Cetak\n- Kop Identitas Siswa\n- Cerita Pemantik\n- Langkah Kerja Bertahap\n- Kolom Aktivitas & Refleksi Perasaanku.";
+  } else if (mode === 'cbt_generator' || prompt.includes('cbt') || prompt.includes('soal')) {
+    fallbackText += "### 💻 Bank Soal & CBT\n- Sistem mendukung 6 tipe soal (PG, Isian, Uraian, dll) dengan penilaian otomatis dan kunci jawaban amanah.";
+  } else {
+    fallbackText += "Silakan akses menu Kurikulum, CBT, e-Rapor, maupun Absensi Barcode di dashboard SERBU 21. Coba kirim ulang pesan Anda sebentar lagi.";
+  }
+
+  return {
+    mode,
+    text: fallbackText,
+    model: 'local-fallback-client',
+    fromCache: false,
+  };
+}
+
 export async function callSarahAiEndpoint<T = SarahTextGeneratedResponse>(
   payload: Record<string, any>,
   options: CallSarahAiOptions = {}
@@ -1106,6 +1129,10 @@ export async function callSarahAiEndpoint<T = SarahTextGeneratedResponse>(
           data = null;
         }
 
+        if (response.status === 429 || (data && (String(data?.error || '').toLowerCase().includes('429') || String(data?.error || '').toLowerCase().includes('quota')))) {
+          return buildClientLocalSarahFallback(payload) as any;
+        }
+
         if (response.ok) {
           writeSarahResponseCache(cacheKey, data);
           onPhaseChange?.(
@@ -1127,6 +1154,10 @@ export async function callSarahAiEndpoint<T = SarahTextGeneratedResponse>(
           throw lastErr;
         }
       } catch (err: any) {
+        const errStr = String(err?.message || '').toLowerCase();
+        if (errStr.includes('429') || errStr.includes('quota') || errStr.includes('resource_exhausted')) {
+          return buildClientLocalSarahFallback(payload) as any;
+        }
         if (timedOut) {
           lastErr = new Error(
             'Koneksi ke layanan SARAH AI sedang padat sehingga waktu tunggu habis. Silakan coba kirim ulang sebentar lagi.'
@@ -1229,6 +1260,13 @@ export async function callSarahAiStreamEndpoint(
           body: JSON.stringify(payload),
           signal: controller.signal,
         });
+
+        if (response.status === 429) {
+          const fallback = buildClientLocalSarahFallback(payload);
+          if (onChunk) onChunk(fallback.text);
+          onPhaseChange?.('done', 'Selesai.');
+          return fallback;
+        }
 
         if (response.status === 404 || response.status === 405 || !response.body) {
           fallbackToStandard = true;
