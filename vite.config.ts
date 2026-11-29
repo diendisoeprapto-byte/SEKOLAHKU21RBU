@@ -14,6 +14,12 @@ export default defineConfig(() => {
         // Gunakan public/manifest.json sebagai single source of truth agar kompatibel & bisa di-install langsung
         manifest: false,
         includeAssets: [
+          'favicon.ico',
+          'serbu21-icon-v571.svg',
+          'serbu21-apple-180-v571.png',
+          'serbu21-icon-192-v571.png',
+          'serbu21-icon-512-v571.png',
+          'serbu21-icon-maskable-512-v571.png',
           'icon-serbu21.svg',
           'apple-touch-icon-180x180.png',
           'icon-192x192.png',
@@ -81,6 +87,34 @@ export default defineConfig(() => {
                 expiration: {
                   maxEntries: 20,
                   maxAgeSeconds: 60 * 60 * 24 * 90,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
+              urlPattern: /\/manifest\.json/i,
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'serbu-manifest-cache',
+                expiration: {
+                  maxEntries: 5,
+                  maxAgeSeconds: 60 * 60 * 24,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
+              urlPattern: /\/(?:serbu21-|pwa-|icon-192|icon-512|icon-serbu21|apple-touch-icon|favicon).*\.(?:png|svg|ico)/i,
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'serbu-pwa-icons-cache',
+                expiration: {
+                  maxEntries: 25,
+                  maxAgeSeconds: 60 * 60 * 24 * 7,
                 },
                 cacheableResponse: {
                   statuses: [0, 200],

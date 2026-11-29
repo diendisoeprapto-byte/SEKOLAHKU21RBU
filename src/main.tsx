@@ -17,9 +17,32 @@ import { restoreSavedCustomPwaIcon } from './utils/pwaIconGenerator';
 verifySystemOwnershipIntegrity();
 restoreSavedCustomPwaIcon();
 
+if (typeof window !== 'undefined' && 'caches' in window) {
+  const CACHE_BUST_FLAG = 'serbu21_pwa_icon_cache_busted_v571';
+  try {
+    if (!window.localStorage.getItem(CACHE_BUST_FLAG)) {
+      void window.caches.keys().then((cacheNames) => {
+        cacheNames.forEach((name) => {
+          if (name.includes('images') || name.includes('pwa-icons') || name.includes('manifest')) {
+            void window.caches.delete(name);
+          }
+        });
+        window.localStorage.setItem(CACHE_BUST_FLAG, '1');
+      });
+    }
+  } catch {
+    // ignore storage/cache errors
+  }
+}
+
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
   registerSW({
     immediate: true,
+    onRegisteredSW(_swUrl, registration) {
+      if (registration) {
+        void registration.update();
+      }
+    },
     onRegisterError(error) {
       console.warn('[SERBU PWA] Service worker registration skipped/error:', error);
     },

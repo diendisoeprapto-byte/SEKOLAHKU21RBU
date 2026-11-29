@@ -85,19 +85,20 @@ export function buildManifestSnippet(themeColor = '#0F2352'): string {
   "theme_color": "${themeColor}",
   "background_color": "#07112B",
   "icons": [
-    { "src": "/icon-192x192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
-    { "src": "/icon-512x512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
-    { "src": "/icon-512x512-maskable.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+    { "src": "/serbu21-icon-192-v571.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/serbu21-icon-512-v571.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/serbu21-icon-maskable-512-v571.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
   ]
 }`;
 }
 
 export const PWA_MANIFEST_SNIPPET = buildManifestSnippet('#0F2352');
 
-export const PWA_HTML_LINKS_SNIPPET = `<link rel="manifest" href="/manifest.json" />
-<link rel="icon" type="image/svg+xml" href="/icon-serbu21.svg" />
-<link rel="icon" type="image/png" sizes="192x192" href="/icon-192x192.png" />
-<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon-180x180.png" />
+export const PWA_HTML_LINKS_SNIPPET = `<link rel="manifest" href="/manifest.json?v=5.7.1" />
+<link rel="icon" href="/favicon.ico?v=5.7.1" sizes="any" />
+<link rel="icon" type="image/svg+xml" href="/serbu21-icon-v571.svg" />
+<link rel="icon" type="image/png" sizes="192x192" href="/serbu21-icon-192-v571.png" />
+<link rel="apple-touch-icon" sizes="180x180" href="/serbu21-apple-180-v571.png" />
 <meta name="theme-color" content="#0F2352" />`;
 
 function drawRoundedRectPath(
@@ -467,17 +468,31 @@ export async function generatePwaIcons(
   return assets;
 }
 
+let activeDynamicManifestBlobUrl: string | null = null;
+
 export function applyCustomPwaIconsToDocument(
   icon192DataUrl: string,
   appleTouchDataUrl?: string,
-  themeColor = '#0F2352'
+  themeColor = '#0F2352',
+  options?: {
+    mode?: PwaIconSourceMode;
+    icon512DataUrl?: string;
+    maskable512DataUrl?: string;
+  }
 ): void {
   if (typeof document === 'undefined') return;
   try {
     const faviconLinks = document.querySelectorAll('link[rel="icon"]');
     faviconLinks.forEach((el) => {
-      el.setAttribute('href', icon192DataUrl);
-      el.setAttribute('type', 'image/png');
+      const linkEl = el as HTMLLinkElement;
+      if (!linkEl.dataset.origHref) {
+        linkEl.dataset.origHref = linkEl.getAttribute('href') || '';
+        linkEl.dataset.origType = linkEl.getAttribute('type') || '';
+        linkEl.dataset.origSizes = linkEl.getAttribute('sizes') || '';
+      }
+      linkEl.setAttribute('href', icon192DataUrl);
+      linkEl.setAttribute('type', 'image/png');
+      linkEl.removeAttribute('sizes');
     });
     const appleLink = document.querySelector('link[rel="apple-touch-icon"]');
     if (appleLink) {
@@ -487,6 +502,60 @@ export function applyCustomPwaIconsToDocument(
     if (themeMeta) {
       themeMeta.setAttribute('content', themeColor);
     }
+
+    const manifestLink = document.querySelector('link[rel="manifest"]');
+    const isAndroid = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
+    const mode = options?.mode || 'serbu_official';
+    if (manifestLink) {
+      if (activeDynamicManifestBlobUrl) {
+        URL.revokeObjectURL(activeDynamicManifestBlobUrl);
+        activeDynamicManifestBlobUrl = null;
+      }
+      if (mode !== 'serbu_official' && !isAndroid && options?.icon512DataUrl && typeof window !== 'undefined') {
+        const origin = window.location.origin;
+        const dynamicManifest = {
+          id: '/',
+          name: 'SERBU 21 — SDN Rawa Badak Utara 21',
+          short_name: 'SERBU 21',
+          description:
+            'Sistem Edukasi, Rapor, dan Basis Data Utama SDN Rawa Badak Utara 21 (Kurikulum Merdeka, e-Rapor, Absensi, CBT, dan 7 Kebiasaan).',
+          start_url: `${origin}/`,
+          scope: `${origin}/`,
+          display: 'standalone',
+          orientation: 'any',
+          lang: 'id',
+          theme_color: themeColor,
+          background_color: '#07112B',
+          icons: [
+            {
+              src: icon192DataUrl,
+              sizes: '192x192',
+              type: 'image/png',
+              purpose: 'any',
+            },
+            {
+              src: options.icon512DataUrl,
+              sizes: '512x512',
+              type: 'image/png',
+              purpose: 'any',
+            },
+            {
+              src: options.maskable512DataUrl || options.icon512DataUrl,
+              sizes: '512x512',
+              type: 'image/png',
+              purpose: 'maskable',
+            },
+          ],
+        };
+        const blob = new Blob([JSON.stringify(dynamicManifest)], {
+          type: 'application/manifest+json',
+        });
+        activeDynamicManifestBlobUrl = URL.createObjectURL(blob);
+        manifestLink.setAttribute('href', activeDynamicManifestBlobUrl);
+      } else {
+        manifestLink.setAttribute('href', '/manifest.json?v=5.7.1');
+      }
+    }
   } catch {
     // ignore DOM errors
   }
@@ -495,6 +564,8 @@ export function applyCustomPwaIconsToDocument(
 export function saveAndApplyCustomPwaIconPrefs(payload: {
   mode: PwaIconSourceMode;
   icon192DataUrl: string;
+  icon512DataUrl?: string;
+  maskable512DataUrl?: string;
   appleTouchDataUrl: string;
   themeColor: string;
 }): void {
@@ -508,7 +579,12 @@ export function saveAndApplyCustomPwaIconPrefs(payload: {
   applyCustomPwaIconsToDocument(
     payload.icon192DataUrl,
     payload.appleTouchDataUrl,
-    payload.themeColor
+    payload.themeColor,
+    {
+      mode: payload.mode,
+      icon512DataUrl: payload.icon512DataUrl,
+      maskable512DataUrl: payload.maskable512DataUrl,
+    }
   );
 }
 
@@ -522,7 +598,12 @@ export function restoreSavedCustomPwaIcon(): void {
       applyCustomPwaIconsToDocument(
         parsed.icon192DataUrl,
         parsed.appleTouchDataUrl || parsed.icon192DataUrl,
-        parsed.themeColor || '#0F2352'
+        parsed.themeColor || '#0F2352',
+        {
+          mode: parsed.mode || 'serbu_official',
+          icon512DataUrl: parsed.icon512DataUrl,
+          maskable512DataUrl: parsed.maskable512DataUrl,
+        }
       );
     }
   } catch {
@@ -539,12 +620,31 @@ export function resetCustomPwaIconToDefault(): void {
     }
   }
   if (typeof document !== 'undefined') {
-    const svgIcon = document.querySelector('link[rel="icon"][type="image/svg+xml"]');
-    if (svgIcon) svgIcon.setAttribute('href', '/icon-serbu21.svg');
-    const pngIcon = document.querySelector('link[rel="icon"][sizes="192x192"]');
-    if (pngIcon) pngIcon.setAttribute('href', '/icon-192x192.png');
+    if (activeDynamicManifestBlobUrl) {
+      URL.revokeObjectURL(activeDynamicManifestBlobUrl);
+      activeDynamicManifestBlobUrl = null;
+    }
+    const manifestLink = document.querySelector('link[rel="manifest"]');
+    if (manifestLink) manifestLink.setAttribute('href', '/manifest.json?v=5.7.1');
+    const faviconLinks = document.querySelectorAll('link[rel="icon"]');
+    faviconLinks.forEach((el) => {
+      const linkEl = el as HTMLLinkElement;
+      if (linkEl.dataset.origHref) {
+        linkEl.setAttribute('href', linkEl.dataset.origHref);
+        if (linkEl.dataset.origType) {
+          linkEl.setAttribute('type', linkEl.dataset.origType);
+        } else {
+          linkEl.removeAttribute('type');
+        }
+        if (linkEl.dataset.origSizes) {
+          linkEl.setAttribute('sizes', linkEl.dataset.origSizes);
+        } else {
+          linkEl.removeAttribute('sizes');
+        }
+      }
+    });
     const appleLink = document.querySelector('link[rel="apple-touch-icon"]');
-    if (appleLink) appleLink.setAttribute('href', '/apple-touch-icon-180x180.png');
+    if (appleLink) appleLink.setAttribute('href', '/serbu21-apple-180-v571.png');
     const themeMeta = document.querySelector('meta[name="theme-color"]');
     if (themeMeta) themeMeta.setAttribute('content', '#0F2352');
   }

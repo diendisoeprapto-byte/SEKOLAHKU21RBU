@@ -12,19 +12,19 @@
   "background_color": "#07112B",
   "icons": [
     {
-      "src": "/icon-192x192.png",
+      "src": "/serbu21-icon-192-v571.png",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/icon-512x512.png",
+      "src": "/serbu21-icon-512-v571.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/icon-512x512-maskable.png",
+      "src": "/serbu21-icon-maskable-512-v571.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"

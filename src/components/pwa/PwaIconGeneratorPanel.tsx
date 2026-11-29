@@ -106,11 +106,15 @@ export const PwaIconGeneratorPanel: React.FC<Props> = ({
       setIcons(target);
     }
     const icon192 = target.find((i) => i.id === 'icon-192');
+    const icon512 = target.find((i) => i.id === 'icon-512');
+    const maskable512 = target.find((i) => i.id === 'icon-512-maskable');
     const apple180 = target.find((i) => i.id === 'apple-touch-180');
     if (icon192) {
       saveAndApplyCustomPwaIconPrefs({
         mode: iconMode,
         icon192DataUrl: icon192.dataUrl,
+        icon512DataUrl: icon512?.dataUrl,
+        maskable512DataUrl: maskable512?.dataUrl,
         appleTouchDataUrl: apple180?.dataUrl || icon192.dataUrl,
         themeColor: iconMode === 'active_theme' ? activeThemePrimary : '#0F2352',
       });
@@ -312,6 +316,10 @@ export const PwaIconGeneratorPanel: React.FC<Props> = ({
             <span>Reset</span>
           </button>
         </div>
+      </div>
+
+      <div className="px-3.5 py-2.5 rounded-2xl bg-sky-50 border border-sky-200 text-[11px] text-sky-900 leading-relaxed">
+        <strong>Catatan Pembaruan Ikon Terpasang:</strong> Jika aplikasi SERBU 21 versi lama (ikon merah) sebelumnya sudah terpasang di HP/Laptop Anda, silakan <strong>hapus/uninstall aplikasi PWA lama lalu install ulang</strong> setelah memuat ulang halaman agar sistem Android/Chrome mengambil ikon biru-cyan-emas terbaru tanpa cache lama.
       </div>
 
       {/* Preview Cards: SVG + 4 Generated PNGs */}
