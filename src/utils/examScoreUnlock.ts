@@ -5,7 +5,7 @@ import {
   CBTExamResult,
   TKAQuestion,
 } from '../types';
-import { db } from './firebase';
+import { db, guardReadOnlyFirestore } from './firebase';
 import { isEndiSoepraptoUser } from './sarahAttachments';
 import { calculateTotalExamScore, evaluateStudentAnswer } from './scoreEvaluator';
 import { computeExamHotsStats } from './examRanking';
@@ -223,6 +223,7 @@ export async function unlockAndRecalculateCbtResults(params: {
   recalculatedCount: number;
   skippedNoAnswersCount: number;
 }> {
+  guardReadOnlyFirestore('Hitung Ulang Nilai CBT');
   const { targets, exams, unlockedBy } = params;
   const nowIso = new Date().toISOString();
   let recalculatedCount = 0;
@@ -325,6 +326,7 @@ export async function unlockCbtForManualEdit(params: {
   targets: CBTExamResult[];
   unlockedBy: string;
 }): Promise<CBTExamResult[]> {
+  guardReadOnlyFirestore('Buka Kunci Edit Manual CBT');
   const { targets, unlockedBy } = params;
   const nowIso = new Date().toISOString();
   const updatedByKey = new Map<string, CBTExamResult>();
@@ -381,6 +383,7 @@ export async function unlockAndDeleteCbtForReexam(params: {
   targets: CBTExamResult[];
   unlockedBy: string;
 }): Promise<CBTExamResult[]> {
+  guardReadOnlyFirestore('Hapus Nilai CBT untuk Ujian Ulang');
   const { targets, unlockedBy } = params;
   const hasilDocIdsToClear: string[] = [];
   const docRefsToDelete: Array<{ col: string; id: string }> = [];
@@ -524,6 +527,7 @@ export async function unlockAndRecalculateTkaSubmissions(params: {
   recalculatedCount: number;
   skippedNoAnswersCount: number;
 }> {
+  guardReadOnlyFirestore('Hitung Ulang Nilai TKA');
   const { targets, tkaQuestions, unlockedBy, targetMapel, targetMapels } = params;
   const nowIso = new Date().toISOString();
   const filterMapelSet = resolveTargetTkaMapelSet(targetMapels, targetMapel);
@@ -699,6 +703,7 @@ export async function unlockTkaForManualEdit(params: {
   targetMapel?: string;
   targetMapels?: string[];
 }): Promise<TKASubmissionItem[]> {
+  guardReadOnlyFirestore('Buka Kunci Edit Manual TKA');
   const { targets, unlockedBy, targetMapel, targetMapels } = params;
   const nowIso = new Date().toISOString();
   const filterMapelSet = resolveTargetTkaMapelSet(targetMapels, targetMapel);
@@ -778,6 +783,7 @@ export async function unlockAndDeleteTkaForReexam(params: {
   targetMapel?: string;
   targetMapels?: string[];
 }): Promise<TKASubmissionItem[]> {
+  guardReadOnlyFirestore('Hapus Nilai TKA untuk Ujian Ulang');
   const { targets, tkaQuestions, unlockedBy, targetMapel, targetMapels } = params;
   const nowIso = new Date().toISOString();
   const filterMapelSet = resolveTargetTkaMapelSet(targetMapels, targetMapel);

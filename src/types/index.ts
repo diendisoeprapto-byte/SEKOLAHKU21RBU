@@ -458,6 +458,11 @@ export interface ActiveUser {
   fotoUrl: string;
   kelasDiampu?: string;
   studentData?: Student;
+  isGuest?: boolean;
+  readOnly?: boolean;
+  canWrite?: boolean;
+  canDelete?: boolean;
+  canUseSarahAI?: boolean;
 }
 
 export const isReadOnlyRole = (role?: string): boolean => {
@@ -805,3 +810,103 @@ export interface ActiveExamHeaderStatus {
   currentQuestion: number;
   totalQuestions: number;
 }
+
+export type StudentIncidentCategory =
+  | 'Kedisiplinan & Kehadiran'
+  | 'Keterlibatan & Fokus Belajar'
+  | 'Capaian Akademik & Kompetensi'
+  | 'Interaksi Sosial & Regulasi Emosi'
+  | '7 Kebiasaan Anak Indonesia Hebat & Kemandirian';
+
+export type StudentIncidentStatus = 'Dalam Pemantauan' | 'Membaik' | 'Tuntas';
+
+export interface StudentIncidentRecord {
+  id: string;
+  npsn: string;
+  studentId: string;
+  nisn?: string;
+  studentName: string;
+  className: string;
+  academicYear: string;
+  semester: string;
+  date: string; // YYYY-MM-DD
+  incidentTime?: string; // HH:MM
+  category: StudentIncidentCategory;
+  factDescription: string;
+  triggerContext: string;
+  followUpPlan: string;
+  status: StudentIncidentStatus;
+  visibleToParent: boolean;
+  recordedBy: string;
+  recordedByUsername?: string;
+  recordedByRole?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const isKepalaSekolahUser = (
+  user?: { role?: string; detail?: string; username?: string } | null
+): boolean => {
+  if (!user) return false;
+  const roleLower = (user.role || '').trim().toLowerCase();
+  if (roleLower === 'kepala_sekolah') return true;
+  const detailLower = (user.detail || '').trim().toLowerCase();
+  const usernameLower = (user.username || '').trim().toLowerCase();
+  return (
+    detailLower.includes('kepala sekolah') ||
+    detailLower.includes('kepsek') ||
+    usernameLower.includes('kepsek')
+  );
+};
+
+export const isBlockedStudentIncidentRole = (
+  user?: { role?: string; detail?: string; username?: string } | null
+): boolean => {
+  if (!user) return true;
+  const roleLower = (user.role || '').trim().toLowerCase();
+  const detailLower = (user.detail || '').trim().toLowerCase();
+  const usernameLower = (user.username || '').trim().toLowerCase();
+
+  if (
+    roleLower === 'guest' ||
+    roleLower === 'siswa' ||
+    roleLower === 'asesor' ||
+    roleLower === 'pengawas'
+  ) {
+    return true;
+  }
+
+  if (
+    /\basesor\b/.test(detailLower) ||
+    /\bpengawas\b/.test(detailLower) ||
+    /\basesor\b/.test(usernameLower) ||
+    /\bpengawas\b/.test(usernameLower)
+  ) {
+    return true;
+  }
+
+  return false;
+};
+
+export const canAccessStudentIncidents = (
+  user?: { role?: string; detail?: string; username?: string } | null
+): boolean => {
+  if (!user || isBlockedStudentIncidentRole(user)) return false;
+  const roleLower = (user.role || '').trim().toLowerCase();
+  return (
+    roleLower === 'admin' ||
+    roleLower === 'kepala_sekolah' ||
+    roleLower === 'guru' ||
+    roleLower === 'wali_murid'
+  );
+};
+
+export const canManageStudentIncidents = (
+  user?: { role?: string; detail?: string; username?: string } | null
+): boolean => {
+  if (!user || isBlockedStudentIncidentRole(user)) return false;
+  const roleLower = (user.role || '').trim().toLowerCase();
+  if (roleLower === 'wali_murid') return false;
+  return roleLower === 'admin' || roleLower === 'kepala_sekolah' || roleLower === 'guru';
+};
+

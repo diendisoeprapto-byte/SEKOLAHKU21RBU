@@ -56,6 +56,7 @@ interface Props {
   onNavigateTab: (tab: TabId) => void;
   showToast: (msg: string, type?: 'success' | 'error') => void;
   onOpenZoom?: (url: string, title: string) => void;
+  isReadOnly?: boolean;
 }
 
 export const LaporanAbsensiTab: React.FC<Props> = ({
@@ -71,6 +72,7 @@ export const LaporanAbsensiTab: React.FC<Props> = ({
   onNavigateTab,
   showToast,
   onOpenZoom,
+  isReadOnly = false,
 }) => {
   const [selectedMonth, setSelectedMonth] = useState(() =>
     getDefaultMonthForSemester(activeYear, activeSemester, getLocalTodayStr())
@@ -481,22 +483,24 @@ export const LaporanAbsensiTab: React.FC<Props> = ({
             </h3>
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => onNavigateTab('absensi')}
-            className="bg-emerald-600 hover:bg-emerald-700 text-white font-display font-extrabold px-3.5 py-2 rounded-xl text-xs transition flex items-center gap-1.5 cursor-pointer"
-          >
-            <Clock className="w-4 h-4" /> Ke Scan Absensi
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigateTab('kalender')}
-            className="bg-rose-50 hover:bg-rose-600 hover:text-white text-rose-800 border border-rose-200 font-display font-extrabold px-3.5 py-2 rounded-xl text-xs transition flex items-center gap-1.5 cursor-pointer"
-          >
-            <Calendar className="w-4 h-4" /> Ke Kalender Pendidikan
-          </button>
-        </div>
+        {!isReadOnly && (
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onNavigateTab('absensi')}
+              className="bg-emerald-600 hover:bg-emerald-700 text-white font-display font-extrabold px-3.5 py-2 rounded-xl text-xs transition flex items-center gap-1.5 cursor-pointer"
+            >
+              <Clock className="w-4 h-4" /> Ke Scan Absensi
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigateTab('kalender')}
+              className="bg-rose-50 hover:bg-rose-600 hover:text-white text-rose-800 border border-rose-200 font-display font-extrabold px-3.5 py-2 rounded-xl text-xs transition flex items-center gap-1.5 cursor-pointer"
+            >
+              <Calendar className="w-4 h-4" /> Ke Kalender Pendidikan
+            </button>
+          </div>
+        )}
       </div>
 
       <div className="bg-white p-6 rounded-3xl shadow-md border border-slate-100 space-y-6">
@@ -600,31 +604,33 @@ export const LaporanAbsensiTab: React.FC<Props> = ({
             {/* Controls: Time Evaluation ON/OFF, Period, Scope, View Mode, Thresholds, CSV */}
             <div className="no-print flex flex-wrap items-center gap-2">
               {/* Menu ON/OFF Penilaian Berdasarkan Waktu Absensi */}
-              <button
-                type="button"
-                onClick={() =>
-                  setAttendanceThresholds((prev) => ({
-                    ...prev,
-                    evaluateByTime: !prev.evaluateByTime,
-                  }))
-                }
-                title="Aktifkan atau nonaktifkan penilaian keterlambatan/jam scan masuk (07:00)"
-                className={`px-3 py-1.5 rounded-2xl text-xs font-display font-black border flex items-center gap-2 transition cursor-pointer shadow-2xs ${
-                  attendanceThresholds.evaluateByTime
-                    ? 'bg-emerald-600 text-white border-emerald-700'
-                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-                }`}
-              >
-                <Clock className="w-3.5 h-3.5 shrink-0" />
-                <span>Waktu Masuk: {attendanceThresholds.evaluateByTime ? 'ON' : 'OFF'}</span>
-                <span
-                  className={`w-7 h-4 rounded-full p-0.5 flex items-center transition ${
-                    attendanceThresholds.evaluateByTime ? 'bg-emerald-800 justify-end' : 'bg-slate-300 justify-start'
+              {!isReadOnly && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setAttendanceThresholds((prev) => ({
+                      ...prev,
+                      evaluateByTime: !prev.evaluateByTime,
+                    }))
+                  }
+                  title="Aktifkan atau nonaktifkan penilaian keterlambatan/jam scan masuk (07:00)"
+                  className={`px-3 py-1.5 rounded-2xl text-xs font-display font-black border flex items-center gap-2 transition cursor-pointer shadow-2xs ${
+                    attendanceThresholds.evaluateByTime
+                      ? 'bg-emerald-600 text-white border-emerald-700'
+                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
                   }`}
                 >
-                  <span className="w-3 h-3 rounded-full bg-white shadow-2xs" />
-                </span>
-              </button>
+                  <Clock className="w-3.5 h-3.5 shrink-0" />
+                  <span>Waktu Masuk: {attendanceThresholds.evaluateByTime ? 'ON' : 'OFF'}</span>
+                  <span
+                    className={`w-7 h-4 rounded-full p-0.5 flex items-center transition ${
+                      attendanceThresholds.evaluateByTime ? 'bg-emerald-800 justify-end' : 'bg-slate-300 justify-start'
+                    }`}
+                  >
+                    <span className="w-3 h-3 rounded-full bg-white shadow-2xs" />
+                  </span>
+                </button>
+              )}
 
               {/* Period Switch: Bulan vs Semester */}
               <div className="bg-white/80 p-1 rounded-2xl border border-amber-200 flex items-center shadow-2xs">
@@ -709,14 +715,16 @@ export const LaporanAbsensiTab: React.FC<Props> = ({
               </div>
 
               {/* Atur Ambang Batas */}
-              <button
-                type="button"
-                onClick={() => setShowThresholdControls((prev) => !prev)}
-                className="px-3 py-2 rounded-2xl bg-white hover:bg-slate-50 border border-amber-200 text-slate-700 text-xs font-display font-extrabold flex items-center gap-1.5 shadow-2xs transition cursor-pointer"
-              >
-                <SlidersHorizontal className="w-3.5 h-3.5 text-amber-600" />
-                <span>{showThresholdControls ? 'Tutup Kriteria' : 'Atur Kriteria'}</span>
-              </button>
+              {!isReadOnly && (
+                <button
+                  type="button"
+                  onClick={() => setShowThresholdControls((prev) => !prev)}
+                  className="px-3 py-2 rounded-2xl bg-white hover:bg-slate-50 border border-amber-200 text-slate-700 text-xs font-display font-extrabold flex items-center gap-1.5 shadow-2xs transition cursor-pointer"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5 text-amber-600" />
+                  <span>{showThresholdControls ? 'Tutup Kriteria' : 'Atur Kriteria'}</span>
+                </button>
+              )}
 
               {/* Export Top 5 CSV */}
               <button
@@ -731,7 +739,7 @@ export const LaporanAbsensiTab: React.FC<Props> = ({
           </div>
 
           {/* Collapsible Threshold & Time Evaluation Settings */}
-          {showThresholdControls && (
+          {!isReadOnly && showThresholdControls && (
             <div className="no-print p-4 rounded-2xl bg-white/95 border border-amber-200 space-y-3 text-xs shadow-2xs">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-100 pb-2">
                 <span className="font-display font-black text-slate-800">

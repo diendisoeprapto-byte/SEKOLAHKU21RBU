@@ -34,8 +34,8 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { db } from '../../utils/firebase';
-import { ActiveUser, SchoolProfile, Student, Subject } from '../../types';
+import { db, guardReadOnlyFirestore } from '../../utils/firebase';
+import { ActiveUser, SchoolProfile, Student, Subject, isReadOnlyRole } from '../../types';
 import { formatTanggalIndo } from '../../utils/dateUtils';
 import {
   getStoredSubjectsForClass,
@@ -602,9 +602,9 @@ export const ManajemenASAJTab: React.FC<Props> = ({
     setNilaiMap(scoped);
   }, [allNilaiDocs, activeYear]);
 
-  // Live 1s clock for student countdown
+  // Live 1s clock for student / wali_murid countdown
   useEffect(() => {
-    if (activeUser.role !== 'siswa') return;
+    if (activeUser.role !== 'siswa' && activeUser.role !== 'wali_murid') return;
     const timer = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [activeUser.role]);
@@ -798,6 +798,7 @@ export const ManajemenASAJTab: React.FC<Props> = ({
       | 'raporK6S2',
     value: number | SikapP5Type | string | undefined
   ) => {
+    if (isReadOnlyRole(activeUser.role)) return;
     setNilaiMap((prev) => {
       const cur = prev[student.id] || getRowRecord(student);
       const nextRaw: NilaiAsajRecord = {
@@ -819,6 +820,7 @@ export const ManajemenASAJTab: React.FC<Props> = ({
     field: 'rapor' | 'tertulis' | 'praktik',
     rawVal: string
   ) => {
+    if (isReadOnlyRole(activeUser.role)) return;
     const trimmed = rawVal.trim();
     const numVal = trimmed === '' ? 0 : Math.min(100, Math.max(0, Number(trimmed) || 0));
     setNilaiMap((prev) => {
@@ -864,6 +866,7 @@ export const ManajemenASAJTab: React.FC<Props> = ({
     mapelName: string,
     rawVal: string
   ) => {
+    if (isReadOnlyRole(activeUser.role)) return;
     const trimmed = rawVal.trim();
     const numVal = trimmed === '' ? 0 : Math.min(100, Math.max(0, Number(trimmed) || 0));
     setNilaiMap((prev) => {
@@ -891,6 +894,11 @@ export const ManajemenASAJTab: React.FC<Props> = ({
 
   // Save KOSP Settings (Formula Bobot Rapor vs ASAJ / Format Penomoran) to Firestore settings_asaj/config
   const handleSaveKosp = async () => {
+    if (isReadOnlyRole(activeUser.role)) {
+      showToast('Mode Lihat Saja (Read-Only): tidak dapat menyimpan pengaturan KOSP.', 'error');
+      return;
+    }
+    guardReadOnlyFirestore('Simpan KOSP ASAJ');
     if (Number(kosp.bobotRapor) + Number(kosp.bobotAsaj) !== 100) {
       showToast('Total bobot Rata-rata Rapor + ASAJ harus 100%!', 'error');
       return;
@@ -1033,6 +1041,11 @@ export const ManajemenASAJTab: React.FC<Props> = ({
 
   // Import Excel untuk semester yang sedang dipilih
   const handleImportRaporExcel = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (isReadOnlyRole(activeUser.role)) {
+      e.target.value = '';
+      showToast('Mode Lihat Saja (Read-Only): tidak dapat mengimpor data.', 'error');
+      return;
+    }
     const file = e.target.files?.[0];
     if (!file) return;
     try {
@@ -1096,6 +1109,11 @@ export const ManajemenASAJTab: React.FC<Props> = ({
 
   // Batch Save ke Firestore nilai_asaj
   const handleSaveBatch = async () => {
+    if (isReadOnlyRole(activeUser.role)) {
+      showToast('Mode Lihat Saja (Read-Only): tidak dapat menyimpan nilai ASAJ.', 'error');
+      return;
+    }
+    guardReadOnlyFirestore('Simpan Nilai ASAJ');
     if (filteredStudents.length === 0) {
       showToast('Tidak ada data siswa Kelas 6 untuk disimpan.', 'error');
       return;
@@ -1132,6 +1150,11 @@ export const ManajemenASAJTab: React.FC<Props> = ({
 
   // Auto-Generate Nomor SKL berurutan + simpan ke Firestore
   const handleAutoGenerateSkl = async () => {
+    if (isReadOnlyRole(activeUser.role)) {
+      showToast('Mode Lihat Saja (Read-Only): tidak dapat generate SKL.', 'error');
+      return;
+    }
+    guardReadOnlyFirestore('Generate Nomor SKL');
     const targetList = filteredStudents.length > 0 ? filteredStudents : kelas6Students;
     if (targetList.length === 0) {
       showToast('Belum ada data siswa Kelas 6 untuk digenerate No. SKL.', 'error');
@@ -1180,6 +1203,11 @@ export const ManajemenASAJTab: React.FC<Props> = ({
 
   // Auto-Generate Nomor Seri Ijazah / NIN + simpan ke Firestore
   const handleAutoGenerateIjazah = async () => {
+    if (isReadOnlyRole(activeUser.role)) {
+      showToast('Mode Lihat Saja (Read-Only): tidak dapat generate No. Ijazah.', 'error');
+      return;
+    }
+    guardReadOnlyFirestore('Generate Nomor Ijazah');
     const targetList = filteredStudents.length > 0 ? filteredStudents : kelas6Students;
     if (targetList.length === 0) {
       showToast('Belum ada data siswa Kelas 6 untuk digenerate No. Ijazah.', 'error');
@@ -1310,11 +1338,12 @@ export const ManajemenASAJTab: React.FC<Props> = ({
     };
   }, [nilaiMap, filteredStudents, kosp]);
 
-  // Student Portal Handler
+  // Student / Wali Murid Portal Handler (Read-Only view — no Firestore writes)
   const handleStudentOpenEnvelope = async () => {
     setIsEnvelopeOpened(true);
     const nisn = activeUser.studentData?.nisn || '';
     const uid = activeUser.studentData?.id || '';
+    const studentNameTarget = (activeUser.studentData?.nama || activeUser.name || '').toLowerCase();
 
     let found: NilaiAsajRecord | null = (uid && nilaiMap[uid]) ? nilaiMap[uid] : null;
     if (!found && nisn) {
@@ -1332,12 +1361,17 @@ export const ManajemenASAJTab: React.FC<Props> = ({
         Object.values(nilaiMap).find(
           (r) =>
             (nisn && r.nisn === nisn) ||
-            r.nama?.toLowerCase() === activeUser.name.toLowerCase()
+            (studentNameTarget && r.nama?.toLowerCase() === studentNameTarget)
         ) || null;
     }
 
     if (!found) {
-      showToast('Data nilai kelulusan Anda belum diinput oleh wali kelas 6.', 'error');
+      showToast(
+        activeUser.role === 'wali_murid'
+          ? 'Data nilai kelulusan Ananda belum diinput oleh wali kelas 6.'
+          : 'Data nilai kelulusan Anda belum diinput oleh wali kelas 6.',
+        'error'
+      );
       return;
     }
 
@@ -1345,8 +1379,10 @@ export const ManajemenASAJTab: React.FC<Props> = ({
     setStudentResult({ ...found, ...calc });
   };
 
-  // RENDER: STUDENT PORTAL VIEW
-  if (activeUser.role === 'siswa') {
+  // RENDER: STUDENT / WALI MURID PORTAL VIEW
+  if (activeUser.role === 'siswa' || activeUser.role === 'wali_murid') {
+    const isWaliPortal = activeUser.role === 'wali_murid';
+    const childDisplayName = activeUser.studentData?.nama || activeUser.name;
     const jadwalMs = kosp.jadwalPengumuman ? new Date(kosp.jadwalPengumuman).getTime() : 0;
     const isBeforeSchedule = Boolean(jadwalMs && nowMs < jadwalMs);
     const diff = Math.max(0, jadwalMs - nowMs);
@@ -1396,10 +1432,12 @@ export const ManajemenASAJTab: React.FC<Props> = ({
                 Portal Pengumuman Kelulusan Resmi
               </span>
               <h2 className="font-display font-black text-2xl text-slate-800 mt-2">
-                Amplop Hasil Kelulusan Anda
+                {isWaliPortal ? `Amplop Hasil Kelulusan Ananda (${childDisplayName})` : 'Amplop Hasil Kelulusan Anda'}
               </h2>
               <p className="text-xs text-slate-500 mt-1">
-                Klik kartu amplop di bawah untuk membuka hasil kelulusan dan mengunduh SKL Anda.
+                {isWaliPortal
+                  ? 'Mode Lihat Saja — Klik kartu amplop di bawah untuk melihat hasil kelulusan resmi Ananda.'
+                  : 'Klik kartu amplop di bawah untuk membuka hasil kelulusan dan mengunduh SKL Anda.'}
               </p>
             </div>
 
@@ -1414,7 +1452,7 @@ export const ManajemenASAJTab: React.FC<Props> = ({
                 </div>
                 <div>
                   <div className="font-display font-black text-base">BUKA AMPLOP KELULUSAN</div>
-                  <div className="text-xs text-rose-100">{activeUser.name}</div>
+                  <div className="text-xs text-rose-100">{childDisplayName}</div>
                 </div>
               </button>
             )}

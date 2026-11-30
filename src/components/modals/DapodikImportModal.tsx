@@ -20,7 +20,7 @@ import { saveStudentsToFirestoreBatch } from '../../utils/studentFirestore';
 import { saveTeachersToFirestoreBatch } from '../../utils/teacherFirestore';
 import { saveStoredProfile } from '../../utils/storage';
 import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
-import { db } from '../../utils/firebase';
+import { db, guardReadOnlyFirestore } from '../../utils/firebase';
 import { SCHOOLS_COLLECTION } from '../../utils/examAnswerKeyFirestore';
 import { cleanSchoolNpsn } from '../../utils/learningAdminFirestore';
 
@@ -588,6 +588,7 @@ export const DapodikImportModal: React.FC<Props> = ({
   };
 
   const handleExecuteSync = async () => {
+    guardReadOnlyFirestore('Sinkronisasi Data Dapodik');
     if (!previewSummary) return;
     setIsLoading(true);
     try {

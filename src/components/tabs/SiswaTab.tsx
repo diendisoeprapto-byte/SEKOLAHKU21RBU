@@ -25,7 +25,7 @@ import {
   MessageCircle,
 } from 'lucide-react';
 import { collection, doc, getDocs, writeBatch } from 'firebase/firestore';
-import { db } from '../../utils/firebase';
+import { db, guardReadOnlyFirestore } from '../../utils/firebase';
 import { Student, SchoolProfile, ReligionType, KEBUTUHAN_KHUSUS_OPTIONS, isSiswaInklusi } from '../../types';
 import { VerifikasiInklusiTab } from './VerifikasiInklusiTab';
 import { MAPEL_LIST } from '../../data/defaultData';
@@ -403,6 +403,7 @@ export const SiswaTab: React.FC<Props> = ({
   };
 
   const handleConfirmGraduate = async () => {
+    guardReadOnlyFirestore('Luluskan Siswa Kelas 6');
     const selectedStudents = grade6Students.filter((s) => gradSelectedIds.has(s.id));
     if (selectedStudents.length === 0) {
       showToast('Pilih minimal 1 siswa Kelas 6 untuk diluluskan.', 'error');

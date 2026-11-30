@@ -40,12 +40,14 @@ import {
   Globe,
   Palette,
   Info,
+  ClipboardCheck,
 } from 'lucide-react';
 import {
   ActiveExamHeaderStatus,
   ActiveUser,
   SchoolProfile,
   Student,
+  canAccessStudentIncidents,
   hasAdminMenuAccess,
   isAbkExcludedFromTka,
 } from '../types';
@@ -72,6 +74,7 @@ export type TabId =
   | 'kalender'
   | 'laporan-absensi'
   | 'laporan-kebiasaan'
+  | 'laporan_catatan_siswa'
   | 'cp'
   | 'tp'
   | 'kktp'
@@ -315,16 +318,18 @@ export const Sidebar: React.FC<Props> = ({
         )}
 
         {/* Search */}
-        <div className="relative">
-          <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value.toLowerCase())}
-            placeholder="Cari menu atau sub-menu..."
-            className="w-full pl-9 pr-3 py-2 rounded-2xl border border-rose-200 bg-rose-50/30 focus:bg-white focus:border-rose-600 outline-none text-xs font-bold text-slate-700"
-          />
-        </div>
+        {activeUser.role !== 'guest' && activeUser.role !== 'wali_murid' && (
+          <div className="relative">
+            <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value.toLowerCase())}
+              placeholder="Cari menu atau sub-menu..."
+              className="w-full pl-9 pr-3 py-2 rounded-2xl border border-rose-200 bg-rose-50/30 focus:bg-white focus:border-rose-600 outline-none text-xs font-bold text-slate-700"
+            />
+          </div>
+        )}
 
         {/* Navigation by Role */}
         {isStudent ? (
@@ -514,6 +519,18 @@ export const Sidebar: React.FC<Props> = ({
               <Presentation className="w-5 h-5 text-rose-600" />
               <span>Bank Media Ajar (PPT)</span>
             </button>
+
+            <button
+              onClick={() => onSelectTab('laporan-kebiasaan')}
+              className={`w-full px-4 py-3 rounded-2xl font-display font-extrabold text-xs sm:text-sm flex items-center gap-3 text-left transition ${
+                activeTab === 'laporan-kebiasaan'
+                  ? 'bg-gradient-to-r from-emerald-600 to-teal-600 text-white shadow-md'
+                  : 'text-slate-700 hover:bg-emerald-50'
+              }`}
+            >
+              <HeartHandshake className="w-5 h-5 text-emerald-600" />
+              <span>Laporan 7 Kebiasaan Anak Indonesia Hebat</span>
+            </button>
           </nav>
         ) : activeUser.role === 'wali_murid' ? (
           <nav className="space-y-1.5">
@@ -563,6 +580,18 @@ export const Sidebar: React.FC<Props> = ({
             >
               <HeartHandshake className="w-5 h-5 text-amber-500" />
               <span>Laporan 7 Kebiasaan Anak</span>
+            </button>
+
+            <button
+              onClick={() => onSelectTab('laporan_catatan_siswa')}
+              className={`w-full px-4 py-3 rounded-2xl font-display font-extrabold text-xs sm:text-sm flex items-center gap-3 text-left transition ${
+                activeTab === 'laporan_catatan_siswa'
+                  ? 'bg-gradient-to-r from-sky-600 to-indigo-600 text-white shadow-md'
+                  : 'text-slate-700 hover:bg-sky-50'
+              }`}
+            >
+              <ClipboardCheck className="w-5 h-5 text-sky-600" />
+              <span>Laporan Catatan Masalah &amp; Bimbingan</span>
             </button>
           </nav>
         ) : (
@@ -739,6 +768,21 @@ export const Sidebar: React.FC<Props> = ({
                       </div>
                     </button>
                   )}
+                  {canAccessStudentIncidents(activeUser) &&
+                    (!searchQuery ||
+                      'catatan masalah bimbingan siswa konseling perilaku'.includes(searchQuery)) && (
+                      <button
+                        onClick={() => onSelectTab('laporan_catatan_siswa')}
+                        className={`w-full px-3 py-2 rounded-xl font-display font-extrabold text-xs flex items-center gap-2.5 text-left transition ${
+                          activeTab === 'laporan_catatan_siswa'
+                            ? 'bg-sky-600 text-white shadow-xs'
+                            : 'text-slate-700 hover:bg-sky-50'
+                        }`}
+                      >
+                        <ClipboardCheck className="w-4 h-4" />
+                        <span>Catatan Masalah &amp; Bimbingan</span>
+                      </button>
+                    )}
                 </div>
               )}
             </div>

@@ -73,7 +73,7 @@ import {
   SchoolProfile,
   Student,
 } from '../../types';
-import { db, handleFirestoreError, OperationType } from '../../utils/firebase';
+import { db, guardReadOnlyFirestore, handleFirestoreError, isCurrentSessionReadOnly, OperationType } from '../../utils/firebase';
 import { mapFirestorePermissionError, sanitizeInput } from '../../utils/sanitize';
 import { CLASSES_LIST } from '../../utils/storage';
 import { getLocalTodayStr, formatTanggalIndo } from '../../utils/dateUtils';
@@ -820,12 +820,14 @@ export const PerpustakaanTab: React.FC<Props> = ({
   const handleOpenBookReader = async (book: PerpustakaanBook) => {
     setReadingBook(book);
 
-    try {
-      await updateDoc(doc(db, 'perpustakaan', book.id), {
-        dibaca_count: increment(1),
-      });
-    } catch (err) {
-      console.warn('Gagal memperbarui hitungan baca:', err);
+    if (!isCurrentSessionReadOnly()) {
+      try {
+        await updateDoc(doc(db, 'perpustakaan', book.id), {
+          dibaca_count: increment(1),
+        });
+      } catch (err) {
+        console.warn('Gagal memperbarui hitungan baca:', err);
+      }
     }
 
     if (isStudent) {
@@ -863,6 +865,7 @@ export const PerpustakaanTab: React.FC<Props> = ({
 
   // Seed initial 6 Kurikulum Merdeka / SIBI books
   const handleSeedInitialBooks = async () => {
+    guardReadOnlyFirestore('Muat Contoh Buku Perpustakaan');
     if (!isStaff || isSeeding) return;
     setIsSeeding(true);
     try {
@@ -928,6 +931,7 @@ export const PerpustakaanTab: React.FC<Props> = ({
 
   const handleSaveBook = async (e: React.FormEvent) => {
     e.preventDefault();
+    guardReadOnlyFirestore('Simpan Data Buku Perpustakaan');
     if (!formJudul.trim() || !formFileUrl.trim()) {
       showToast('Judul buku dan URL File buku wajib diisi!', 'error');
       return;
@@ -965,6 +969,7 @@ export const PerpustakaanTab: React.FC<Props> = ({
   };
 
   const handleConfirmDeleteBook = async () => {
+    guardReadOnlyFirestore('Hapus Buku Perpustakaan');
     if (!bookToDelete || isDeletingBook) return;
     setIsDeletingBook(true);
     try {
@@ -1005,6 +1010,7 @@ export const PerpustakaanTab: React.FC<Props> = ({
   };
 
   const handleCommitCsvImport = async () => {
+    guardReadOnlyFirestore('Impor CSV Buku Perpustakaan');
     if (!csvPreview || csvPreview.validBooks.length === 0 || isImportingCsv) return;
     setIsImportingCsv(true);
     try {
@@ -1105,6 +1111,7 @@ export const PerpustakaanTab: React.FC<Props> = ({
       catatan?: string;
     }
   ): Promise<PeminjamanPerpustakaanItem | null> => {
+    guardReadOnlyFirestore('Catat Peminjaman Buku Perpustakaan');
     const finalBookId = book?.id || 'manual';
     const finalTitle = book ? book.judul : manualTitle.trim();
     if (!finalTitle) {
@@ -1357,6 +1364,7 @@ export const PerpustakaanTab: React.FC<Props> = ({
   };
 
   const handleMarkReturned = async (loan: PeminjamanPerpustakaanItem) => {
+    guardReadOnlyFirestore('Tandai Pengembalian Buku');
     const colName = loan.sourceCollection || 'pinjaman';
     try {
       await updateDoc(doc(db, colName, loan.id), {
@@ -1370,6 +1378,7 @@ export const PerpustakaanTab: React.FC<Props> = ({
   };
 
   const handleConfirmDeleteLoan = async () => {
+    guardReadOnlyFirestore('Hapus Catatan Peminjaman');
     if (!loanToDelete) return;
     const colName = loanToDelete.sourceCollection || 'pinjaman';
     try {

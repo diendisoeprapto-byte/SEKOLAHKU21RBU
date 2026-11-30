@@ -412,13 +412,13 @@ html[data-serbu-theme="custom"] .bg-rose-700 {
   background-color: var(--serbu-primary-hover) !important;
 }
 html[data-serbu-theme="custom"] .from-rose-600 {
-  --tw-gradient-from: var(--serbu-primary) var(--tw-gradient-from-position) !important;
+  --tw-gradient-from: var(--serbu-primary) !important;
 }
 html[data-serbu-theme="custom"] .to-rose-700 {
-  --tw-gradient-to: var(--serbu-secondary) var(--tw-gradient-to-position) !important;
+  --tw-gradient-to: var(--serbu-secondary) !important;
 }
 html[data-serbu-theme="custom"] .via-rose-700 {
-  --tw-gradient-via: var(--serbu-primary-hover) var(--tw-gradient-via-position) !important;
+  --tw-gradient-via: var(--serbu-primary-hover) !important;
 }
 html[data-serbu-theme="custom"] .text-rose-600,
 html[data-serbu-theme="custom"] .text-rose-700 {
@@ -516,7 +516,16 @@ html[data-serbu-theme="custom"] .accent-rose-600 {
   border-color: var(--serbu-border) !important;
 }
 
-/* Keep active sidebar button text legible and prevent disappearance */
+/* Keep active sidebar button text legible immediately without click flicker */
+aside nav button,
+aside nav button span,
+aside nav button svg,
+aside button[class*="bg-gradient"],
+aside button[class*="bg-gradient"] span,
+aside button[class*="bg-gradient"] svg {
+  transition: none !important;
+}
+
 aside nav button[class*="bg-gradient"],
 aside button[class*="bg-gradient"],
 aside button.bg-rose-600,
@@ -524,9 +533,11 @@ aside button[class*="bg-slate-950"],
 aside button[class*="bg-slate-900"],
 aside button[class*="bg-slate-800"],
 aside button[class*="bg-sky-600"],
+aside button[class*="bg-amber-600"],
 aside button[class*="bg-purple-600"],
 aside button[class*="bg-emerald-600"] {
   background-color: #020617 !important;
+  background-image: none !important;
   color: #ffffff !important;
 }
 
@@ -544,6 +555,8 @@ aside button[class*="bg-slate-800"] span,
 aside button[class*="bg-slate-800"] svg,
 aside button[class*="bg-sky-600"] span,
 aside button[class*="bg-sky-600"] svg,
+aside button[class*="bg-amber-600"] span,
+aside button[class*="bg-amber-600"] svg,
 aside button[class*="bg-purple-600"] span,
 aside button[class*="bg-purple-600"] svg,
 aside button[class*="bg-emerald-600"] span,
@@ -587,17 +600,22 @@ aside button[class*="bg-slate-900"] .text-amber-400 {
   color: #ffe4e6 !important;
 }
 
-main :is(.bg-gradient-to-r.from-slate-900, .bg-gradient-to-r.from-purple-900, .bg-gradient-to-r.from-rose-950) :is(h2, h1, p, span, strong) {
+main :is(.bg-gradient-to-r.from-slate-950, .bg-gradient-to-r.from-slate-900, .bg-gradient-to-r.from-purple-900, .bg-gradient-to-r.from-rose-950) :is(h2, h1, p, span, strong) {
   color: inherit !important;
 }
-main :is(.bg-gradient-to-r.from-slate-900, .bg-gradient-to-r.from-purple-900, .bg-gradient-to-r.from-rose-950) .text-slate-300 {
+main :is(.bg-gradient-to-r.from-slate-950, .bg-gradient-to-r.from-slate-900, .bg-gradient-to-r.from-purple-900, .bg-gradient-to-r.from-rose-950) .text-slate-200,
+main :is(.bg-gradient-to-r.from-slate-950, .bg-gradient-to-r.from-slate-900, .bg-gradient-to-r.from-purple-900, .bg-gradient-to-r.from-rose-950) .text-slate-300 {
   color: #cbd5e1 !important;
 }
-main :is(.bg-gradient-to-r.from-slate-900, .bg-gradient-to-r.from-purple-900, .bg-gradient-to-r.from-rose-950) .text-rose-100 {
+main :is(.bg-gradient-to-r.from-slate-950, .bg-gradient-to-r.from-slate-900, .bg-gradient-to-r.from-purple-900, .bg-gradient-to-r.from-rose-950) .text-rose-100 {
   color: #ffe4e6 !important;
 }
-main :is(.bg-gradient-to-r.from-slate-900, .bg-gradient-to-r.from-purple-900, .bg-gradient-to-r.from-rose-950) .text-amber-200 {
+main :is(.bg-gradient-to-r.from-slate-950, .bg-gradient-to-r.from-slate-900, .bg-gradient-to-r.from-purple-900, .bg-gradient-to-r.from-rose-950) .text-amber-200,
+main :is(.bg-gradient-to-r.from-slate-950, .bg-gradient-to-r.from-slate-900, .bg-gradient-to-r.from-purple-900, .bg-gradient-to-r.from-rose-950) .text-yellow-200 {
   color: #fde68a !important;
+}
+main :is(.bg-gradient-to-r.from-slate-950, .bg-gradient-to-r.from-slate-900, .bg-gradient-to-r.from-purple-900, .bg-gradient-to-r.from-rose-950) :is(.bg-yellow-300, .bg-amber-400) {
+  color: #0f172a !important;
 }
 
 @media print {

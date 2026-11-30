@@ -7,7 +7,7 @@ import {
   serverTimestamp,
   writeBatch,
 } from 'firebase/firestore';
-import { db } from './firebase';
+import { db, guardReadOnlyFirestore } from './firebase';
 
 export type LearningDocType = 'atp' | 'prota' | 'promes' | 'modul_ajar' | 'ppi_lkpd';
 export type LearningDocStatus =
@@ -159,6 +159,7 @@ function buildRemedialPayload(item: StudentRemedialRecord) {
 }
 
 async function ensureTenantDoc(npsnKey: string) {
+  guardReadOnlyFirestore('Inisialisasi Dokumen Sekolah');
   const tenantRef = doc(db, 'schools', npsnKey);
   await setDoc(
     tenantRef,
@@ -172,6 +173,7 @@ export async function saveLearningDocToFirestore(
   npsn: string | undefined,
   docItem: LearningAdminDoc
 ): Promise<void> {
+  guardReadOnlyFirestore('Simpan Perangkat Pembelajaran');
   const npsnKey = cleanSchoolNpsn(npsn);
   const payload = buildLearningDocPayload(docItem);
   const ref = doc(db, 'schools', npsnKey, 'learning_docs', payload.id as string);
@@ -183,6 +185,7 @@ export async function saveLearningDocsBatchToFirestore(
   npsn: string | undefined,
   items: LearningAdminDoc[]
 ): Promise<void> {
+  guardReadOnlyFirestore('Simpan Batch Perangkat Pembelajaran');
   if (!items || items.length === 0) return;
   const npsnKey = cleanSchoolNpsn(npsn);
   await ensureTenantDoc(npsnKey);
@@ -199,6 +202,7 @@ export async function deleteLearningDocFromFirestore(
   npsn: string | undefined,
   docId: string
 ): Promise<void> {
+  guardReadOnlyFirestore('Hapus Perangkat Pembelajaran');
   const npsnKey = cleanSchoolNpsn(npsn);
   const idKey = cleanRecordId(docId);
   const ref = doc(db, 'schools', npsnKey, 'learning_docs', idKey);
@@ -238,6 +242,7 @@ export async function saveTeachingJournalToFirestore(
   npsn: string | undefined,
   journal: TeachingJournal
 ): Promise<void> {
+  guardReadOnlyFirestore('Simpan Jurnal Mengajar');
   const npsnKey = cleanSchoolNpsn(npsn);
   const payload = buildJournalPayload(journal);
   const ref = doc(db, 'schools', npsnKey, 'learning_journals', payload.id as string);
@@ -249,6 +254,7 @@ export async function saveTeachingJournalsBatchToFirestore(
   npsn: string | undefined,
   items: TeachingJournal[]
 ): Promise<void> {
+  guardReadOnlyFirestore('Simpan Batch Jurnal Mengajar');
   if (!items || items.length === 0) return;
   const npsnKey = cleanSchoolNpsn(npsn);
   await ensureTenantDoc(npsnKey);
@@ -265,6 +271,7 @@ export async function deleteTeachingJournalFromFirestore(
   npsn: string | undefined,
   journalId: string
 ): Promise<void> {
+  guardReadOnlyFirestore('Hapus Jurnal Mengajar');
   const npsnKey = cleanSchoolNpsn(npsn);
   const idKey = cleanRecordId(journalId);
   const ref = doc(db, 'schools', npsnKey, 'learning_journals', idKey);
@@ -304,6 +311,7 @@ export async function saveStudentRemedialToFirestore(
   npsn: string | undefined,
   item: StudentRemedialRecord
 ): Promise<void> {
+  guardReadOnlyFirestore('Simpan Catatan Remedial');
   const npsnKey = cleanSchoolNpsn(npsn);
   const payload = buildRemedialPayload(item);
   const ref = doc(db, 'schools', npsnKey, 'learning_remedials', payload.id as string);
@@ -315,6 +323,7 @@ export async function deleteStudentRemedialFromFirestore(
   npsn: string | undefined,
   recordId: string
 ): Promise<void> {
+  guardReadOnlyFirestore('Hapus Catatan Remedial');
   const npsnKey = cleanSchoolNpsn(npsn);
   const idKey = cleanRecordId(recordId);
   const ref = doc(db, 'schools', npsnKey, 'learning_remedials', idKey);

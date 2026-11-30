@@ -6,7 +6,7 @@ import {
   serverTimestamp,
   writeBatch,
 } from 'firebase/firestore';
-import { db } from './firebase';
+import { db, guardReadOnlyFirestore } from './firebase';
 import { APP_VERSION } from './appVersion';
 import { getLocalTodayStr } from './dateUtils';
 import {
@@ -493,6 +493,7 @@ async function executeStagedBatches(
   stageLabel: string,
   onProgress?: (info: RestoreProgressInfo) => void
 ): Promise<{ committedCount: number; warningsCount: number }> {
+  guardReadOnlyFirestore('Eksekusi Batch Restore Sekolah');
   if (ops.length === 0) {
     return { committedCount: 0, warningsCount: 0 };
   }
@@ -573,6 +574,7 @@ export async function restoreFullSchoolBackupJson(params: {
   currentNpsn?: string;
   onProgress?: (info: RestoreProgressInfo) => void;
 }): Promise<RestoreSchoolBackupResult> {
+  guardReadOnlyFirestore('Pulihkan Backup Penuh Sekolah');
   const { preview, mode, actorName, currentNpsn, onProgress } = params;
 
   // Jalur kompatibilitas untuk file backup flat versi lama

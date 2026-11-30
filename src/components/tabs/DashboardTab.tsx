@@ -41,6 +41,7 @@ interface Props {
   onSelectClass?: (kelas: string) => void;
   onTriggerSync?: () => Promise<void>;
   showToast?: (msg: string, type?: 'success' | 'error') => void;
+  isReadOnly?: boolean;
 }
 
 export const DashboardTab: React.FC<Props> = ({
@@ -58,6 +59,7 @@ export const DashboardTab: React.FC<Props> = ({
   onSelectClass,
   onTriggerSync,
   showToast,
+  isReadOnly = false,
 }) => {
   const [isSyncing, setIsSyncing] = useState(false);
   const [storageStats, setStorageStats] = useState(getStorageStats());
@@ -445,15 +447,17 @@ export const DashboardTab: React.FC<Props> = ({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={handleManualSync}
-            disabled={isSyncing}
-            className="bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white font-display font-black px-4 py-2.5 rounded-2xl text-xs flex items-center gap-2 transition shadow-md shadow-emerald-500/20 cursor-pointer self-start sm:self-auto"
-          >
-            <RefreshCw className={`w-4 h-4 ${isSyncing ? 'animate-spin' : ''}`} />
-            {isSyncing ? 'Menyinkronkan...' : 'Sinkronkan Data Sekarang'}
-          </button>
+          {!isReadOnly && (
+            <button
+              type="button"
+              onClick={handleManualSync}
+              disabled={isSyncing}
+              className="bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white font-display font-black px-4 py-2.5 rounded-2xl text-xs flex items-center gap-2 transition shadow-md shadow-emerald-500/20 cursor-pointer self-start sm:self-auto"
+            >
+              <RefreshCw className={`w-4 h-4 ${isSyncing ? 'animate-spin' : ''}`} />
+              {isSyncing ? 'Menyinkronkan...' : 'Sinkronkan Data Sekarang'}
+            </button>
+          )}
         </div>
 
         {/* 3 Status Cards Grid */}
@@ -560,49 +564,94 @@ export const DashboardTab: React.FC<Props> = ({
       <div className="p-5 rounded-3xl bg-gradient-to-r from-slate-900 to-slate-800 text-white shadow-md flex flex-wrap items-center justify-between gap-4">
         <div>
           <h4 className="font-display font-black text-sm flex items-center gap-2 text-yellow-300">
-            <Sparkles className="w-4 h-4 text-yellow-300" /> Akses Cepat Menu Akademik
+            <Sparkles className="w-4 h-4 text-yellow-300" />{' '}
+            {isReadOnly ? 'Akses Cepat Menu Tamu (Lihat Saja)' : 'Akses Cepat Menu Akademik'}
           </h4>
           <p className="text-xs text-slate-300 mt-0.5">
-            Pilih menu untuk melanjutkan penginputan data nilai, absensi, atau pencetakan laporan:
+            {isReadOnly
+              ? 'Pilih salah satu menu publik di bawah ini untuk melihat laporan dan perangkat pembelajaran:'
+              : 'Pilih menu untuk melanjutkan penginputan data nilai, absensi, atau pencetakan laporan:'}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => onNavigateTab('absensi')}
-            className="bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-xs px-3.5 py-2 rounded-xl transition cursor-pointer flex items-center gap-1.5"
-          >
-            <QrCode className="w-4 h-4" /> Scan Absensi
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigateTab('penilaian')}
-            className="bg-rose-600 hover:bg-rose-500 text-white font-extrabold text-xs px-3.5 py-2 rounded-xl transition cursor-pointer flex items-center gap-1.5"
-          >
-            Input Penilaian
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigateTab('penilaian-ekskul')}
-            className="bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs px-3.5 py-2 rounded-xl transition cursor-pointer flex items-center gap-1.5"
-          >
-            Penilaian Ekskul
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigateTab('rapor')}
-            className="bg-sky-600 hover:bg-sky-500 text-white font-extrabold text-xs px-3.5 py-2 rounded-xl transition cursor-pointer flex items-center gap-1.5"
-          >
-            Cetak e-Rapor
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigateTab('ujian')}
-            className="bg-purple-600 hover:bg-purple-500 text-white font-extrabold text-xs px-3.5 py-2 rounded-xl transition cursor-pointer flex items-center gap-1.5"
-          >
-            Bank Soal CBT
-          </button>
+          {isReadOnly ? (
+            <>
+              <button
+                type="button"
+                onClick={() => onNavigateTab('laporan-absensi')}
+                className="bg-sky-600 hover:bg-sky-500 text-white font-extrabold text-xs px-3.5 py-2 rounded-xl transition cursor-pointer flex items-center gap-1.5"
+              >
+                <PieChart className="w-4 h-4" /> Laporan Kehadiran
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigateTab('cp')}
+                className="bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs px-3.5 py-2 rounded-xl transition cursor-pointer flex items-center gap-1.5"
+              >
+                Kurikulum &amp; Perangkat
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigateTab('administrasi-pembelajaran')}
+                className="bg-indigo-600 hover:bg-indigo-500 text-white font-extrabold text-xs px-3.5 py-2 rounded-xl transition cursor-pointer flex items-center gap-1.5"
+              >
+                Administrasi
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigateTab('media-ajar')}
+                className="bg-rose-600 hover:bg-rose-500 text-white font-extrabold text-xs px-3.5 py-2 rounded-xl transition cursor-pointer flex items-center gap-1.5"
+              >
+                Media Ajar
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigateTab('laporan-kebiasaan')}
+                className="bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-xs px-3.5 py-2 rounded-xl transition cursor-pointer flex items-center gap-1.5"
+              >
+                <Heart className="w-4 h-4" /> 7 Kebiasaan Anak Hebat
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => onNavigateTab('absensi')}
+                className="bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-xs px-3.5 py-2 rounded-xl transition cursor-pointer flex items-center gap-1.5"
+              >
+                <QrCode className="w-4 h-4" /> Scan Absensi
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigateTab('penilaian')}
+                className="bg-rose-600 hover:bg-rose-500 text-white font-extrabold text-xs px-3.5 py-2 rounded-xl transition cursor-pointer flex items-center gap-1.5"
+              >
+                Input Penilaian
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigateTab('penilaian-ekskul')}
+                className="bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs px-3.5 py-2 rounded-xl transition cursor-pointer flex items-center gap-1.5"
+              >
+                Penilaian Ekskul
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigateTab('rapor')}
+                className="bg-sky-600 hover:bg-sky-500 text-white font-extrabold text-xs px-3.5 py-2 rounded-xl transition cursor-pointer flex items-center gap-1.5"
+              >
+                Cetak e-Rapor
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigateTab('ujian')}
+                className="bg-purple-600 hover:bg-purple-500 text-white font-extrabold text-xs px-3.5 py-2 rounded-xl transition cursor-pointer flex items-center gap-1.5"
+              >
+                Bank Soal CBT
+              </button>
+            </>
+          )}
         </div>
       </div>
     </section>

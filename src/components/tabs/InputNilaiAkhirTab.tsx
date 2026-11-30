@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { Award, CheckCircle2, Lock, Unlock, Save, RefreshCcw, Info, Sparkles, ShieldCheck } from 'lucide-react';
-import { Student, SchoolProfile, Subject, ActiveUser, hasAdminMenuAccess } from '../../types';
+import { Award, Lock, Unlock, Save, RefreshCcw, Sparkles, AlertTriangle, X } from 'lucide-react';
+import { Student, SchoolProfile, Subject, ActiveUser, hasAdminMenuAccess, isReadOnlyRole } from '../../types';
 import { getDefaultSubjectsForGrade, getGradeNumberFromClass } from '../../data/classCurriculumData';
 import { isEndiSoepraptoUser } from '../../utils/sarahAttachments';
+import { guardReadOnlyFirestore } from '../../utils/firebase';
 import {
   FinalGradeItem,
   FinalGradeLockDoc,
@@ -13,7 +14,7 @@ import {
   saveFinalGradeLockStatus,
   subscribeFinalGradeLock,
 } from '../../utils/finalGradeFirestore';
-import { getStoredAssessments, getAssessmentCount } from '../../utils/storage';
+import { ACADEMIC_YEARS, CLASSES_LIST, getStoredAssessments } from '../../utils/storage';
 
 interface Props {
   profile: SchoolProfile;
@@ -36,11 +37,30 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
   activeUser,
   showToast,
 }) => {
-  const filteredStudents = useMemo(() => students.filter((s) => s.kelas === activeClass), [students, activeClass]);
+  const [selectedClass, setSelectedClass] = useState<string>(activeClass);
+  const [selectedYear, setSelectedYear] = useState<string>(activeYear);
+  const [selectedSemester, setSelectedSemester] = useState<string>(activeSemester);
+
+  useEffect(() => {
+    setSelectedClass(activeClass);
+  }, [activeClass]);
+
+  useEffect(() => {
+    setSelectedYear(activeYear);
+  }, [activeYear]);
+
+  useEffect(() => {
+    setSelectedSemester(activeSemester);
+  }, [activeSemester]);
+
+  const filteredStudents = useMemo(
+    () => students.filter((s) => s.kelas === selectedClass),
+    [students, selectedClass]
+  );
 
   const availableSubjects = useMemo(() => {
-    const grade = getGradeNumberFromClass(activeClass);
-    const defaults = getDefaultSubjectsForGrade(grade, activeClass);
+    const grade = getGradeNumberFromClass(selectedClass);
+    const defaults = getDefaultSubjectsForGrade(grade, selectedClass);
     const combined = [...defaults];
     (subjects || []).forEach((s) => {
       if (!combined.some((d) => d.id === s.id || d.name.toLowerCase() === s.name.toLowerCase())) {
@@ -48,26 +68,38 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
       }
     });
     return combined;
-  }, [activeClass, subjects]);
+  }, [selectedClass, subjects]);
 
   const [selectedSubjectId, setSelectedSubjectId] = useState<string>(availableSubjects[0]?.id || 'pancasila');
   const [gradesMap, setGradesMap] = useState<Record<string, FinalGradeItem>>({});
   const [lockDoc, setLockDoc] = useState<FinalGradeLockDoc>({ isLocked: false, updatedBy: '', updatedAt: '' });
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [isSaving, setIsSaving] = useState<boolean>(false);
+  const [isResetConfirmOpen, setIsResetConfirmOpen] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (availableSubjects.length > 0 && !availableSubjects.some((s) => s.id === selectedSubjectId)) {
+      setSelectedSubjectId(availableSubjects[0].id);
+    }
+  }, [availableSubjects, selectedSubjectId]);
+
+  const isReadOnlyUser = isReadOnlyRole(activeUser.role);
 
   // Check lock authority: admin, tata_usaha, or Endi Soeprapto
   const userDetailLower = (activeUser.detail || '').toLowerCase();
   const userNameLower = (activeUser.name || '').toLowerCase();
   const userUsernameLower = (activeUser.username || '').toLowerCase();
   const canLockUnlock =
-    activeUser.role === 'admin' ||
-    hasAdminMenuAccess(activeUser) ||
-    isEndiSoepraptoUser(activeUser) ||
-    userDetailLower.includes('tata usaha') ||
-    userUsernameLower.includes('tata_usaha') ||
-    userNameLower.includes('endi soeprapto') ||
-    userUsernameLower.includes('endi');
+    !isReadOnlyUser &&
+    (activeUser.role === 'admin' ||
+      hasAdminMenuAccess(activeUser) ||
+      isEndiSoepraptoUser(activeUser) ||
+      userDetailLower.includes('tata usaha') ||
+      userUsernameLower.includes('tata_usaha') ||
+      userNameLower.includes('endi soeprapto') ||
+      userUsernameLower.includes('endi'));
+
+  const isFormDisabled = isReadOnlyUser || (lockDoc.isLocked && !canLockUnlock);
 
   const selectedSubject = availableSubjects.find((s) => s.id === selectedSubjectId) || availableSubjects[0];
 
@@ -75,18 +107,24 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
   useEffect(() => {
     let active = true;
     setIsLoading(true);
-    void loadFinalGradesFromCloud(activeYear, activeSemester, activeClass, selectedSubjectId).then((map) => {
+    void loadFinalGradesFromCloud(
+      selectedYear,
+      selectedSemester,
+      selectedClass,
+      selectedSubjectId,
+      profile.npsn
+    ).then((map) => {
       if (active) {
         setGradesMap(map);
         setIsLoading(false);
       }
     });
 
-    void loadFinalGradeLockStatus().then((docData) => {
+    void loadFinalGradeLockStatus(profile.npsn).then((docData) => {
       if (active) setLockDoc(docData);
     });
 
-    const unsubLock = subscribeFinalGradeLock(undefined, (newLock) => {
+    const unsubLock = subscribeFinalGradeLock(profile.npsn, (newLock) => {
       if (active) setLockDoc(newLock);
     });
 
@@ -94,12 +132,12 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
       active = false;
       unsubLock();
     };
-  }, [activeYear, activeSemester, activeClass, selectedSubjectId]);
+  }, [selectedYear, selectedSemester, selectedClass, selectedSubjectId, profile.npsn]);
 
   // Ensure local state for each filtered student
   const studentRows = useMemo(() => {
     return filteredStudents.map((st) => {
-      const docKey = `${activeYear}_${activeSemester}_${activeClass}_${selectedSubjectId}_${st.id}`;
+      const docKey = `${selectedYear}_${selectedSemester}_${selectedClass}_${selectedSubjectId}_${st.id}`;
       const existing = gradesMap[docKey];
       return {
         student: st,
@@ -110,7 +148,7 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
         deskripsiOtomatis: existing?.deskripsiOtomatis || '',
       };
     });
-  }, [filteredStudents, gradesMap, activeYear, activeSemester, activeClass, selectedSubjectId]);
+  }, [filteredStudents, gradesMap, selectedYear, selectedSemester, selectedClass, selectedSubjectId]);
 
   const [rowEdits, setRowEdits] = useState<Record<string, { nilaiAkhir: number | ''; tpTerbaik: number[]; tpKurang: number[] }>>({});
 
@@ -158,8 +196,13 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
   };
 
   const handleFieldChange = (studentId: string, field: 'nilaiAkhir' | 'tpTerbaik' | 'tpKurang', val: any) => {
-    if (lockDoc.isLocked && !canLockUnlock) {
-      showToast('Form Input Nilai Akhir terkunci oleh Administrator / Tata Usaha.', 'error');
+    if (isFormDisabled) {
+      showToast(
+        isReadOnlyUser
+          ? 'Mode Lihat Saja tidak diizinkan mengubah nilai.'
+          : 'Form Input Nilai Akhir terkunci oleh Administrator / Tata Usaha.',
+        'error'
+      );
       return;
     }
 
@@ -197,10 +240,16 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
   };
 
   const handleSaveAll = async () => {
-    if (lockDoc.isLocked && !canLockUnlock) {
-      showToast('Form Input Nilai Akhir terkunci oleh Administrator / Tata Usaha.', 'error');
+    if (isFormDisabled) {
+      showToast(
+        isReadOnlyUser
+          ? 'Mode Lihat Saja tidak diizinkan menyimpan nilai.'
+          : 'Form Input Nilai Akhir terkunci oleh Administrator / Tata Usaha.',
+        'error'
+      );
       return;
     }
+    guardReadOnlyFirestore('Simpan Nilai Akhir Rapor');
 
     setIsSaving(true);
     try {
@@ -217,10 +266,10 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
         const item: FinalGradeItem = {
           id: r.docKey,
           studentId: r.student.id,
-          className: activeClass,
+          className: selectedClass,
           subjectId: selectedSubjectId,
-          academicYear: activeYear,
-          semester: activeSemester,
+          academicYear: selectedYear,
+          semester: selectedSemester,
           nilaiAkhir: edit.nilaiAkhir,
           tpTerbaik: edit.tpTerbaik,
           tpKurang: edit.tpKurang,
@@ -231,7 +280,7 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
         };
 
         nextMap[r.docKey] = item;
-        promises.push(saveFinalGradeItem(item));
+        promises.push(saveFinalGradeItem(item, profile.npsn));
       });
 
       await Promise.all(promises);
@@ -244,18 +293,32 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
     }
   };
 
-  const handleResetAll = async () => {
-    if (lockDoc.isLocked && !canLockUnlock) {
-      showToast('Form Input Nilai Akhir terkunci oleh Administrator / Tata Usaha.', 'error');
+  const handleOpenResetModal = () => {
+    if (isFormDisabled) {
+      showToast(
+        isReadOnlyUser
+          ? 'Mode Lihat Saja tidak diizinkan mengosongkan nilai.'
+          : 'Form Input Nilai Akhir terkunci oleh Administrator / Tata Usaha.',
+        'error'
+      );
       return;
     }
-    if (!window.confirm(`Kosongkan semua nilai akhir untuk mapel ${selectedSubject?.name} kelas ${activeClass}? Sistem akan kembali menggunakan perhitungan nilai reguler (Sumatif/PTS/PAS).`)) {
-      return;
-    }
+    setIsResetConfirmOpen(true);
+  };
 
+  const executeResetAll = async () => {
+    if (isFormDisabled) return;
+    guardReadOnlyFirestore('Kosongkan Nilai Akhir Rapor');
+    setIsResetConfirmOpen(false);
     setIsSaving(true);
     try {
-      await clearFinalGradesForSubjectClass(activeYear, activeSemester, activeClass, selectedSubjectId);
+      await clearFinalGradesForSubjectClass(
+        selectedYear,
+        selectedSemester,
+        selectedClass,
+        selectedSubjectId,
+        profile.npsn
+      );
       setGradesMap({});
       const resetEdits: Record<string, { nilaiAkhir: number | ''; tpTerbaik: number[]; tpKurang: number[] }> = {};
       studentRows.forEach((r) => {
@@ -275,8 +338,9 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
       showToast('Hanya Administrator, Tata Usaha, atau akun Endi Soeprapto yang memiliki otoritas mengunci/membuka nilai akhir.', 'error');
       return;
     }
+    guardReadOnlyFirestore('Kunci/Buka Kunci Nilai Akhir');
     const nextLocked = !lockDoc.isLocked;
-    await saveFinalGradeLockStatus(nextLocked, activeUser.name);
+    await saveFinalGradeLockStatus(nextLocked, activeUser.name, profile.npsn);
     setLockDoc({ isLocked: nextLocked, updatedBy: activeUser.name, updatedAt: new Date().toISOString() });
     showToast(nextLocked ? 'Form Input Nilai Akhir BERHASIL DIKUNCI.' : 'Form Input Nilai Akhir DIBUKA KEMBALI.', 'success');
   };
@@ -321,30 +385,82 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
               </button>
             )}
 
-            <button
-              type="button"
-              disabled={isSaving || (lockDoc.isLocked && !canLockUnlock)}
-              onClick={() => void handleSaveAll()}
-              className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-display font-black text-xs flex items-center gap-2 shadow-xs transition cursor-pointer"
-            >
-              <Save className="w-4 h-4" />
-              <span>{isSaving ? 'Menyimpan...' : 'Simpan Semua Nilai Akhir'}</span>
-            </button>
+            {!isReadOnlyUser && (
+              <>
+                <button
+                  type="button"
+                  disabled={isSaving || isFormDisabled}
+                  onClick={() => void handleSaveAll()}
+                  className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-display font-black text-xs flex items-center gap-2 shadow-xs transition cursor-pointer"
+                >
+                  <Save className="w-4 h-4" />
+                  <span>{isSaving ? 'Menyimpan...' : 'Simpan Semua Nilai Akhir'}</span>
+                </button>
 
-            <button
-              type="button"
-              disabled={isSaving || (lockDoc.isLocked && !canLockUnlock)}
-              onClick={() => void handleResetAll()}
-              className="px-3.5 py-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 disabled:opacity-50 text-rose-700 border border-rose-200 font-display font-extrabold text-xs flex items-center gap-1.5 transition cursor-pointer"
-            >
-              <RefreshCcw className="w-3.5 h-3.5" />
-              <span>Kosongkan Nilai</span>
-            </button>
+                <button
+                  type="button"
+                  disabled={isSaving || isFormDisabled}
+                  onClick={handleOpenResetModal}
+                  className="px-3.5 py-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 disabled:opacity-50 text-rose-700 border border-rose-200 font-display font-extrabold text-xs flex items-center gap-1.5 transition cursor-pointer"
+                >
+                  <RefreshCcw className="w-3.5 h-3.5" />
+                  <span>Kosongkan Nilai</span>
+                </button>
+              </>
+            )}
           </div>
         </div>
 
         {/* Filters */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 pt-3 border-t border-slate-100">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-3 border-t border-slate-100">
+          <div>
+            <label className="block text-[11px] font-extrabold text-slate-600 uppercase mb-1">
+              Tahun Ajaran
+            </label>
+            <select
+              value={selectedYear}
+              onChange={(e) => setSelectedYear(e.target.value)}
+              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-display font-bold text-slate-800 outline-none cursor-pointer"
+            >
+              {ACADEMIC_YEARS.map((yr) => (
+                <option key={yr} value={yr}>
+                  {yr}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-extrabold text-slate-600 uppercase mb-1">
+              Semester
+            </label>
+            <select
+              value={selectedSemester}
+              onChange={(e) => setSelectedSemester(e.target.value)}
+              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-display font-bold text-slate-800 outline-none cursor-pointer"
+            >
+              <option value="Semester 1">Semester 1 (Ganjil)</option>
+              <option value="Semester 2">Semester 2 (Genap)</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-extrabold text-slate-600 uppercase mb-1">
+              Kelas / Rombel
+            </label>
+            <select
+              value={selectedClass}
+              onChange={(e) => setSelectedClass(e.target.value)}
+              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-display font-bold text-slate-800 outline-none cursor-pointer"
+            >
+              {CLASSES_LIST.map((cls) => (
+                <option key={cls} value={cls}>
+                  {cls}
+                </option>
+              ))}
+            </select>
+          </div>
+
           <div>
             <label className="block text-[11px] font-extrabold text-slate-600 uppercase mb-1">
               Mata Pelajaran Aktif
@@ -360,25 +476,6 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
                 </option>
               ))}
             </select>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <div className="flex-1">
-              <label className="block text-[11px] font-extrabold text-slate-600 uppercase mb-1">
-                Kelas Aktif
-              </label>
-              <div className="px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-bold text-slate-800">
-                {activeClass}
-              </div>
-            </div>
-            <div className="flex-1">
-              <label className="block text-[11px] font-extrabold text-slate-600 uppercase mb-1">
-                Tahun Ajaran / Semester
-              </label>
-              <div className="px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-bold text-slate-800 truncate">
-                {activeYear} • {activeSemester}
-              </div>
-            </div>
           </div>
         </div>
       </div>
@@ -424,7 +521,7 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
       <div className="bg-white rounded-3xl shadow-md border border-slate-100 overflow-hidden">
         <div className="p-5 border-b border-slate-100 flex items-center justify-between gap-3">
           <h3 className="font-display font-black text-base text-slate-800">
-            Daftar Peserta Didik ({filteredStudents.length} Siswa) • {activeClass}
+            Daftar Peserta Didik ({filteredStudents.length} Siswa) • {selectedClass}
           </h3>
           <span className="text-xs font-bold text-slate-500">
             Mapel: {selectedSubject?.name}
@@ -434,7 +531,7 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
         {isLoading ? (
           <div className="p-12 text-center text-slate-500 text-sm font-bold">Memuat data nilai akhir...</div>
         ) : studentRows.length === 0 ? (
-          <div className="p-12 text-center text-slate-500 text-sm font-bold">Tidak ada siswa terdaftar di kelas {activeClass}.</div>
+          <div className="p-12 text-center text-slate-500 text-sm font-bold">Tidak ada siswa terdaftar di kelas {selectedClass}.</div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
@@ -454,7 +551,7 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
                   const previewDesc = generateAutoDescription(edit.tpTerbaik, edit.tpKurang);
 
                   // Check regular assessment status
-                  const assessmentKey = `${activeYear}_${activeSemester}_${activeClass}_${selectedSubjectId}`;
+                  const assessmentKey = `${selectedYear}_${selectedSemester}_${selectedClass}_${selectedSubjectId}`;
                   const regData = getStoredAssessments(assessmentKey)[row.student.id];
                   const hasRegScore = regData && (regData.asts > 0 || regData.asas > 0 || Object.keys(regData.sumatif || {}).length > 0);
 
@@ -481,7 +578,7 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
                           type="number"
                           min="0"
                           max="100"
-                          disabled={lockDoc.isLocked && !canLockUnlock}
+                          disabled={isFormDisabled}
                           value={edit.nilaiAkhir}
                           onChange={(e) => handleFieldChange(row.student.id, 'nilaiAkhir', e.target.value)}
                           placeholder="Kosong"
@@ -496,7 +593,9 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
                             return (
                               <label
                                 key={tpNum}
-                                className={`px-2 py-1 rounded-lg border text-[11px] font-bold flex items-center gap-1 cursor-pointer select-none transition ${
+                                className={`px-2 py-1 rounded-lg border text-[11px] font-bold flex items-center gap-1 select-none transition ${
+                                  isFormDisabled ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
+                                } ${
                                   isChecked
                                     ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
                                     : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
@@ -504,7 +603,7 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
                               >
                                 <input
                                   type="checkbox"
-                                  disabled={lockDoc.isLocked && !canLockUnlock}
+                                  disabled={isFormDisabled}
                                   checked={isChecked}
                                   onChange={() => handleFieldChange(row.student.id, 'tpTerbaik', tpNum)}
                                   className="hidden"
@@ -523,7 +622,9 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
                             return (
                               <label
                                 key={tpNum}
-                                className={`px-2 py-1 rounded-lg border text-[11px] font-bold flex items-center gap-1 cursor-pointer select-none transition ${
+                                className={`px-2 py-1 rounded-lg border text-[11px] font-bold flex items-center gap-1 select-none transition ${
+                                  isFormDisabled ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
+                                } ${
                                   isChecked
                                     ? 'bg-amber-600 text-white border-amber-600 shadow-2xs'
                                     : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
@@ -531,7 +632,7 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
                               >
                                 <input
                                   type="checkbox"
-                                  disabled={lockDoc.isLocked && !canLockUnlock}
+                                  disabled={isFormDisabled}
                                   checked={isChecked}
                                   onChange={() => handleFieldChange(row.student.id, 'tpKurang', tpNum)}
                                   className="hidden"
@@ -555,6 +656,55 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
           </div>
         )}
       </div>
+
+      {/* Inline Confirmation Modal for Resetting Final Grades */}
+      {isResetConfirmOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-100 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center shrink-0">
+                  <AlertTriangle className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-display font-black text-base text-slate-900">
+                    Kosongkan Nilai Akhir Rapor?
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    {selectedSubject?.name} • {selectedClass} ({selectedYear})
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsResetConfirmOpen(false)}
+                className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-400 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Seluruh nilai akhir manual dan pilihan TP pada mata pelajaran ini akan dihapus, sehingga e-Rapor dan Leger kembali menggunakan perhitungan nilai reguler (Sumatif, ASTS, ASAS).
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setIsResetConfirmOpen(false)}
+                className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-display font-bold text-xs cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={() => void executeResetAll()}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-display font-black text-xs cursor-pointer"
+              >
+                Ya, Kosongkan Nilai
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 };

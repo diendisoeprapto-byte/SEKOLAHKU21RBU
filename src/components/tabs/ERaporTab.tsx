@@ -7,7 +7,7 @@ import { getStoredPenilaianEkskul } from './PenilaianEkskulTab';
 import { getCatatanWaliOtomatisByRank } from './CatatanWaliTab';
 import { formatNipLabel, resolveKepalaSekolah, resolveWaliKelas } from '../../utils/teacherSync';
 import { isDateInSemester, isSemesterOneLabel } from '../../utils/semesterUtils';
-import { getEffectiveSubjectGrade } from '../../utils/finalGradeFirestore';
+import { getEffectiveSubjectGrade, loadAllFinalGradesForClassFromCloud } from '../../utils/finalGradeFirestore';
 
 interface Props {
   profile: SchoolProfile;
@@ -41,6 +41,22 @@ export const ERaporTab: React.FC<Props> = ({
   });
   const [paperSize, setPaperSize] = useState<'A4' | 'F4'>('A4');
   const [withKop, setWithKop] = useState(true);
+  const [finalGradeSyncTick, setFinalGradeSyncTick] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    void loadAllFinalGradesForClassFromCloud(
+      activeYear,
+      activeSemester,
+      activeClass,
+      profile.npsn
+    ).then(() => {
+      if (active) setFinalGradeSyncTick((t) => t + 1);
+    });
+    return () => {
+      active = false;
+    };
+  }, [activeYear, activeSemester, activeClass, profile.npsn]);
 
   useEffect(() => {
     if (isWali && activeUser?.studentData?.id) {
@@ -190,7 +206,10 @@ export const ERaporTab: React.FC<Props> = ({
     return [];
   };
 
-  const subjectsWithGrades = getSubjectList();
+  const subjectsWithGrades = useMemo(
+    () => getSubjectList(),
+    [student, subjects, activeClass, activeYear, activeSemester, finalGradeSyncTick]
+  );
   const hasAnySubjectScores = subjectsWithGrades.some((s) => s.score > 0);
   const ekskulList = getStudentEkskuls();
   const isInitialDefaultTerm = activeYear === '2026/2027' && isSemesterOneLabel(activeSemester);

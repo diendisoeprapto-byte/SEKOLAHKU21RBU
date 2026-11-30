@@ -35,8 +35,8 @@ import {
   where,
   Timestamp,
 } from 'firebase/firestore';
-import { ActiveUser, SchoolProfile, Student } from '../../types';
-import { auth, db, handleFirestoreError, OperationType } from '../../utils/firebase';
+import { ActiveUser, SchoolProfile, Student, isReadOnlyRole } from '../../types';
+import { auth, db, guardReadOnlyFirestore, handleFirestoreError, OperationType } from '../../utils/firebase';
 import { loadPresentationSlides, ParsedSlide } from '../../utils/slideDeckLoader';
 import { publishItemToKkgLibrary } from '../../utils/kkgFirestore';
 import { sanitizeInput } from '../../utils/sanitize';
@@ -391,6 +391,16 @@ export const MediaAjarTab: React.FC<Props> = ({
         rawClassLabel: rawClass,
         canManage: false,
         isClassLocked: true,
+      };
+    }
+
+    if (isReadOnlyRole(activeUser.role)) {
+      return {
+        mode: 'guest_readonly' as const,
+        userKelas: 'all',
+        rawClassLabel: 'Mode Tamu — Lihat Saja',
+        canManage: false,
+        isClassLocked: false,
       };
     }
 
@@ -936,6 +946,11 @@ export const MediaAjarTab: React.FC<Props> = ({
   };
 
   const handleShareMediaToKkg = async (item: MediaAjarItem) => {
+    if (isReadOnlyRole(activeUser.role)) {
+      showToast('Mode Lihat Saja: tidak dapat membagikan media ajar.', 'error');
+      return;
+    }
+    guardReadOnlyFirestore('Bagikan Media Ajar ke KKG');
     setSharingKkgId(item.id);
     try {
       await publishItemToKkgLibrary({
@@ -964,6 +979,11 @@ export const MediaAjarTab: React.FC<Props> = ({
 
   const handleSaveMedia = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isReadOnlyRole(activeUser.role)) {
+      showToast('Mode Lihat Saja: tidak dapat menyimpan media ajar.', 'error');
+      return;
+    }
+    guardReadOnlyFirestore('Simpan Media Ajar');
     const judulClean = formJudul.trim();
     const babClean = formBab.trim();
     const pertemuanClean = formPertemuan.trim();
@@ -1058,6 +1078,11 @@ export const MediaAjarTab: React.FC<Props> = ({
 
   const handleConfirmDelete = async () => {
     if (!deletingItem) return;
+    if (isReadOnlyRole(activeUser.role)) {
+      showToast('Mode Lihat Saja: tidak dapat menghapus media ajar.', 'error');
+      return;
+    }
+    guardReadOnlyFirestore('Hapus Media Ajar');
     setIsDeleting(true);
     try {
       await deleteDoc(doc(db, 'media_ajar', deletingItem.id));
@@ -1147,8 +1172,8 @@ export const MediaAjarTab: React.FC<Props> = ({
           )}
         </div>
 
-        {/* Filter Kelas (KHUSUS Admin / Kepsek / Guru Mapel Lintas Kelas) */}
-        {accessProfile.mode === 'admin_all' && (
+        {/* Filter Kelas (KHUSUS Admin / Kepsek / Guru Mapel Lintas Kelas / Tamu Read-Only) */}
+        {(accessProfile.mode === 'admin_all' || accessProfile.mode === 'guest_readonly') && (
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"

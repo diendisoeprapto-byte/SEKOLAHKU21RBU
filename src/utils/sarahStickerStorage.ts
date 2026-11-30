@@ -1,5 +1,5 @@
 import { SARAH_REALISTIC_STICKERS_ENDI } from './sarahStickers';
-import { db } from './firebase';
+import { db, guardReadOnlyFirestore } from './firebase';
 import {
   collection,
   doc,
@@ -177,6 +177,7 @@ export function getAllCachedCustomEndiStickers(): CustomRealisticStickerEntry[] 
 export async function saveCustomEndiStickersToIndexedDb(
   entries: CustomRealisticStickerEntry[]
 ): Promise<void> {
+  guardReadOnlyFirestore('Simpan Stiker SARAH');
   if (!entries.length) return;
   const timestamped = entries.map((e) => ({ ...e, updatedAt: Date.now() }));
   
@@ -203,6 +204,7 @@ export async function saveCustomEndiStickersToIndexedDb(
 }
 
 export async function deleteCustomEndiStickerById(stickerId: string): Promise<void> {
+  guardReadOnlyFirestore('Hapus Stiker SARAH');
   const clean = String(stickerId || '').trim().toLowerCase();
   if (!clean) return;
   inMemoryStickerCache.delete(clean);
@@ -228,6 +230,7 @@ export async function deleteCustomEndiStickerById(stickerId: string): Promise<vo
 }
 
 export async function clearAllCustomEndiStickers(): Promise<void> {
+  guardReadOnlyFirestore('Kosongkan Stiker SARAH');
   const keysToDelete = Array.from(inMemoryStickerCache.keys());
   inMemoryStickerCache.clear();
   try {

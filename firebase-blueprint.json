@@ -475,6 +475,63 @@
         "createdAt": { "type": "string" }
       },
       "required": ["id", "npsn", "schoolName", "authorName", "type", "title"]
+    },
+    "StudentIncident": {
+      "title": "StudentIncident",
+      "description": "Catatan masalah, observasi perilaku berbasis fakta, dan rencana bimbingan siswa per NPSN sekolah",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 160 },
+        "npsn": { "type": "string", "maxLength": 40 },
+        "studentId": { "type": "string", "maxLength": 160 },
+        "nisn": { "type": "string", "maxLength": 40 },
+        "studentName": { "type": "string", "maxLength": 200 },
+        "className": { "type": "string", "maxLength": 60 },
+        "academicYear": { "type": "string", "maxLength": 40 },
+        "semester": { "type": "string", "maxLength": 40 },
+        "date": { "type": "string", "maxLength": 30 },
+        "incidentTime": { "type": "string", "maxLength": 20 },
+        "category": {
+          "type": "string",
+          "enum": [
+            "Kedisiplinan & Kehadiran",
+            "Keterlibatan & Fokus Belajar",
+            "Capaian Akademik & Kompetensi",
+            "Interaksi Sosial & Regulasi Emosi",
+            "7 Kebiasaan Anak Indonesia Hebat & Kemandirian"
+          ]
+        },
+        "factDescription": { "type": "string", "maxLength": 3000 },
+        "triggerContext": { "type": "string", "maxLength": 2000 },
+        "followUpPlan": { "type": "string", "maxLength": 3000 },
+        "status": {
+          "type": "string",
+          "enum": ["Dalam Pemantauan", "Membaik", "Tuntas"]
+        },
+        "visibleToParent": { "type": "boolean" },
+        "recordedBy": { "type": "string", "maxLength": 200 },
+        "recordedByUsername": { "type": "string", "maxLength": 160 },
+        "recordedByRole": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "maxLength": 60 },
+        "updatedAt": { "type": "string", "maxLength": 60 }
+      },
+      "required": [
+        "id",
+        "npsn",
+        "studentId",
+        "studentName",
+        "className",
+        "academicYear",
+        "semester",
+        "date",
+        "category",
+        "factDescription",
+        "followUpPlan",
+        "status",
+        "visibleToParent",
+        "recordedBy",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -593,6 +650,10 @@
     "/schools/{npsn}/inventory_items/{itemId}": {
       "schema": "InventoryItem",
       "description": "Data barang inventaris & sarpras digital ber-QR Code per NPSN sekolah"
+    },
+    "/schools/{npsn}/student_incidents/{incidentId}": {
+      "schema": "StudentIncident",
+      "description": "Catatan masalah dan bimbingan siswa terisolasi per NPSN sekolah dengan filter visibilitas wali murid"
     },
     "/shared_kkg_items/{itemId}": {
       "schema": "SharedKkgItem",

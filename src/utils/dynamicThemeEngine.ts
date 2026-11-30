@@ -4,7 +4,7 @@ import {
   DynamicThemeMode,
   DynamicThemeScheme,
 } from '../types';
-import { db } from './firebase';
+import { db, guardReadOnlyFirestore } from './firebase';
 import { getActiveSchoolNpsn, SCHOOLS_COLLECTION } from './examAnswerKeyFirestore';
 import { idbGet, idbSet } from './idbStorage';
 import { APP_VERSION, getMajorVersionNumber } from './appVersion';
@@ -1178,6 +1178,7 @@ export async function saveDynamicThemeToSchoolFirestore(
   config: DynamicThemeConfig | null,
   npsn?: string
 ): Promise<void> {
+  guardReadOnlyFirestore('Simpan Tema Sekolah');
   const tenant = getActiveSchoolNpsn(npsn);
   const schoolRef = doc(db, SCHOOLS_COLLECTION, tenant);
   await setDoc(
@@ -1536,6 +1537,7 @@ export async function saveCustomVersionWallpaper(
   title?: string,
   updatedBy?: string
 ): Promise<VersionWallpaperMap> {
+  guardReadOnlyFirestore('Simpan Wallpaper Versi');
   const tenant = getActiveSchoolNpsn(npsn);
   const nowIso = new Date().toISOString();
   const entry: VersionWallpaperEntry = {
@@ -1599,6 +1601,7 @@ export async function removeCustomVersionWallpaper(
   versionKey: string,
   npsn?: string
 ): Promise<VersionWallpaperMap> {
+  guardReadOnlyFirestore('Hapus Wallpaper Versi');
   const tenant = getActiveSchoolNpsn(npsn);
   const nowIso = new Date().toISOString();
   const currentMap = await loadLocalVersionWallpapers(tenant);

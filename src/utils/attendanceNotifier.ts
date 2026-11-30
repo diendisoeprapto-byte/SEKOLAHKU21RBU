@@ -1,6 +1,6 @@
 import { doc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
 import { Student } from '../types';
-import { db } from './firebase';
+import { db, guardReadOnlyFirestore, isCurrentSessionReadOnly } from './firebase';
 import { notifyStorageMutation, safeSetLocalStorage } from './storage';
 
 export type NotificationChannelMode = 'both' | 'telegram' | 'whatsapp' | 'log_only';
@@ -110,7 +110,7 @@ export const saveNotificationConfig = (
     console.warn('Gagal menyimpan pengaturan notifikasi di localStorage:', err);
   }
 
-  if (!options?.skipCloudWrite) {
+  if (!options?.skipCloudWrite && !isCurrentSessionReadOnly()) {
     setDoc(
       doc(db, NOTIF_FIRESTORE_COLLECTION, NOTIF_CONFIG_DOC),
       {
@@ -178,7 +178,7 @@ export const saveNotificationLogs = (
     console.warn('Gagal menyimpan log notifikasi di localStorage:', err);
   }
 
-  if (!options?.skipCloudWrite) {
+  if (!options?.skipCloudWrite && !isCurrentSessionReadOnly()) {
     setDoc(
       doc(db, NOTIF_FIRESTORE_COLLECTION, NOTIF_LOGS_DOC),
       {
@@ -563,6 +563,7 @@ export async function dispatchFaceAttendanceNotification(params: {
   confidence?: number;
   config?: AttendanceNotificationConfig;
 }): Promise<AttendanceNotificationLog> {
+  guardReadOnlyFirestore('Kirim Notifikasi Kehadiran');
   const config = params.config || getStoredNotificationConfig();
   const plainText = formatFaceAttendanceMessage({
     student: params.student,
@@ -678,6 +679,7 @@ export async function retryNotificationLog(
   config?: AttendanceNotificationConfig,
   liveParentPhone?: string
 ): Promise<AttendanceNotificationLog> {
+  guardReadOnlyFirestore('Kirim Ulang Notifikasi Kehadiran');
   const cfg = config || getStoredNotificationConfig();
   const resolvedParentPhone = normalizeIndonesianPhone(
     liveParentPhone || logEntry.parentPhone || ''
@@ -794,6 +796,7 @@ export async function sendTestAttendanceNotification(
   config: AttendanceNotificationConfig,
   activeClass: string
 ): Promise<AttendanceNotificationLog> {
+  guardReadOnlyFirestore('Uji Coba Notifikasi Kehadiran');
   const sampleStudent: Student = {
     id: 'test_notif_student',
     barcodeId: 'SERBU21-TEST',

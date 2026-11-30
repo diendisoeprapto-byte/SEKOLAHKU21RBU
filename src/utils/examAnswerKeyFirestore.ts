@@ -10,7 +10,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { CBTExam, CBTQuestion, Student, TKAQuestion } from '../types';
-import { db } from './firebase';
+import { db, guardReadOnlyFirestore } from './firebase';
 import { getStoredProfile, isKelas6Class } from './storage';
 import { resolveBenarSalahItems, resolveMenjodohkanData } from './questionFormat';
 
@@ -425,6 +425,7 @@ export async function saveSeparatedCbtExamToTenant(
   exam: CBTExam,
   overrideNpsn?: string
 ): Promise<boolean> {
+  guardReadOnlyFirestore('Simpan Kunci Jawaban CBT');
   try {
     const npsn = getActiveSchoolNpsn(overrideNpsn);
     const examId = cleanTenantId(exam.id, `cbt_${Date.now()}`);
@@ -531,6 +532,7 @@ export async function deleteSeparatedExamFromTenant(
   examId: string,
   overrideNpsn?: string
 ): Promise<boolean> {
+  guardReadOnlyFirestore('Hapus Kunci Jawaban Ujian');
   try {
     const npsn = getActiveSchoolNpsn(overrideNpsn);
     const safeId = cleanTenantId(examId);
@@ -568,6 +570,7 @@ export async function syncSeparatedTkaBucketToTenant(
   mapel: string,
   overrideNpsn?: string
 ): Promise<boolean> {
+  guardReadOnlyFirestore('Sinkronisasi Paket TKA');
   const examId = buildTkaExamDocId(jenisTka, mapel);
   if (!questionsInBucket || questionsInBucket.length === 0) {
     return deleteSeparatedExamFromTenant(examId, overrideNpsn);
@@ -677,6 +680,7 @@ export async function syncSeparatedAllTkaQuestionsToTenant(
   allQuestions: TKAQuestion[],
   overrideNpsn?: string
 ): Promise<boolean> {
+  guardReadOnlyFirestore('Sinkronisasi Semua Soal TKA');
   try {
     const npsn = getActiveSchoolNpsn(overrideNpsn);
     const buckets = new Map<string, { jenisTka: string; mapel: string; items: TKAQuestion[] }>();
@@ -1117,6 +1121,7 @@ export async function commitBatchedWrites(
   ops: Array<(batch: ReturnType<typeof writeBatch>) => void>,
   maxPerBatch: number = 400
 ): Promise<number> {
+  guardReadOnlyFirestore('Simpan Batch Dokumen');
   if (ops.length === 0) return 0;
   let committed = 0;
   const limit = Math.min(400, Math.max(1, maxPerBatch));

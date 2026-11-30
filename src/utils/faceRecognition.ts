@@ -1,7 +1,7 @@
 import * as faceapi from '@vladmandic/face-api';
 import { doc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
 import { Student } from '../types';
-import { db } from './firebase';
+import { db, guardReadOnlyFirestore } from './firebase';
 import { notifyStorageMutation, safeSetLocalStorage } from './storage';
 
 export const FACE_MODELS_PATH = '/face-models';
@@ -83,6 +83,7 @@ export const saveStoredFaceProfiles = (
   }
 
   if (!options?.skipCloudWrite) {
+    guardReadOnlyFirestore('Simpan Profil Wajah');
     // Strip oversized thumbnails before writing single Firestore settings doc
     const cloudSafe: Record<string, Omit<StoredFaceProfile, 'thumbnailDataUrl'>> = {};
     Object.entries(profiles).forEach(([id, item]) => {

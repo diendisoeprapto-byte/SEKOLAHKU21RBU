@@ -1,6 +1,6 @@
 import React, { useMemo, useEffect, useState, useRef } from 'react';
 import { Menu, Calendar, Clock, GraduationCap, Power, KeyRound, Lock, Camera, MapPin, Compass, ChevronDown, Palette, Sun, Moon, Info } from 'lucide-react';
-import { SchoolProfile, ActiveUser, ActiveExamHeaderStatus, hasAdminMenuAccess } from '../types';
+import { SchoolProfile, ActiveUser, ActiveExamHeaderStatus, hasAdminMenuAccess, isReadOnlyRole } from '../types';
 import { ACADEMIC_YEARS, CLASSES_LIST } from '../utils/storage';
 import { getDynamicThemeLocal } from '../utils/dynamicThemeEngine';
 import { useLiveLocation } from '../utils/liveLocation';
@@ -215,15 +215,19 @@ export const Header: React.FC<Props> = ({
                 </select>
               </div>
 
-              {/* Dropdown Kelas: Guru Kelas hanya melihat kelasnya dan terkunci, Kepsek / Admin / Guru Mapel / TU bebas memilih kelas */}
-              {isGuruKelas ? (
+              {/* Dropdown Kelas: Guru Kelas & Wali Murid terkunci ke kelasnya, Kepsek / Admin / Guru Mapel / TU / Tamu memilih kelas */}
+              {isGuruKelas || activeUser.role === 'wali_murid' ? (
                 <div
                   className="flex items-center gap-1.5 bg-yellow-300/25 px-2.5 py-1 rounded-xl border border-yellow-300/60 cursor-not-allowed shadow-2xs select-none"
-                  title={`Menu kelas terkunci: Anda login sebagai Guru Kelas ${assignedClass}. Guru Kelas hanya dapat mengampu dan mengakses kelasnya.`}
+                  title={
+                    activeUser.role === 'wali_murid'
+                      ? `Data terfilter khusus untuk kelas ananda (${activeUser.studentData?.kelas || kelas}).`
+                      : `Menu kelas terkunci: Anda login sebagai Guru Kelas ${assignedClass}. Guru Kelas hanya dapat mengampu dan mengakses kelasnya.`
+                  }
                 >
                   <Lock className="w-3.5 h-3.5 text-yellow-300 shrink-0" />
                   <span className="font-display font-extrabold text-xs text-yellow-100 whitespace-nowrap">
-                    {assignedClass}
+                    {activeUser.role === 'wali_murid' ? (activeUser.studentData?.kelas || kelas) : assignedClass}
                   </span>
                 </div>
               ) : (
@@ -434,7 +438,7 @@ export const Header: React.FC<Props> = ({
                       </button>
                     )}
 
-                    {activeUser.role !== 'siswa' && onOpenThemeStudio && (
+                    {activeUser.role !== 'siswa' && !isReadOnlyRole(activeUser.role) && onOpenThemeStudio && (
                       <button
                         type="button"
                         onClick={() => {
@@ -455,7 +459,7 @@ export const Header: React.FC<Props> = ({
                       </button>
                     )}
 
-                    {onToggleThemeMode && (() => {
+                    {!isReadOnlyRole(activeUser.role) && onToggleThemeMode && (() => {
                       const activeMode =
                         (profile.dynamicTheme?.enabled ? profile.dynamicTheme.mode : getDynamicThemeLocal(profile.npsn)?.mode) ||
                         (typeof document !== 'undefined' && document.documentElement.getAttribute('data-serbu-theme-mode') === 'dark' ? 'dark' : 'light');

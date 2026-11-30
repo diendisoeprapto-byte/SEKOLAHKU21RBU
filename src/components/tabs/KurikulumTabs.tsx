@@ -46,6 +46,7 @@ interface Props {
   activeClass: string;
   students?: Student[];
   showToast: (msg: string, type?: 'success' | 'error') => void;
+  isReadOnly?: boolean;
 }
 
 interface DimensiItem {
@@ -65,6 +66,7 @@ export const KurikulumTabs: React.FC<Props> = ({
   activeClass,
   students = [],
   showToast,
+  isReadOnly = false,
 }) => {
   const teacherList = teachers && teachers.length > 0 ? teachers : getStoredTeachers();
   const [selectedClass, setSelectedClass] = useState<string>(activeClass || 'Kelas 6A');
@@ -265,6 +267,7 @@ export const KurikulumTabs: React.FC<Props> = ({
 
   // Toggle single dimension checkbox
   const handleToggleDimensi = (dimId: string) => {
+    if (isReadOnly) return;
     setDimensiList((prev) =>
       prev.map((d) => (d.id === dimId ? { ...d, checked: !d.checked } : d))
     );
@@ -272,12 +275,14 @@ export const KurikulumTabs: React.FC<Props> = ({
 
   // Ceklis Semua
   const handleCheckAll = () => {
+    if (isReadOnly) return;
     setDimensiList((prev) => prev.map((d) => ({ ...d, checked: true })));
     showToast('Seluruh 8 Dimensi berhasil diceklis!', 'success');
   };
 
   // Reset Default (4 Dimensi)
   const handleResetDefaultDimensi = () => {
+    if (isReadOnly) return;
     const defaults = ['dim_1', 'dim_3', 'dim_5', 'dim_6'];
     setDimensiList((prev) =>
       prev.map((d) => ({ ...d, checked: defaults.includes(d.id) }))
@@ -287,6 +292,7 @@ export const KurikulumTabs: React.FC<Props> = ({
 
   // Terapkan & Ceklis from dropdown
   const handleApplyDropdownDimensi = () => {
+    if (isReadOnly) return;
     setDimensiList((prev) =>
       prev.map((d) => (d.id === selectedDimensiDropdown ? { ...d, checked: true } : d))
     );
@@ -295,6 +301,7 @@ export const KurikulumTabs: React.FC<Props> = ({
 
   // Set Semua Mahir (BSH)
   const handleSetSemuaMahir = () => {
+    if (isReadOnly) return;
     const newRatings = { ...ratings };
     activeCheckedDimensions.forEach((dim) => {
       newRatings[`${selectedStudent.id}_${dim.id}`] = 'BSH';
@@ -305,11 +312,16 @@ export const KurikulumTabs: React.FC<Props> = ({
 
   // Save assessment for current student
   const handleSaveStudentAssessment = () => {
+    if (isReadOnly) return;
     showToast(`Penilaian Kokurikuler ${selectedStudent.nama} berhasil disimpan ke e-Rapor!`, 'success');
   };
 
   const handleAddEkskul = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isReadOnly) {
+      showToast('Mode Lihat Saja: tidak dapat menambah ekstrakurikuler.', 'error');
+      return;
+    }
     if (!newEkskulNama.trim()) {
       showToast('Harap masukkan nama ekstrakurikuler!', 'error');
       return;
@@ -333,6 +345,7 @@ export const KurikulumTabs: React.FC<Props> = ({
   };
 
   const handleDeleteEkskul = (index: number, nama: string) => {
+    if (isReadOnly) return;
     if (confirm(`Apakah Anda yakin ingin menghapus ekstrakurikuler "${nama}"?`)) {
       const updated = ekskulList.filter((_, i) => i !== index);
       setEkskulList(updated);
@@ -343,6 +356,7 @@ export const KurikulumTabs: React.FC<Props> = ({
   };
 
   const handleToggleMember = (ekskulId: string, studentId: string) => {
+    if (isReadOnly) return;
     const updated = ekskulList.map((ek) => {
       if (ek.id === ekskulId) {
         const currentMembers = ek.anggotaIds || [];
@@ -359,6 +373,7 @@ export const KurikulumTabs: React.FC<Props> = ({
   };
 
   const handleSelectAllClassMembers = (ekskulId: string, classToSelect: string) => {
+    if (isReadOnly) return;
     const targetStudents = students.filter(
       (s) => classToSelect === 'all' || s.kelas === classToSelect
     );
@@ -381,6 +396,7 @@ export const KurikulumTabs: React.FC<Props> = ({
   };
 
   const handleClearClassMembers = (ekskulId: string, classToClear: string) => {
+    if (isReadOnly) return;
     const targetStudents = students.filter(
       (s) => classToClear === 'all' || s.kelas === classToClear
     );
@@ -402,11 +418,13 @@ export const KurikulumTabs: React.FC<Props> = ({
   };
 
   const handleOpenEditPembina = (ek: { id?: string; nama: string; pembina: string }) => {
+    if (isReadOnly) return;
     setEditingPembinaEkskul({ id: ek.id || '', nama: ek.nama, pembina: ek.pembina });
     setTempPembinaName(ek.pembina);
   };
 
   const handleSaveEditPembina = () => {
+    if (isReadOnly) return;
     if (!editingPembinaEkskul || !tempPembinaName.trim()) {
       showToast('Nama pembina tidak boleh kosong!', 'error');
       return;
@@ -428,6 +446,10 @@ export const KurikulumTabs: React.FC<Props> = ({
 
   // Handlers for CP & TP editing & adding
   const handleSaveCpEdit = () => {
+    if (isReadOnly) {
+      showToast('Mode Lihat Saja: tidak dapat mengubah CP.', 'error');
+      return;
+    }
     const updated = currentClassSubjects.map((s) => {
       if (s.id === selectedSubjectId) {
         return {
@@ -444,6 +466,7 @@ export const KurikulumTabs: React.FC<Props> = ({
   };
 
   const handleOpenAddCpModal = () => {
+    if (isReadOnly) return;
     const currentSub = selectedSubject || currentClassSubjects[0];
     if (currentSub) {
       setNewCpName(currentSub.name);
@@ -480,6 +503,10 @@ export const KurikulumTabs: React.FC<Props> = ({
 
   const handleAddNewCp = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isReadOnly) {
+      showToast('Mode Lihat Saja: tidak dapat menambah CP.', 'error');
+      return;
+    }
     const targetMapelName = isCustomMapel ? customMapelName.trim() : newCpName.trim();
     if (!targetMapelName || !newCpDescription.trim()) {
       showToast('Nama Mata Pelajaran dan Deskripsi CP wajib diisi!', 'error');
@@ -538,6 +565,10 @@ export const KurikulumTabs: React.FC<Props> = ({
 
   const handleAddNewTp = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isReadOnly) {
+      showToast('Mode Lihat Saja: tidak dapat menambah TP.', 'error');
+      return;
+    }
     if (!newTpText.trim()) {
       showToast('Teks Tujuan Pembelajaran (TP) tidak boleh kosong!', 'error');
       return;
@@ -562,6 +593,7 @@ export const KurikulumTabs: React.FC<Props> = ({
   };
 
   const handleSaveEditTp = (idx: number) => {
+    if (isReadOnly) return;
     if (!editingTpText.trim()) return;
     const target = selectedSubject;
     if (!target) return;
@@ -585,6 +617,7 @@ export const KurikulumTabs: React.FC<Props> = ({
   };
 
   const handleDeleteTp = (idx: number) => {
+    if (isReadOnly) return;
     if (confirm(`Hapus Tujuan Pembelajaran (TP ke-${idx + 1}) dari [${selectedClass}]?`)) {
       const target = selectedSubject;
       if (!target) return;
@@ -660,13 +693,15 @@ export const KurikulumTabs: React.FC<Props> = ({
                 ))}
               </select>
 
-              <button
-                type="button"
-                onClick={handleOpenAddCpModal}
-                className="bg-amber-600 hover:bg-amber-700 text-white font-display font-black px-4 py-2 rounded-xl text-xs flex items-center gap-1.5 cursor-pointer shadow-2xs transition"
-              >
-                <Plus className="w-4 h-4" /> + Tambah CP / Mapel
-              </button>
+              {!isReadOnly && (
+                <button
+                  type="button"
+                  onClick={handleOpenAddCpModal}
+                  className="bg-amber-600 hover:bg-amber-700 text-white font-display font-black px-4 py-2 rounded-xl text-xs flex items-center gap-1.5 cursor-pointer shadow-2xs transition"
+                >
+                  <Plus className="w-4 h-4" /> + Tambah CP / Mapel
+                </button>
+              )}
             </div>
           </div>
 
@@ -690,25 +725,27 @@ export const KurikulumTabs: React.FC<Props> = ({
                 <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-md bg-emerald-100 text-emerald-800 border border-emerald-200 flex items-center gap-1">
                   <CheckCircle2 className="w-3.5 h-3.5" /> Terkoneksi ke Bank Soal, Penilaian & Rapor
                 </span>
-                {!isEditingCp ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCpEditText(selectedSubject?.description || '');
-                      setIsEditingCp(true);
-                    }}
-                    className="bg-white hover:bg-slate-100 text-slate-800 font-display font-black px-3.5 py-1.5 rounded-xl text-xs border border-slate-300 shadow-2xs flex items-center gap-1.5 cursor-pointer transition"
-                  >
-                    <Edit2 className="w-3.5 h-3.5 text-amber-600" /> Edit CP
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setIsEditingCp(false)}
-                    className="bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold px-3 py-1.5 rounded-xl text-xs cursor-pointer"
-                  >
-                    Batal
-                  </button>
+                {!isReadOnly && (
+                  !isEditingCp ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCpEditText(selectedSubject?.description || '');
+                        setIsEditingCp(true);
+                      }}
+                      className="bg-white hover:bg-slate-100 text-slate-800 font-display font-black px-3.5 py-1.5 rounded-xl text-xs border border-slate-300 shadow-2xs flex items-center gap-1.5 cursor-pointer transition"
+                    >
+                      <Edit2 className="w-3.5 h-3.5 text-amber-600" /> Edit CP
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setIsEditingCp(false)}
+                      className="bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold px-3 py-1.5 rounded-xl text-xs cursor-pointer"
+                    >
+                      Batal
+                    </button>
+                  )
                 )}
               </div>
             </div>
@@ -810,13 +847,15 @@ export const KurikulumTabs: React.FC<Props> = ({
                 ))}
               </select>
 
-              <button
-                type="button"
-                onClick={() => setIsAddTpModalOpen(true)}
-                className="bg-emerald-600 hover:bg-emerald-700 text-white font-display font-black px-4 py-2 rounded-xl text-xs flex items-center gap-1.5 cursor-pointer shadow-2xs transition"
-              >
-                <Plus className="w-4 h-4" /> + Tambah TP Baru
-              </button>
+              {!isReadOnly && (
+                <button
+                  type="button"
+                  onClick={() => setIsAddTpModalOpen(true)}
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white font-display font-black px-4 py-2 rounded-xl text-xs flex items-center gap-1.5 cursor-pointer shadow-2xs transition"
+                >
+                  <Plus className="w-4 h-4" /> + Tambah TP Baru
+                </button>
+              )}
             </div>
           </div>
 
@@ -892,27 +931,29 @@ export const KurikulumTabs: React.FC<Props> = ({
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-1 shrink-0 pt-0.5">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingTpIndex(idx);
-                            setEditingTpText(tp);
-                          }}
-                          className="p-1.5 text-slate-500 hover:text-amber-700 hover:bg-amber-100/50 rounded-lg transition cursor-pointer"
-                          title="Edit TP ini"
-                        >
-                          <Edit2 className="w-4 h-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteTp(idx)}
-                          className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition cursor-pointer"
-                          title="Hapus TP ini"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
+                      {!isReadOnly && (
+                        <div className="flex items-center gap-1 shrink-0 pt-0.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingTpIndex(idx);
+                              setEditingTpText(tp);
+                            }}
+                            className="p-1.5 text-slate-500 hover:text-amber-700 hover:bg-amber-100/50 rounded-lg transition cursor-pointer"
+                            title="Edit TP ini"
+                          >
+                            <Edit2 className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteTp(idx)}
+                            className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition cursor-pointer"
+                            title="Hapus TP ini"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1170,71 +1211,73 @@ export const KurikulumTabs: React.FC<Props> = ({
             </div>
           </div>
 
-          <form onSubmit={handleAddEkskul} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 bg-amber-50/60 p-4 rounded-2xl border border-amber-200">
-            <div>
-              <label className="block text-[11px] font-black text-slate-700 mb-1">Nama Ekstrakurikuler:</label>
-              <input
-                type="text"
-                value={newEkskulNama}
-                onChange={(e) => setNewEkskulNama(e.target.value)}
-                placeholder="Contoh: Seni Musik Marawis"
-                required
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs font-bold bg-white focus:border-amber-500 outline-none"
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] font-black text-slate-700 mb-1">Nama Pembina (Dropdown Guru):</label>
-              <select
-                value={newEkskulPembina}
-                onChange={(e) => setNewEkskulPembina(e.target.value)}
-                required
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs font-bold bg-white focus:border-amber-500 outline-none cursor-pointer"
-              >
-                <option value="">-- Pilih Guru Pembina --</option>
-                {teacherList.map((t) => (
-                  <option key={t.id || t.nama} value={t.nama}>
-                    {t.nama} ({t.penugasan})
-                  </option>
-                ))}
-                <option value="Pelatih Profesional Luar">Pelatih Profesional Luar / Mitra</option>
-              </select>
-            </div>
-            <div>
-              <label className="block text-[11px] font-black text-slate-700 mb-1">Jadwal (Dropdown Hari):</label>
-              <select
-                value={newEkskulHari}
-                onChange={(e) => setNewEkskulHari(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs font-bold bg-white focus:border-amber-500 outline-none cursor-pointer"
-              >
-                <option value="Senin">Hari Senin</option>
-                <option value="Selasa">Hari Selasa</option>
-                <option value="Rabu">Hari Rabu</option>
-                <option value="Kamis">Hari Kamis</option>
-                <option value="Jumat">Hari Jumat</option>
-                <option value="Sabtu">Hari Sabtu</option>
-                <option value="Minggu">Hari Minggu</option>
-              </select>
-            </div>
-            <div>
-              <label className="block text-[11px] font-black text-slate-700 mb-1">Waktu (Disebelah Jadwal):</label>
-              <input
-                type="text"
-                value={newEkskulWaktu}
-                onChange={(e) => setNewEkskulWaktu(e.target.value)}
-                placeholder="Contoh: 13.00 - 15.00 WIB"
-                required
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs font-bold bg-white focus:border-amber-500 outline-none"
-              />
-            </div>
-            <div className="flex items-end">
-              <button
-                type="submit"
-                className="w-full bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-white font-display font-black py-2.5 px-4 rounded-xl text-xs flex items-center justify-center gap-1.5 cursor-pointer shadow-xs transition"
-              >
-                <Plus className="w-4 h-4" /> Tambah Ekskul
-              </button>
-            </div>
-          </form>
+          {!isReadOnly && (
+            <form onSubmit={handleAddEkskul} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 bg-amber-50/60 p-4 rounded-2xl border border-amber-200">
+              <div>
+                <label className="block text-[11px] font-black text-slate-700 mb-1">Nama Ekstrakurikuler:</label>
+                <input
+                  type="text"
+                  value={newEkskulNama}
+                  onChange={(e) => setNewEkskulNama(e.target.value)}
+                  placeholder="Contoh: Seni Musik Marawis"
+                  required
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs font-bold bg-white focus:border-amber-500 outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-black text-slate-700 mb-1">Nama Pembina (Dropdown Guru):</label>
+                <select
+                  value={newEkskulPembina}
+                  onChange={(e) => setNewEkskulPembina(e.target.value)}
+                  required
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs font-bold bg-white focus:border-amber-500 outline-none cursor-pointer"
+                >
+                  <option value="">-- Pilih Guru Pembina --</option>
+                  {teacherList.map((t) => (
+                    <option key={t.id || t.nama} value={t.nama}>
+                      {t.nama} ({t.penugasan})
+                    </option>
+                  ))}
+                  <option value="Pelatih Profesional Luar">Pelatih Profesional Luar / Mitra</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-black text-slate-700 mb-1">Jadwal (Dropdown Hari):</label>
+                <select
+                  value={newEkskulHari}
+                  onChange={(e) => setNewEkskulHari(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs font-bold bg-white focus:border-amber-500 outline-none cursor-pointer"
+                >
+                  <option value="Senin">Hari Senin</option>
+                  <option value="Selasa">Hari Selasa</option>
+                  <option value="Rabu">Hari Rabu</option>
+                  <option value="Kamis">Hari Kamis</option>
+                  <option value="Jumat">Hari Jumat</option>
+                  <option value="Sabtu">Hari Sabtu</option>
+                  <option value="Minggu">Hari Minggu</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-black text-slate-700 mb-1">Waktu (Disebelah Jadwal):</label>
+                <input
+                  type="text"
+                  value={newEkskulWaktu}
+                  onChange={(e) => setNewEkskulWaktu(e.target.value)}
+                  placeholder="Contoh: 13.00 - 15.00 WIB"
+                  required
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs font-bold bg-white focus:border-amber-500 outline-none"
+                />
+              </div>
+              <div className="flex items-end">
+                <button
+                  type="submit"
+                  className="w-full bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-white font-display font-black py-2.5 px-4 rounded-xl text-xs flex items-center justify-center gap-1.5 cursor-pointer shadow-xs transition"
+                >
+                  <Plus className="w-4 h-4" /> Tambah Ekskul
+                </button>
+              </div>
+            </form>
+          )}
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {ekskulList.map((ek, idx) => {
@@ -1245,15 +1288,17 @@ export const KurikulumTabs: React.FC<Props> = ({
                     <span className="text-[10px] font-black uppercase text-amber-800 bg-amber-100 px-2.5 py-0.5 rounded-full border border-amber-200">
                       Ekskul {idx + 1}
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteEkskul(idx, ek.nama)}
-                      className="px-2.5 py-1 rounded-xl text-rose-600 bg-rose-50 hover:bg-rose-100 border border-rose-200 transition cursor-pointer flex items-center gap-1 text-[11px] font-black"
-                      title={`Hapus Ekskul ${ek.nama}`}
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>Hapus</span>
-                    </button>
+                    {!isReadOnly && (
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteEkskul(idx, ek.nama)}
+                        className="px-2.5 py-1 rounded-xl text-rose-600 bg-rose-50 hover:bg-rose-100 border border-rose-200 transition cursor-pointer flex items-center gap-1 text-[11px] font-black"
+                        title={`Hapus Ekskul ${ek.nama}`}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Hapus</span>
+                      </button>
+                    )}
                   </div>
                   <h4 className="font-display font-black text-sm text-slate-800 leading-snug">{ek.nama}</h4>
                   <div className="text-xs text-slate-600 flex items-center justify-between gap-1.5 bg-slate-50 p-2.5 rounded-xl border border-slate-100">
@@ -1261,15 +1306,17 @@ export const KurikulumTabs: React.FC<Props> = ({
                       <span className="font-extrabold text-amber-700 shrink-0">Pembina:</span>
                       <span className="font-bold text-slate-700 truncate" title={ek.pembina}>{ek.pembina}</span>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => handleOpenEditPembina(ek)}
-                      className="px-2 py-0.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 font-bold text-[11px] shrink-0 flex items-center gap-1 cursor-pointer transition shadow-2xs"
-                      title="Edit Pembina Ekstrakurikuler"
-                    >
-                      <Edit3 className="w-3 h-3 text-amber-700" />
-                      <span>Edit Pembina</span>
-                    </button>
+                    {!isReadOnly && (
+                      <button
+                        type="button"
+                        onClick={() => handleOpenEditPembina(ek)}
+                        className="px-2 py-0.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 font-bold text-[11px] shrink-0 flex items-center gap-1 cursor-pointer transition shadow-2xs"
+                        title="Edit Pembina Ekstrakurikuler"
+                      >
+                        <Edit3 className="w-3 h-3 text-amber-700" />
+                        <span>Edit Pembina</span>
+                      </button>
+                    )}
                   </div>
                   <div className="flex items-center gap-2 text-[11px] text-slate-500">
                     <span className="flex items-center gap-1 bg-amber-50 text-amber-800 font-extrabold px-2 py-0.5 rounded-lg border border-amber-200/60">
@@ -1287,18 +1334,20 @@ export const KurikulumTabs: React.FC<Props> = ({
                       <span>{memberCount} Siswa</span>
                     </span>
 
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setManagingEkskulId(ek.id || `ek_${idx}`);
-                        setMemberClassFilter('all');
-                        setMemberSearchQuery('');
-                      }}
-                      className="px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 font-display font-black text-xs flex items-center gap-1.5 cursor-pointer transition shadow-2xs"
-                    >
-                      <UserPlus className="w-3.5 h-3.5 text-amber-700" />
-                      <span>+ Tambah Anggota</span>
-                    </button>
+                    {!isReadOnly && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setManagingEkskulId(ek.id || `ek_${idx}`);
+                          setMemberClassFilter('all');
+                          setMemberSearchQuery('');
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 font-display font-black text-xs flex items-center gap-1.5 cursor-pointer transition shadow-2xs"
+                      >
+                        <UserPlus className="w-3.5 h-3.5 text-amber-700" />
+                        <span>+ Tambah Anggota</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               );
@@ -1637,35 +1686,38 @@ export const KurikulumTabs: React.FC<Props> = ({
                   <CheckSquare className="w-4 h-4 text-emerald-700" />
                   Ceklis Dimensi &amp; Pilih Indikator yang Dinilai pada Proyek Ini (Hanya yang Diceklis yang Masuk Rapor):
                 </span>
-                <div className="flex items-center gap-3 text-xs font-display font-black text-emerald-700 self-end sm:self-auto">
-                  <button
-                    type="button"
-                    onClick={handleCheckAll}
-                    className="hover:underline cursor-pointer"
-                  >
-                    Ceklis Semua
-                  </button>
-                  <span className="text-slate-300">•</span>
-                  <button
-                    type="button"
-                    onClick={handleResetDefaultDimensi}
-                    className="hover:underline cursor-pointer"
-                  >
-                    Reset Default (4 Dimensi)
-                  </button>
-                </div>
+                {!isReadOnly && (
+                  <div className="flex items-center gap-3 text-xs font-display font-black text-emerald-700 self-end sm:self-auto">
+                    <button
+                      type="button"
+                      onClick={handleCheckAll}
+                      className="hover:underline cursor-pointer"
+                    >
+                      Ceklis Semua
+                    </button>
+                    <span className="text-slate-300">•</span>
+                    <button
+                      type="button"
+                      onClick={handleResetDefaultDimensi}
+                      className="hover:underline cursor-pointer"
+                    >
+                      Reset Default (4 Dimensi)
+                    </button>
+                  </div>
+                )}
               </div>
 
               {/* Selector Row: Pilih Dimensi, Pilih Elemen, Button Terapkan */}
               <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
-                <div className="md:col-span-5">
+                <div className={isReadOnly ? 'md:col-span-6' : 'md:col-span-5'}>
                   <label className="block text-[11px] font-bold text-slate-700 mb-1">
                     Pilih Dimensi (Dropdown):
                   </label>
                   <select
                     value={selectedDimensiDropdown}
+                    disabled={isReadOnly}
                     onChange={(e) => setSelectedDimensiDropdown(e.target.value)}
-                    className="w-full px-3 py-2 rounded-2xl border border-slate-300 bg-white text-xs font-bold text-slate-800 outline-none truncate"
+                    className="w-full px-3 py-2 rounded-2xl border border-slate-300 bg-white text-xs font-bold text-slate-800 outline-none truncate disabled:bg-slate-100"
                   >
                     {dimensiList.map((d) => (
                       <option key={d.id} value={d.id}>
@@ -1675,12 +1727,13 @@ export const KurikulumTabs: React.FC<Props> = ({
                   </select>
                 </div>
 
-                <div className="md:col-span-5">
+                <div className={isReadOnly ? 'md:col-span-6' : 'md:col-span-5'}>
                   <label className="block text-[11px] font-bold text-slate-700 mb-1">
                     Pilih Elemen / Indikator (Dropdown):
                   </label>
                   <select
-                    className="w-full px-3 py-2 rounded-2xl border border-slate-300 bg-white text-xs font-medium text-slate-800 outline-none truncate"
+                    disabled={isReadOnly}
+                    className="w-full px-3 py-2 rounded-2xl border border-slate-300 bg-white text-xs font-medium text-slate-800 outline-none truncate disabled:bg-slate-100"
                   >
                     <option>
                       {dimensiList.find((d) => d.id === selectedDimensiDropdown)?.elemen}
@@ -1688,15 +1741,17 @@ export const KurikulumTabs: React.FC<Props> = ({
                   </select>
                 </div>
 
-                <div className="md:col-span-2">
-                  <button
-                    type="button"
-                    onClick={handleApplyDropdownDimensi}
-                    className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-display font-black px-4 py-2 rounded-2xl text-xs flex items-center justify-center gap-1.5 cursor-pointer shadow-xs transition"
-                  >
-                    <Check className="w-4 h-4" /> Terapkan &amp; Ceklis
-                  </button>
-                </div>
+                {!isReadOnly && (
+                  <div className="md:col-span-2">
+                    <button
+                      type="button"
+                      onClick={handleApplyDropdownDimensi}
+                      className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-display font-black px-4 py-2 rounded-2xl text-xs flex items-center justify-center gap-1.5 cursor-pointer shadow-xs transition"
+                    >
+                      <Check className="w-4 h-4" /> Terapkan &amp; Ceklis
+                    </button>
+                  </div>
+                )}
               </div>
 
               {/* 8 Dimensi Items List (Matching Image 2) */}
@@ -1783,15 +1838,17 @@ export const KurikulumTabs: React.FC<Props> = ({
                 </div>
               </div>
 
-              <div className="md:col-span-2 pt-5 md:pt-0">
-                <button
-                  type="button"
-                  onClick={handleSetSemuaMahir}
-                  className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-display font-black px-4 py-2.5 rounded-2xl text-xs flex items-center justify-center gap-1.5 cursor-pointer shadow-xs transition"
-                >
-                  <Check className="w-4 h-4" /> Set Semua Mahir
-                </button>
-              </div>
+              {!isReadOnly && (
+                <div className="md:col-span-2 pt-5 md:pt-0">
+                  <button
+                    type="button"
+                    onClick={handleSetSemuaMahir}
+                    className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-display font-black px-4 py-2.5 rounded-2xl text-xs flex items-center justify-center gap-1.5 cursor-pointer shadow-xs transition"
+                  >
+                    <Check className="w-4 h-4" /> Set Semua Mahir
+                  </button>
+                </div>
+              )}
             </div>
 
             {/* Assessment per active dimension */}
@@ -1822,14 +1879,18 @@ export const KurikulumTabs: React.FC<Props> = ({
                         <button
                           key={lvl.code}
                           type="button"
-                          onClick={() =>
+                          disabled={isReadOnly}
+                          onClick={() => {
+                            if (isReadOnly) return;
                             setRatings({
                               ...ratings,
                               [`${selectedStudent.id}_${dim.id}`]: lvl.code,
-                            })
-                          }
+                            });
+                          }}
                           title={lvl.label}
-                          className={`px-3 py-1.5 rounded-xl font-display font-black text-xs transition cursor-pointer border ${
+                          className={`px-3 py-1.5 rounded-xl font-display font-black text-xs transition border ${
+                            isReadOnly ? 'cursor-default' : 'cursor-pointer'
+                          } ${
                             currentRating === lvl.code
                               ? lvl.code === 'SAB'
                                 ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
@@ -1863,27 +1924,31 @@ export const KurikulumTabs: React.FC<Props> = ({
               </label>
               <textarea
                 rows={3}
+                readOnly={isReadOnly}
                 value={currentStudentNote}
-                onChange={(e) =>
+                onChange={(e) => {
+                  if (isReadOnly) return;
                   setStudentNotes({
                     ...studentNotes,
                     [selectedStudent.id]: e.target.value,
-                  })
-                }
-                className="w-full p-3 rounded-2xl border border-slate-300 bg-white text-xs text-slate-800 leading-relaxed outline-none font-medium resize-none"
+                  });
+                }}
+                className="w-full p-3 rounded-2xl border border-slate-300 bg-white text-xs text-slate-800 leading-relaxed outline-none font-medium resize-none read-only:bg-slate-50"
               />
             </div>
 
             {/* Save Button */}
-            <div className="flex justify-end pt-1">
-              <button
-                type="button"
-                onClick={handleSaveStudentAssessment}
-                className="bg-rose-600 hover:bg-rose-700 text-white font-display font-black px-6 py-2.5 rounded-2xl text-xs flex items-center gap-2 cursor-pointer shadow-md transition"
-              >
-                <Save className="w-4 h-4" /> Simpan Penilaian Kokurikuler Siswa
-              </button>
-            </div>
+            {!isReadOnly && (
+              <div className="flex justify-end pt-1">
+                <button
+                  type="button"
+                  onClick={handleSaveStudentAssessment}
+                  className="bg-rose-600 hover:bg-rose-700 text-white font-display font-black px-6 py-2.5 rounded-2xl text-xs flex items-center gap-2 cursor-pointer shadow-md transition"
+                >
+                  <Save className="w-4 h-4" /> Simpan Penilaian Kokurikuler Siswa
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}

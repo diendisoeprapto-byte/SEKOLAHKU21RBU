@@ -15,7 +15,7 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { db } from './firebase';
+import { db, guardReadOnlyFirestore } from './firebase';
 import { ActiveUser, CBTQuestion, Subject } from '../types';
 import {
   getStoredAttendance,
@@ -167,6 +167,7 @@ export async function syncSarahConfigToFirestore(
   partial?: Partial<SarahConfigDoc>,
   updatedBy?: string
 ): Promise<void> {
+  guardReadOnlyFirestore('Sinkronisasi Konfigurasi SARAH');
   try {
     const ref = doc(db, 'settings', SARAH_CONFIG_DOC_PATH);
     const existing = await getDoc(ref);
@@ -254,6 +255,7 @@ export function subscribeToSarahKnowledgeBase(
 export async function addSarahKnowledgeItem(
   payload: Omit<SarahKnowledgeItem, 'id' | 'created_at'>
 ): Promise<string> {
+  guardReadOnlyFirestore('Tambah Pengetahuan SARAH');
   const docId = `kb_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const cleanData = {
     id: docId,
@@ -271,6 +273,7 @@ export async function addSarahKnowledgeItem(
 }
 
 export async function deleteSarahKnowledgeItem(docId: string): Promise<void> {
+  guardReadOnlyFirestore('Hapus Pengetahuan SARAH');
   await deleteDoc(doc(db, SARAH_KB_COLLECTION, docId));
 }
 
@@ -316,6 +319,7 @@ export function subscribeToSarahStudentLogs(
 export async function logSarahStudentQuestion(
   entry: Omit<SarahStudentLogItem, 'id' | 'created_at'>
 ): Promise<void> {
+  guardReadOnlyFirestore('Catat Log Pertanyaan SARAH');
   try {
     const ref = await addDoc(collection(db, SARAH_STUDENT_LOGS_COLLECTION), {
       id: `log_${Date.now()}`,
@@ -440,6 +444,7 @@ export async function createSarahChatSession(params: {
   role: SarahChatRole;
   firstQuestion: string;
 }): Promise<SarahChatSessionItem> {
+  guardReadOnlyFirestore('Buat Sesi Chat SARAH');
   const sessionId = `sess_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const judul_sesi = generateSarahSessionTitle(params.firstQuestion);
   const ref = doc(db, SARAH_CHAT_SESSIONS_COLLECTION, sessionId);
@@ -465,6 +470,7 @@ export async function appendSarahChatMessage(params: {
   sender: 'user' | 'sarah';
   text: string;
 }): Promise<string> {
+  guardReadOnlyFirestore('Kirim Pesan Chat SARAH');
   const cleanText = String(params.text || '').trim().slice(0, 39000);
   if (!cleanText) return '';
   const msgRef = await addDoc(
@@ -484,6 +490,7 @@ export async function appendSarahChatMessage(params: {
 }
 
 export async function deleteSarahChatSession(sessionId: string): Promise<void> {
+  guardReadOnlyFirestore('Hapus Sesi Chat SARAH');
   if (!sessionId) return;
   const msgsRef = collection(db, SARAH_CHAT_SESSIONS_COLLECTION, sessionId, 'messages');
   const snap = await getDocs(query(msgsRef, limit(100)));
@@ -1972,6 +1979,7 @@ export async function saveSarahKnowledgeLink(
     createdAt?: string;
   }
 ): Promise<SarahKnowledgeLink> {
+  guardReadOnlyFirestore('Simpan Tautan Pengetahuan SARAH');
   const cleanNpsn = cleanSchoolNpsn(npsn);
   const id = cleanRecordId(
     input.id || `skl_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
@@ -2018,6 +2026,7 @@ export async function toggleSarahKnowledgeLinkActive(
   linkId: string,
   nextActive: boolean
 ): Promise<void> {
+  guardReadOnlyFirestore('Ubah Status Tautan SARAH');
   const cleanNpsn = cleanSchoolNpsn(npsn);
   const id = cleanRecordId(linkId);
   const updatedAt = new Date().toISOString();
@@ -2042,6 +2051,7 @@ export async function deleteSarahKnowledgeLink(
   npsn: string | undefined,
   linkId: string
 ): Promise<void> {
+  guardReadOnlyFirestore('Hapus Tautan Pengetahuan SARAH');
   const cleanNpsn = cleanSchoolNpsn(npsn);
   const id = cleanRecordId(linkId);
   await deleteDoc(doc(db, 'schools', cleanNpsn, 'sarah_knowledge_links', id));

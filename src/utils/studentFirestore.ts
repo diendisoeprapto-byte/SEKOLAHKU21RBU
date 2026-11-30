@@ -10,7 +10,7 @@ import {
   where,
   serverTimestamp,
 } from 'firebase/firestore';
-import { db } from './firebase';
+import { db, guardReadOnlyFirestore } from './firebase';
 import { Student } from '../types';
 import { saveStoredStudents } from './storage';
 
@@ -34,6 +34,7 @@ export async function saveStudentsToFirestoreBatch(
   students: Student[],
   updatedBy: string = 'admin'
 ): Promise<boolean> {
+  guardReadOnlyFirestore('Simpan Batch Data Siswa');
   try {
     if (students && students.length > 0) {
       const CHUNK_SIZE = 400;
@@ -84,6 +85,7 @@ export async function replaceStudentsInFirestore(
   students: Student[],
   _updatedBy: string = 'admin'
 ): Promise<boolean> {
+  guardReadOnlyFirestore('Sinkronisasi Koleksi Siswa');
   try {
     const colRef = collection(db, STUDENTS_COLLECTION);
     const normalizedStudents = (students || []).map((student, idx) => {
@@ -147,6 +149,7 @@ export async function saveSingleStudentToFirestore(
   remainingStudents?: Student[],
   updatedBy: string = 'admin'
 ): Promise<boolean> {
+  guardReadOnlyFirestore('Simpan Data Siswa');
   try {
     const studentId =
       student.id || (student.nisn ? `std_${student.nisn.trim()}` : `std_${Date.now()}`);
@@ -181,6 +184,7 @@ export async function deleteStudentFromFirestore(
   remainingStudents?: Student[],
   updatedBy: string = 'admin'
 ): Promise<boolean> {
+  guardReadOnlyFirestore('Hapus Data Siswa');
   try {
     // 1. Hapus dokumen berdasarkan document ID langsung
     const docRef = doc(db, STUDENTS_COLLECTION, studentId);
@@ -222,6 +226,7 @@ export async function deleteMultipleStudentsFromFirestore(
   remainingStudents: Student[],
   updatedBy: string = 'admin'
 ): Promise<boolean> {
+  guardReadOnlyFirestore('Hapus Banyak Data Siswa');
   try {
     if (studentIds.length > 0) {
       const CHUNK_SIZE = 400;

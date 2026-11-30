@@ -11,7 +11,7 @@ import {
   QuerySnapshot,
   DocumentData,
 } from 'firebase/firestore';
-import { db } from './firebase';
+import { db, guardReadOnlyFirestore } from './firebase';
 import { CBTExam, CBTQuestion } from '../types';
 import { runWithoutStorageSync, saveStoredCBTExams, safeSetLocalStorage } from './storage';
 import {
@@ -174,6 +174,7 @@ export async function saveCbtExamToFirestore(
   exam: CBTExam,
   orderIndex?: number
 ): Promise<boolean> {
+  guardReadOnlyFirestore('Simpan Paket Ujian CBT');
   try {
     const examId = sanitizeExamId(exam.id);
     const docRef = doc(db, CBT_EXAMS_COLLECTION, examId);
@@ -264,6 +265,7 @@ export async function saveCbtExamToFirestore(
  * Menghapus satu paket ujian CBT (beserta dokumen chunk soal jika ada) dari koleksi 'cbt_exams' di Firestore.
  */
 export async function deleteCbtExamFromFirestore(examId: string): Promise<boolean> {
+  guardReadOnlyFirestore('Hapus Paket Ujian CBT');
   try {
     const safeId = sanitizeExamId(examId);
     let prevChunkCount = 0;
@@ -293,6 +295,7 @@ export async function deleteCbtExamFromFirestore(examId: string): Promise<boolea
  * Menyimpan daftar paket ujian CBT ke koleksi 'cbt_exams' di Firestore dengan proteksi chunking otomatis.
  */
 export async function saveCbtExamsBatchToFirestore(exams: CBTExam[]): Promise<boolean> {
+  guardReadOnlyFirestore('Simpan Batch Paket Ujian CBT');
   try {
     if (exams && exams.length > 0) {
       for (let i = 0; i < exams.length; i++) {
@@ -314,6 +317,7 @@ export async function saveCbtExamsBatchToFirestore(exams: CBTExam[]): Promise<bo
  * Mengganti penuh isi koleksi 'cbt_exams' di Firestore (dipakai saat Restore Backup).
  */
 export async function replaceCbtExamsInFirestore(exams: CBTExam[]): Promise<boolean> {
+  guardReadOnlyFirestore('Sinkronisasi Koleksi Ujian CBT');
   try {
     const normalized = (exams || []).map((ex, idx) => ({
       ...ex,

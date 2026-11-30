@@ -24,7 +24,7 @@ import {
   cleanSchoolNpsn,
   saveLearningDocToFirestore,
 } from '../../utils/learningAdminFirestore';
-import { db, auth } from '../../utils/firebase';
+import { db, auth, guardReadOnlyFirestore } from '../../utils/firebase';
 import { sanitizeInput } from '../../utils/sanitize';
 import { convertDriveUrlToEmbedUrl } from './MediaAjarTab';
 
@@ -75,6 +75,7 @@ export const KkgLibraryTab: React.FC<Props> = ({
 
   const handlePublish = async (e: React.FormEvent) => {
     e.preventDefault();
+    guardReadOnlyFirestore('Bagikan Perangkat KKG');
     if (!pubTitle.trim() || !pubTopik.trim()) {
       showToast('Judul dan topik perangkat wajib diisi.', 'error');
       return;
@@ -113,6 +114,7 @@ export const KkgLibraryTab: React.FC<Props> = ({
   };
 
   const handleCopyItem = async (item: SharedKkgItem) => {
+    guardReadOnlyFirestore('Salin Perangkat KKG');
     setCopyingId(item.id);
     try {
       const npsnKey = cleanSchoolNpsn(profile.npsn);

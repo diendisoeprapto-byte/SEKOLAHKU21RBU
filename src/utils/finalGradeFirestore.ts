@@ -83,6 +83,14 @@ export async function loadFinalGradesFromCloud(
   try {
     const colRef = collection(db, 'schools', tenant, 'final_grades');
     const snap = await getDocs(colRef);
+    let localAll: Record<string, FinalGradeItem> = {};
+    try {
+      const raw = localStorage.getItem(FINAL_GRADES_LOCAL_KEY);
+      if (raw) localAll = JSON.parse(raw) || {};
+    } catch {
+      localAll = {};
+    }
+    let changed = false;
     snap.forEach((d) => {
       const data = d.data() as FinalGradeItem;
       if (
@@ -93,10 +101,82 @@ export async function loadFinalGradesFromCloud(
         data.subjectId === subjectId
       ) {
         result[d.id] = data;
+        localAll[d.id] = data;
+        changed = true;
       }
     });
+    if (changed) {
+      try {
+        localStorage.setItem(FINAL_GRADES_LOCAL_KEY, JSON.stringify(localAll));
+      } catch {
+        // ignore quota
+      }
+    }
   } catch (err) {
     console.warn('Gagal memuat nilai akhir rapor dari cloud:', err);
+  }
+
+  return result;
+}
+
+export async function loadAllFinalGradesForClassFromCloud(
+  academicYear: string,
+  semester: string,
+  className: string,
+  npsn?: string
+): Promise<Record<string, FinalGradeItem>> {
+  const tenant = getActiveSchoolNpsn(npsn);
+  const result: Record<string, FinalGradeItem> = {};
+
+  let localAll: Record<string, FinalGradeItem> = {};
+  try {
+    const rawLocal = localStorage.getItem(FINAL_GRADES_LOCAL_KEY);
+    if (rawLocal) {
+      const parsed = JSON.parse(rawLocal);
+      if (parsed && typeof parsed === 'object') {
+        localAll = parsed;
+        Object.entries(parsed).forEach(([id, item]: [string, any]) => {
+          if (
+            item &&
+            item.academicYear === academicYear &&
+            item.semester === semester &&
+            item.className === className
+          ) {
+            result[id] = item;
+          }
+        });
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  try {
+    const colRef = collection(db, 'schools', tenant, 'final_grades');
+    const snap = await getDocs(colRef);
+    let changed = false;
+    snap.forEach((d) => {
+      const data = d.data() as FinalGradeItem;
+      if (
+        data &&
+        data.academicYear === academicYear &&
+        data.semester === semester &&
+        data.className === className
+      ) {
+        result[d.id] = data;
+        localAll[d.id] = data;
+        changed = true;
+      }
+    });
+    if (changed) {
+      try {
+        localStorage.setItem(FINAL_GRADES_LOCAL_KEY, JSON.stringify(localAll));
+      } catch {
+        // ignore quota
+      }
+    }
+  } catch (err) {
+    console.warn('Gagal memuat seluruh nilai akhir kelas dari cloud:', err);
   }
 
   return result;

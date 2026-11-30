@@ -64,7 +64,8 @@ import {
   ReferenceLine,
   Legend,
 } from 'recharts';
-import { Student, TKACpTp, TKAQuestion, TKAJenis, ActiveUser, Teacher, SchoolProfile, isSiswaInklusi, isAbkExcludedFromTka, BenarSalahItem, MenjodohkanData } from '../../types';
+import { Student, TKACpTp, TKAQuestion, TKAJenis, ActiveUser, Teacher, SchoolProfile, isSiswaInklusi, isAbkExcludedFromTka, BenarSalahItem, MenjodohkanData, isReadOnlyRole } from '../../types';
+import { guardReadOnlyFirestore } from '../../utils/firebase';
 import { TKA_JENIS_LIST, TKA_MAPEL_LIST } from '../../data/defaultData';
 import {
   getStoredTKACpTp,
@@ -252,6 +253,22 @@ export const TKATabs: React.FC<Props> = ({
   onOpenZoom,
   onSaveStudents,
 }) => {
+  const isReadOnly = isReadOnlyRole(activeUser.role);
+  const isWaliMurid = activeUser.role === 'wali_murid';
+  const matchesWaliChild = useCallback(
+    (studentId?: string, nisn?: string, nama?: string) => {
+      if (!isWaliMurid) return true;
+      const cId = activeUser.studentData?.id;
+      const cNisn = activeUser.studentData?.nisn;
+      const cNama = (activeUser.studentData?.nama || activeUser.name || '').trim().toLowerCase();
+      if (cId && studentId && studentId === cId) return true;
+      if (cNisn && nisn && nisn === cNisn) return true;
+      if (cNama && nama && nama.trim().toLowerCase() === cNama) return true;
+      return false;
+    },
+    [isWaliMurid, activeUser]
+  );
+
   const [internalSubType, setInternalSubType] = useState<Props['subType']>(subType);
 
   useEffect(() => {
@@ -1224,6 +1241,10 @@ export const TKATabs: React.FC<Props> = ({
     source: 'analisis' | 'rekap' = 'rekap',
     targetPaket: string = 'all'
   ) => {
+    if (isReadOnly) {
+      showToast('Mode Lihat Saja (Read-Only): tidak dapat menghapus data TKA.', 'error');
+      return;
+    }
     setConfirmClearLockedTka(false);
     const scopedSubs = tkaSubmissions.filter((sub) => {
       if (targetPaket === 'all') return true;
@@ -1242,6 +1263,11 @@ export const TKATabs: React.FC<Props> = ({
   };
 
   const executeClearTkaData = async (scope: 'paket' | 'all') => {
+    if (isReadOnly) {
+      showToast('Mode Lihat Saja (Read-Only): tidak dapat menghapus data TKA.', 'error');
+      return;
+    }
+    guardReadOnlyFirestore('Kosongkan Data TKA');
     const targetPaket = clearTkaModalContext?.targetPaket || 'all';
     const actor = activeUser.name || activeUser.username || 'admin';
     const scopedSubs = tkaSubmissions.filter((sub) => {
@@ -1304,6 +1330,10 @@ export const TKATabs: React.FC<Props> = ({
   };
 
   const handleRecoverTkaFromCloud = async (forceRecover: boolean = false) => {
+    if (isReadOnly) {
+      showToast('Mode Lihat Saja (Read-Only): sinkronisasi tulis tidak diizinkan.', 'error');
+      return;
+    }
     if (isSyncingTkaCloud) return;
     setIsSyncingTkaCloud(true);
     try {
@@ -1362,6 +1392,11 @@ export const TKATabs: React.FC<Props> = ({
     studentName?: string;
     paket?: string;
   }) => {
+    if (isReadOnly) {
+      showToast('Mode Lihat Saja (Read-Only): tidak dapat menghapus nilai TKA.', 'error');
+      return;
+    }
+    guardReadOnlyFirestore('Hapus Nilai TKA Siswa');
     if (!record?.id || deletingHasilId === record.id) return;
     setDeletingHasilId(record.id);
     try {
@@ -1389,6 +1424,10 @@ export const TKATabs: React.FC<Props> = ({
   };
 
   const openManualModalForNew = () => {
+    if (isReadOnly) {
+      showToast('Mode Lihat Saja (Read-Only): tidak dapat input nilai manual.', 'error');
+      return;
+    }
     if (tkaStudents.length === 0) {
       showToast('Belum ada data peserta didik Kelas 6 di menu Data Siswa.', 'error');
       return;
@@ -1407,6 +1446,10 @@ export const TKATabs: React.FC<Props> = ({
   };
 
   const openManualModalForEdit = (record: any) => {
+    if (isReadOnly) {
+      showToast('Mode Lihat Saja (Read-Only): tidak dapat mengubah nilai TKA.', 'error');
+      return;
+    }
     const liveStudent =
       tkaStudents.find(
         (s) => s.id === record.studentId || (record.nisn && s.nisn === record.nisn)
@@ -1453,6 +1496,10 @@ export const TKATabs: React.FC<Props> = ({
 
   const handleApplyManualTkaSubmissions = useCallback(
     (savedSubs: TKASubmissionItem[], toastMessage: string, closeAfter: boolean) => {
+      if (isReadOnly) {
+        showToast('Mode Lihat Saja (Read-Only): tidak dapat menyimpan nilai TKA.', 'error');
+        return;
+      }
       if (closeAfter) {
         setManualTkaModalSeed(null);
       }
@@ -1511,6 +1558,9 @@ export const TKATabs: React.FC<Props> = ({
         const resolvedNama = liveStudent?.nama || sub.studentName;
         const resolvedNisn = liveStudent?.nisn ?? sub.nisn;
         const resolvedKelas = liveStudent?.kelas || sub.kelas || '-';
+        if (isWaliMurid && !matchesWaliChild(resolvedStudentId, resolvedNisn, resolvedNama)) {
+          return null;
+        }
         const completed = Array.isArray(sub.completedMapels)
           ? sub.completedMapels.map((m) => normalizeTkaMapelKey(m))
           : [];
@@ -1572,9 +1622,14 @@ export const TKATabs: React.FC<Props> = ({
         };
       })
       .filter((item): item is NonNullable<typeof item> => item !== null);
-  }, [activeViewType, tkaSubmissions, students, tkaQuestions, studentByIdLookup, excludedAbkIds, excludedAbkNisns, studentPhotoMap]);
+  }, [activeViewType, tkaSubmissions, students, tkaQuestions, studentByIdLookup, excludedAbkIds, excludedAbkNisns, studentPhotoMap, isWaliMurid, matchesWaliChild]);
 
   const handleSeedSimulatedSubmissions = async () => {
+    if (isReadOnly) {
+      showToast('Mode Lihat Saja (Read-Only): tidak dapat menjalankan simulasi.', 'error');
+      return;
+    }
+    guardReadOnlyFirestore('Simulasi TKA');
     if (isSeedingTka) return;
     if (tkaStudents.length === 0) {
       showToast('Belum ada data peserta didik Kelas 6 di menu Data Siswa.', 'error');
@@ -5238,10 +5293,11 @@ export const TKATabs: React.FC<Props> = ({
       {activeViewType === 'analisis-tka' && (() => {
         const effectiveKkm = Math.min(100, Math.max(0, Number.isFinite(analisisKkmTka) ? analisisKkmTka : 75));
         const activeKelasLabel = analisisKelasTka === 'all' ? 'Semua Kelas 6' : analisisKelasTka;
-        const tkaStudentsForScope =
+        const tkaStudentsForScope = (
           analisisKelasTka === 'all'
             ? tkaStudents
-            : tkaStudents.filter((s) => s.kelas === analisisKelasTka);
+            : tkaStudents.filter((s) => s.kelas === analisisKelasTka)
+        ).filter((s) => !isWaliMurid || matchesWaliChild(s.id, s.nisn, s.nama));
 
         const questionsForSelectedPaket = tkaQuestions.filter(
           (q) => analisisPaketTka === 'all' || q.jenisTka === analisisPaketTka
@@ -5280,6 +5336,9 @@ export const TKATabs: React.FC<Props> = ({
           if (analisisPaketTka !== 'all') {
             const baseSubPaket = s.paketDasar || extractBaseTkaPaket(s.paket);
             if (baseSubPaket !== analisisPaketTka && s.paket !== analisisPaketTka) return false;
+          }
+          if (isWaliMurid && !matchesWaliChild(liveStudent?.id || s.studentId, liveStudent?.nisn || s.nisn, liveStudent?.nama || s.studentName)) {
+            return false;
           }
           return true;
         });
@@ -5688,6 +5747,9 @@ export const TKATabs: React.FC<Props> = ({
           if (analisisKelasTka !== 'all' && resolvedKelas !== analisisKelasTka) {
             return false;
           }
+          if (isWaliMurid && !matchesWaliChild(liveStudent?.id || s.studentId, liveStudent?.nisn || s.nisn, liveStudent?.nama || s.studentName)) {
+            return false;
+          }
           return true;
         });
         const yearMatchedAllPaketsSubs = eligibleAllPaketsSubs.filter(
@@ -6003,7 +6065,7 @@ export const TKATabs: React.FC<Props> = ({
               </div>
 
               <div className="flex flex-wrap items-center gap-2.5 lg:justify-end flex-1">
-                {hasScoreUnlockAuthority && (
+                {!isReadOnly && hasScoreUnlockAuthority && (
                   <button
                     type="button"
                     disabled={relevantSubmissions.length === 0}
@@ -6023,45 +6085,49 @@ export const TKATabs: React.FC<Props> = ({
                     <span>Buka Kunci Nilai (Admin/Endi)</span>
                   </button>
                 )}
-                <button
-                  type="button"
-                  disabled={isSyncingTkaCloud}
-                  onClick={handleRefreshTkaFromCloud}
-                  className="bg-white/10 hover:bg-white/20 disabled:opacity-60 text-white font-display font-bold px-3.5 py-2 rounded-xl text-xs border border-white/20 flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
-                  title="Tarik & sinkronkan hasil pengerjaan TKA terbaru dari Cloud Firestore"
-                >
-                  <RefreshCw className={`w-4 h-4 text-sky-300 ${isSyncingTkaCloud ? 'animate-spin' : ''}`} />
-                  <span>{isSyncingTkaCloud ? 'Sinkron...' : 'Segarkan Cloud'}</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={isSyncingTkaCloud}
-                  onClick={() => void handleRecoverTkaFromCloud(true)}
-                  className="bg-emerald-500/20 hover:bg-emerald-500/30 disabled:opacity-60 text-emerald-200 font-display font-bold px-3.5 py-2 rounded-xl text-xs border border-emerald-400/30 flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
-                  title="Kembalikan nilai anak yang sudah mengerjakan TKA dari Cloud Backup / CBT Results"
-                >
-                  <RotateCcw className="w-4 h-4 text-emerald-300" />
-                  <span>Pulihkan Nilai TKA</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleClearSubmissions('analisis', analisisPaketTka)}
-                  className="bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 font-display font-bold px-3.5 py-2 rounded-xl text-xs border border-rose-400/30 flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
-                  title="Kosongkan data analisis dan hasil TKA"
-                >
-                  <Trash2 className="w-4 h-4" />
-                  <span>Kosongkan Data</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={isSeedingTka}
-                  onClick={handleSeedSimulatedSubmissions}
-                  className="bg-white/10 hover:bg-white/20 disabled:opacity-60 text-white font-display font-bold px-3.5 py-2 rounded-xl text-xs border border-white/20 flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
-                  title="Simulasikan pengerjaan seluruh siswa Kelas 6"
-                >
-                  <Sparkles className="w-4 h-4 text-purple-300" />
-                  <span>{isSeedingTka ? 'Memuat...' : `Simulasikan (${tkaStudents.length})`}</span>
-                </button>
+                {!isReadOnly && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={isSyncingTkaCloud}
+                      onClick={handleRefreshTkaFromCloud}
+                      className="bg-white/10 hover:bg-white/20 disabled:opacity-60 text-white font-display font-bold px-3.5 py-2 rounded-xl text-xs border border-white/20 flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
+                      title="Tarik & sinkronkan hasil pengerjaan TKA terbaru dari Cloud Firestore"
+                    >
+                      <RefreshCw className={`w-4 h-4 text-sky-300 ${isSyncingTkaCloud ? 'animate-spin' : ''}`} />
+                      <span>{isSyncingTkaCloud ? 'Sinkron...' : 'Segarkan Cloud'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isSyncingTkaCloud}
+                      onClick={() => void handleRecoverTkaFromCloud(true)}
+                      className="bg-emerald-500/20 hover:bg-emerald-500/30 disabled:opacity-60 text-emerald-200 font-display font-bold px-3.5 py-2 rounded-xl text-xs border border-emerald-400/30 flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
+                      title="Kembalikan nilai anak yang sudah mengerjakan TKA dari Cloud Backup / CBT Results"
+                    >
+                      <RotateCcw className="w-4 h-4 text-emerald-300" />
+                      <span>Pulihkan Nilai TKA</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleClearSubmissions('analisis', analisisPaketTka)}
+                      className="bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 font-display font-bold px-3.5 py-2 rounded-xl text-xs border border-rose-400/30 flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
+                      title="Kosongkan data analisis dan hasil TKA"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                      <span>Kosongkan Data</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isSeedingTka}
+                      onClick={handleSeedSimulatedSubmissions}
+                      className="bg-white/10 hover:bg-white/20 disabled:opacity-60 text-white font-display font-bold px-3.5 py-2 rounded-xl text-xs border border-white/20 flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
+                      title="Simulasikan pengerjaan seluruh siswa Kelas 6"
+                    >
+                      <Sparkles className="w-4 h-4 text-purple-300" />
+                      <span>{isSeedingTka ? 'Memuat...' : `Simulasikan (${tkaStudents.length})`}</span>
+                    </button>
+                  </>
+                )}
                 <button
                   type="button"
                   onClick={handleExportExcelTka}
@@ -6090,29 +6156,31 @@ export const TKATabs: React.FC<Props> = ({
                       Data Analisis TKA Saat Ini Masih Kosong ({activeKelasLabel})
                     </h4>
                     <p className="text-[11px] text-amber-800 font-medium mt-0.5">
-                      Belum ada data hasil tes pada filter ini. Klik "Pulihkan Nilai TKA" untuk mengembalikan nilai anak yang sudah mengerjakan TKA, atau muat simulasi.
+                      Belum ada data hasil tes pada filter ini.
                     </p>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      disabled={isSyncingTkaCloud}
-                      onClick={() => void handleRecoverTkaFromCloud(true)}
-                      className="bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-display font-black px-4 py-2 rounded-xl text-xs flex items-center gap-1.5 cursor-pointer shadow-xs transition whitespace-nowrap shrink-0"
-                    >
-                      <RotateCcw className="w-4 h-4" />
-                      <span>{isSyncingTkaCloud ? 'Memulihkan...' : 'Pulihkan Nilai TKA'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isSeedingTka}
-                      onClick={handleSeedSimulatedSubmissions}
-                      className="bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white font-display font-black px-4 py-2 rounded-xl text-xs flex items-center gap-1.5 cursor-pointer shadow-xs transition whitespace-nowrap shrink-0"
-                    >
-                      <Sparkles className="w-4 h-4" />
-                      <span>{isSeedingTka ? 'Memuat Simulasi...' : `Muat Simulasi (${tkaStudents.length} Siswa)`}</span>
-                    </button>
-                  </div>
+                  {!isReadOnly && (
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={isSyncingTkaCloud}
+                        onClick={() => void handleRecoverTkaFromCloud(true)}
+                        className="bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-display font-black px-4 py-2 rounded-xl text-xs flex items-center gap-1.5 cursor-pointer shadow-xs transition whitespace-nowrap shrink-0"
+                      >
+                        <RotateCcw className="w-4 h-4" />
+                        <span>{isSyncingTkaCloud ? 'Memulihkan...' : 'Pulihkan Nilai TKA'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isSeedingTka}
+                        onClick={handleSeedSimulatedSubmissions}
+                        className="bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white font-display font-black px-4 py-2 rounded-xl text-xs flex items-center gap-1.5 cursor-pointer shadow-xs transition whitespace-nowrap shrink-0"
+                      >
+                        <Sparkles className="w-4 h-4" />
+                        <span>{isSeedingTka ? 'Memuat Simulasi...' : `Muat Simulasi (${tkaStudents.length} Siswa)`}</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -7459,6 +7527,8 @@ export const TKATabs: React.FC<Props> = ({
                         totalParticipants: q.pesertaCount,
                       }));
 
+                    if (isReadOnly || activeUser.canUseSarahAI === false) return null;
+
                     return (
                       <SarahExamAnalysisPanel
                         activeUser={activeUser}
@@ -7864,15 +7934,21 @@ export const TKATabs: React.FC<Props> = ({
                   <span className="w-10 h-10 rounded-2xl bg-white/10 border border-white/15 flex items-center justify-center shrink-0">
                     <Award className="w-5 h-5 text-amber-300" />
                   </span>
-                  <span>Report &amp; Rekapitulasi Hasil Ujian TKA</span>
+                  <span>
+                    {isWaliMurid
+                      ? `Progres Nilai TKA Ananda — ${activeUser.studentData?.nama || activeUser.name}`
+                      : 'Report & Rekapitulasi Hasil Ujian TKA'}
+                  </span>
                 </h2>
                 <p className="text-xs text-slate-300 leading-relaxed">
-                  Pemeringkatan otomatis peserta didik Kelas 6, analisis capaian per mata pelajaran yang diujikan, serta cetak rapor individu dan rekapitulasi kelas berstandar A4.
+                  {isWaliMurid
+                    ? 'Mode Lihat Saja — Memantau progres hasil ujian TKA Ananda per mata pelajaran dan paket simulasi.'
+                    : 'Pemeringkatan otomatis peserta didik Kelas 6, analisis capaian per mata pelajaran yang diujikan, serta cetak rapor individu dan rekapitulasi kelas berstandar A4.'}
                 </p>
               </div>
 
               <div className="flex flex-wrap items-center lg:justify-end gap-2.5 flex-1">
-                {hasScoreUnlockAuthority && (
+                {!isReadOnly && hasScoreUnlockAuthority && (
                   <button
                     type="button"
                     disabled={filteredRecords.length === 0}
@@ -7893,59 +7969,65 @@ export const TKATabs: React.FC<Props> = ({
                     <span>Buka Kunci Nilai (Admin/Endi)</span>
                   </button>
                 )}
-                <button
-                  type="button"
-                  onClick={openManualModalForNew}
-                  className="bg-emerald-500 hover:bg-emerald-400 text-white font-display font-black px-3.5 py-2.5 rounded-xl text-xs flex items-center gap-1.5 shadow-sm transition cursor-pointer whitespace-nowrap shrink-0"
-                  title="Input atau ubah nilai hasil TKA siswa secara manual (per siswa atau per kelas)"
-                >
-                  <Edit3 className="w-4 h-4" />
-                  <span>Input Nilai Manual</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={isSyncingTkaCloud}
-                  onClick={handleRefreshTkaFromCloud}
-                  className="bg-white/10 hover:bg-white/20 disabled:opacity-60 text-white font-display font-bold px-3.5 py-2.5 rounded-xl text-xs border border-white/15 flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
-                  title="Tarik & sinkronkan hasil pengerjaan TKA siswa terbaru dari Cloud Firestore"
-                >
-                  <RefreshCw className={`w-4 h-4 text-sky-300 ${isSyncingTkaCloud ? 'animate-spin' : ''}`} />
-                  <span>{isSyncingTkaCloud ? 'Menyinkronkan...' : 'Segarkan Cloud'}</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={isSyncingTkaCloud}
-                  onClick={() => void handleRecoverTkaFromCloud(true)}
-                  className="bg-emerald-500/20 hover:bg-emerald-500/30 disabled:opacity-60 text-emerald-200 font-display font-bold px-3.5 py-2.5 rounded-xl text-xs border border-emerald-400/30 flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
-                  title="Kembalikan data nilai TKA siswa yang hilang dari cadangan Cloud / CBT"
-                >
-                  <RotateCcw className="w-4 h-4 text-emerald-300" />
-                  <span>Pulihkan Nilai TKA</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={isSeedingTka}
-                  onClick={handleSeedSimulatedSubmissions}
-                  className="bg-white/10 hover:bg-white/20 disabled:opacity-60 text-white font-display font-bold px-3.5 py-2.5 rounded-xl text-xs border border-white/15 flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
-                  title="Simulasikan pengerjaan seluruh siswa Kelas 6 secara instan"
-                >
-                  <Sparkles className="w-4 h-4 text-amber-300" />
-                  <span>{isSeedingTka ? 'Memuat...' : `Simulasikan (${tkaStudents.length})`}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDownloadSelectedClass(hasilKelasTka !== 'all' ? hasilKelasTka : 'all');
-                    setDownloadSelectedStudentId(filteredRecords[0]?.id || rankedPool[0]?.id || '');
-                    setDownloadStudentSearch('');
-                    setShowDownloadReportModal(true);
-                  }}
-                  className="bg-purple-500 hover:bg-purple-400 text-white font-display font-black px-3.5 py-2.5 rounded-xl text-xs flex items-center gap-1.5 shadow-sm transition cursor-pointer whitespace-nowrap shrink-0"
-                  title="Download Report TKA per orang (individu) atau per kelas (PDF / Word)"
-                >
-                  <Download className="w-4 h-4" />
-                  <span>Download Report</span>
-                </button>
+                {!isReadOnly && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={openManualModalForNew}
+                      className="bg-emerald-500 hover:bg-emerald-400 text-white font-display font-black px-3.5 py-2.5 rounded-xl text-xs flex items-center gap-1.5 shadow-sm transition cursor-pointer whitespace-nowrap shrink-0"
+                      title="Input atau ubah nilai hasil TKA siswa secara manual (per siswa atau per kelas)"
+                    >
+                      <Edit3 className="w-4 h-4" />
+                      <span>Input Nilai Manual</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isSyncingTkaCloud}
+                      onClick={handleRefreshTkaFromCloud}
+                      className="bg-white/10 hover:bg-white/20 disabled:opacity-60 text-white font-display font-bold px-3.5 py-2.5 rounded-xl text-xs border border-white/15 flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
+                      title="Tarik & sinkronkan hasil pengerjaan TKA siswa terbaru dari Cloud Firestore"
+                    >
+                      <RefreshCw className={`w-4 h-4 text-sky-300 ${isSyncingTkaCloud ? 'animate-spin' : ''}`} />
+                      <span>{isSyncingTkaCloud ? 'Menyinkronkan...' : 'Segarkan Cloud'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isSyncingTkaCloud}
+                      onClick={() => void handleRecoverTkaFromCloud(true)}
+                      className="bg-emerald-500/20 hover:bg-emerald-500/30 disabled:opacity-60 text-emerald-200 font-display font-bold px-3.5 py-2.5 rounded-xl text-xs border border-emerald-400/30 flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
+                      title="Kembalikan data nilai TKA siswa yang hilang dari cadangan Cloud / CBT"
+                    >
+                      <RotateCcw className="w-4 h-4 text-emerald-300" />
+                      <span>Pulihkan Nilai TKA</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isSeedingTka}
+                      onClick={handleSeedSimulatedSubmissions}
+                      className="bg-white/10 hover:bg-white/20 disabled:opacity-60 text-white font-display font-bold px-3.5 py-2.5 rounded-xl text-xs border border-white/15 flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
+                      title="Simulasikan pengerjaan seluruh siswa Kelas 6 secara instan"
+                    >
+                      <Sparkles className="w-4 h-4 text-amber-300" />
+                      <span>{isSeedingTka ? 'Memuat...' : `Simulasikan (${tkaStudents.length})`}</span>
+                    </button>
+                  </>
+                )}
+                {!isWaliMurid && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDownloadSelectedClass(hasilKelasTka !== 'all' ? hasilKelasTka : 'all');
+                      setDownloadSelectedStudentId(filteredRecords[0]?.id || rankedPool[0]?.id || '');
+                      setDownloadStudentSearch('');
+                      setShowDownloadReportModal(true);
+                    }}
+                    className="bg-purple-500 hover:bg-purple-400 text-white font-display font-black px-3.5 py-2.5 rounded-xl text-xs flex items-center gap-1.5 shadow-sm transition cursor-pointer whitespace-nowrap shrink-0"
+                    title="Download Report TKA per orang (individu) atau per kelas (PDF / Word)"
+                  >
+                    <Download className="w-4 h-4" />
+                    <span>Download Report</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => void handleDownloadClassReport(hasilKelasTka, 'pdf_rekap')}
@@ -7963,15 +8045,17 @@ export const TKATabs: React.FC<Props> = ({
                   <Printer className="w-4 h-4 text-purple-700" />
                   <span>Cetak Rekap A4</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => handleClearSubmissions('rekap', hasilPaketTka)}
-                  className="bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 font-display font-bold px-3 py-2.5 rounded-xl text-xs border border-rose-400/30 flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
-                  title="Kosongkan seluruh data hasil & analisis TKA"
-                >
-                  <Trash2 className="w-4 h-4" />
-                  <span>Kosongkan</span>
-                </button>
+                {!isReadOnly && (
+                  <button
+                    type="button"
+                    onClick={() => handleClearSubmissions('rekap', hasilPaketTka)}
+                    className="bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 font-display font-bold px-3 py-2.5 rounded-xl text-xs border border-rose-400/30 flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
+                    title="Kosongkan seluruh data hasil & analisis TKA"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                    <span>Kosongkan</span>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -8031,6 +8115,7 @@ export const TKATabs: React.FC<Props> = ({
                 activeSimCols.length > 0 ? activeSimCols : TKA_JENIS_LIST.slice(0, 6);
 
               const targetPoolStudents = tkaStudents.filter((st) => {
+                if (isWaliMurid && !matchesWaliChild(st.id, st.nisn, st.nama)) return false;
                 if (rankingScope !== 'semua' && st.kelas !== rankingScope) return false;
                 if (hasilKelasTka !== 'all' && st.kelas !== hasilKelasTka) return false;
                 if (
@@ -8448,47 +8533,48 @@ export const TKATabs: React.FC<Props> = ({
                     <p className="text-xs text-amber-800">
                       Belum ada pengerjaan siswa yang tersimpan untuk paket{' '}
                       <strong>"{hasilPaketTka === 'all' ? 'Semua Paket TKA' : hasilPaketTka}"</strong>.
-                      Klik <strong>"Pulihkan Nilai TKA"</strong> untuk menarik kembali nilai anak yang sudah mengerjakan ujian TKA dari cadangan Cloud/CBT, atau jalankan simulasi untuk {tkaStudents.length} siswa Kelas 6.
                     </p>
                   </div>
                 </div>
-                <div className="pt-2 flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={openManualModalForNew}
-                    className="bg-amber-600 hover:bg-amber-700 text-white font-display font-black px-4 py-2 rounded-xl text-xs flex items-center gap-1.5 shadow-xs cursor-pointer"
-                  >
-                    <Edit3 className="w-4 h-4" />
-                    Input Nilai Manual
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isSyncingTkaCloud}
-                    onClick={() => void handleRecoverTkaFromCloud(true)}
-                    className="bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-display font-black px-4 py-2 rounded-xl text-xs flex items-center gap-1.5 shadow-xs cursor-pointer"
-                  >
-                    <RotateCcw className="w-4 h-4" />{' '}
-                    {isSyncingTkaCloud ? 'Memulihkan Data...' : 'Pulihkan Data Nilai TKA'}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isSyncingTkaCloud}
-                    onClick={handleRefreshTkaFromCloud}
-                    className="bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white font-display font-black px-4 py-2 rounded-xl text-xs flex items-center gap-1.5 shadow-xs cursor-pointer"
-                  >
-                    <RefreshCw className={`w-4 h-4 ${isSyncingTkaCloud ? 'animate-spin' : ''}`} />{' '}
-                    {isSyncingTkaCloud ? 'Menyinkronkan Cloud...' : 'Segarkan dari Cloud'}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isSeedingTka}
-                    onClick={handleSeedSimulatedSubmissions}
-                    className="bg-purple-600 hover:bg-purple-700 disabled:opacity-60 text-white font-display font-black px-4 py-2 rounded-xl text-xs flex items-center gap-1.5 shadow-xs cursor-pointer"
-                  >
-                    <Sparkles className="w-4 h-4" />{' '}
-                    {isSeedingTka ? 'Memuat Simulasi...' : `Muat Simulasi Siswa Kelas 6 (${tkaStudents.length} Siswa)`}
-                  </button>
-                </div>
+                {!isReadOnly && (
+                  <div className="pt-2 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={openManualModalForNew}
+                      className="bg-amber-600 hover:bg-amber-700 text-white font-display font-black px-4 py-2 rounded-xl text-xs flex items-center gap-1.5 shadow-xs cursor-pointer"
+                    >
+                      <Edit3 className="w-4 h-4" />
+                      Input Nilai Manual
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isSyncingTkaCloud}
+                      onClick={() => void handleRecoverTkaFromCloud(true)}
+                      className="bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-display font-black px-4 py-2 rounded-xl text-xs flex items-center gap-1.5 shadow-xs cursor-pointer"
+                    >
+                      <RotateCcw className="w-4 h-4" />{' '}
+                      {isSyncingTkaCloud ? 'Memulihkan Data...' : 'Pulihkan Data Nilai TKA'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isSyncingTkaCloud}
+                      onClick={handleRefreshTkaFromCloud}
+                      className="bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white font-display font-black px-4 py-2 rounded-xl text-xs flex items-center gap-1.5 shadow-xs cursor-pointer"
+                    >
+                      <RefreshCw className={`w-4 h-4 ${isSyncingTkaCloud ? 'animate-spin' : ''}`} />{' '}
+                      {isSyncingTkaCloud ? 'Menyinkronkan Cloud...' : 'Segarkan dari Cloud'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isSeedingTka}
+                      onClick={handleSeedSimulatedSubmissions}
+                      className="bg-purple-600 hover:bg-purple-700 disabled:opacity-60 text-white font-display font-black px-4 py-2 rounded-xl text-xs flex items-center gap-1.5 shadow-xs cursor-pointer"
+                    >
+                      <Sparkles className="w-4 h-4" />{' '}
+                      {isSeedingTka ? 'Memuat Simulasi...' : `Muat Simulasi Siswa Kelas 6 (${tkaStudents.length} Siswa)`}
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 
@@ -8764,7 +8850,8 @@ export const TKATabs: React.FC<Props> = ({
               </div>
             </div>
 
-            {/* TOP 10 PERINGKAT SISWA TERBAIK (HONORS CARDS) */}
+            {/* TOP 10 PERINGKAT SISWA TERBAIK (HONORS CARDS - hidden for wali_murid) */}
+            {!isWaliMurid && (
             <div className="bg-white p-6 print:p-4 rounded-3xl print:rounded-xl border border-slate-200 shadow-sm print:shadow-none space-y-4 print-avoid-break">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
                 <div className="flex items-center gap-3">
@@ -8865,6 +8952,7 @@ export const TKATabs: React.FC<Props> = ({
                 })}
               </div>
             </div>
+            )}
 
             {/* Main Table of All Student TKA Results */}
             <div className="bg-white rounded-3xl print:rounded-none shadow-sm print:shadow-none border border-slate-200 print:border-slate-300 overflow-hidden space-y-3 p-5 print:p-3">
@@ -9036,7 +9124,7 @@ export const TKATabs: React.FC<Props> = ({
                             >
                               <Download className="w-3 h-3" /> Unduh PDF
                             </button>
-                            {hasScoreUnlockAuthority && (
+                            {!isReadOnly && hasScoreUnlockAuthority && (
                               <button
                                 type="button"
                                 onClick={() => {
@@ -9054,14 +9142,16 @@ export const TKATabs: React.FC<Props> = ({
                                 <Unlock className="w-3 h-3" /> Buka Kunci
                               </button>
                             )}
-                            <button
-                              type="button"
-                              onClick={() => openManualModalForEdit(r)}
-                              className="bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 px-2.5 py-1.5 rounded-xl font-display font-extrabold text-[11px] transition cursor-pointer flex items-center gap-1 whitespace-nowrap"
-                              title={`Edit / input manual nilai TKA milik ${r.nama}`}
-                            >
-                              <Pencil className="w-3 h-3" /> Edit
-                            </button>
+                            {!isReadOnly && (
+                              <button
+                                type="button"
+                                onClick={() => openManualModalForEdit(r)}
+                                className="bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 px-2.5 py-1.5 rounded-xl font-display font-extrabold text-[11px] transition cursor-pointer flex items-center gap-1 whitespace-nowrap"
+                                title={`Edit / input manual nilai TKA milik ${r.nama}`}
+                              >
+                                <Pencil className="w-3 h-3" /> Edit
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => setSelectedHasilStudent(r)}
@@ -9069,7 +9159,7 @@ export const TKATabs: React.FC<Props> = ({
                             >
                               <Eye className="w-3 h-3" /> Lihat Rapor
                             </button>
-                            {(() => {
+                            {!isReadOnly && (() => {
                               const rawSub =
                                 tkaSubmissions.find((s) => s.id === r.id) ||
                                 (r as TKASubmissionItem);
@@ -9236,6 +9326,8 @@ export const TKATabs: React.FC<Props> = ({
                       : 0,
                 })
               );
+
+              if (isReadOnly || activeUser.canUseSarahAI === false) return null;
 
               return (
                 <SarahExamAnalysisPanel

@@ -11,7 +11,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { ActiveUser, Student } from '../types';
-import { db } from './firebase';
+import { db, guardReadOnlyFirestore } from './firebase';
 import { isEndiSoepraptoUser } from './sarahAttachments';
 import { getStoredCBTResults, getStoredTKAResults, getStoredTKASubmissions } from './storage';
 
@@ -130,6 +130,7 @@ export async function saveHasilUjianToFirestore(payload: {
   jawaban_siswa: Record<string, any>;
   waktu_selesai?: string;
 }): Promise<HasilUjianRecord> {
+  guardReadOnlyFirestore('Simpan Hasil Ujian');
   const keyIdentifier = payload.nisn?.trim() || payload.studentId?.trim() || 'siswa';
   const docId = buildHasilUjianDocId(keyIdentifier, payload.id_ujian);
   const nowIso = new Date().toISOString();
@@ -423,6 +424,7 @@ export async function appendEndiPrivateChatMessage(
   user: Pick<ActiveUser, 'role' | 'username' | 'name'> | null | undefined,
   message: EndiPrivateChatMessage
 ): Promise<void> {
+  guardReadOnlyFirestore('Simpan Pesan Privat SARAH');
   if (!isEndiSoepraptoUser(user)) {
     return;
   }
@@ -467,6 +469,7 @@ export async function appendEndiPrivateChatMessage(
 export async function clearEndiPrivateChatMessages(
   user?: Pick<ActiveUser, 'role' | 'username' | 'name'> | null
 ): Promise<void> {
+  guardReadOnlyFirestore('Hapus Pesan Privat SARAH');
   if (!isEndiSoepraptoUser(user)) {
     return;
   }

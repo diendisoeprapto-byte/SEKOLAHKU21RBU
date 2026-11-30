@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { SchoolProfile, Teacher, Student, ActiveUser } from '../types';
+import { TabId } from './Sidebar';
 import { getStoredAdminPassword, saveStoredAdminPassword } from '../utils/storage';
 import { SYSTEM_CREDIT_TEXT } from '../utils/ownershipWatermark';
 import { db } from '../utils/firebase';
@@ -44,7 +45,7 @@ interface Props {
   profile: SchoolProfile;
   teachers: Teacher[];
   students: Student[];
-  onLoginSuccess: (user: ActiveUser) => void;
+  onLoginSuccess: (user: ActiveUser, initialTab?: TabId) => void;
   showToast: (msg: string, type?: 'success' | 'error') => void;
   onOpenGoogleSitesGuide: () => void;
   onLogoSecretClick?: () => void;
@@ -205,12 +206,17 @@ export const LoginScreen: React.FC<Props> = ({
     if (selectedRole === 'guest') {
       onLoginSuccess({
         role: 'guest',
+        isGuest: true,
+        readOnly: true,
+        canWrite: false,
+        canDelete: false,
+        canUseSarahAI: false,
         username: 'guest',
         name: 'Tamu Pengunjung',
-        detail: 'Akses Lihat Saja (Read-Only) • SERBU 21',
+        detail: 'Mode Tamu — Lihat Saja (Read-Only) • SERBU 21',
         fotoUrl: profile.logoSekolahUrl || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150',
       });
-      showToast('Berhasil masuk sebagai Tamu (Read-Only)!', 'success');
+      showToast('Berhasil masuk sebagai Tamu (Mode Lihat Saja)!', 'success');
       return;
     }
 
@@ -633,29 +639,43 @@ export const LoginScreen: React.FC<Props> = ({
               <ArrowRight className="w-4 h-4" />
             </button>
 
-            <div className="relative flex py-1 items-center">
-              <div className="flex-grow border-t border-slate-200" />
-              <span className="flex-shrink mx-3 text-slate-400 text-[10px] font-black uppercase tracking-wider">Akses Publik</span>
-              <div className="flex-grow border-t border-slate-200" />
-            </div>
+            <div className="pt-2 space-y-2.5">
+              <div className="relative flex py-1 items-center">
+                <div className="flex-grow border-t border-slate-200" />
+                <span className="flex-shrink mx-3 text-slate-500 text-[10px] font-black uppercase tracking-wider">
+                  Akses Tamu Instan (Tanpa Username &amp; Password)
+                </span>
+                <div className="flex-grow border-t border-slate-200" />
+              </div>
 
-            <button
-              type="button"
-              onClick={() => {
-                onLoginSuccess({
-                  role: 'guest',
-                  username: 'guest',
-                  name: 'Tamu Pengunjung',
-                  detail: 'Akses Lihat Saja (Read-Only) • SERBU 21',
-                  fotoUrl: profile.logoSekolahUrl || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150',
-                });
-                showToast('Selamat datang! Masuk sebagai Tamu (Mode Lihat Saja)', 'success');
-              }}
-              className="w-full bg-slate-100 hover:bg-slate-200 text-slate-700 hover:text-slate-900 font-display font-extrabold py-2.5 rounded-xl border border-slate-300 transition flex items-center justify-center gap-2 text-xs sm:text-sm cursor-pointer shadow-2xs"
-            >
-              <Eye className="w-4 h-4 text-slate-500" />
-              <span>Masuk sebagai Tamu</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onLoginSuccess(
+                    {
+                      role: 'guest',
+                      username: 'guest',
+                      name: 'Tamu Pengunjung',
+                      detail: 'Mode Tamu — Lihat Saja (Read-Only) • SERBU 21',
+                      fotoUrl:
+                        profile.logoSekolahUrl ||
+                        'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150',
+                      isGuest: true,
+                      readOnly: true,
+                      canWrite: false,
+                      canDelete: false,
+                      canUseSarahAI: false,
+                    },
+                    'dashboard'
+                  );
+                  showToast('Masuk sebagai Tamu ke menu Beranda (Mode Lihat Saja)', 'success');
+                }}
+                className="w-full bg-slate-800 hover:bg-slate-900 text-white font-display font-extrabold py-2.5 px-3 rounded-xl transition flex items-center justify-center gap-2 text-xs sm:text-sm cursor-pointer shadow-sm"
+              >
+                <Eye className="w-4 h-4 text-amber-300" />
+                <span>Masuk Tamu ke Beranda</span>
+              </button>
+            </div>
           </form>
         </div>
 

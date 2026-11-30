@@ -28,7 +28,7 @@ import {
   updateDoc,
   writeBatch,
 } from 'firebase/firestore';
-import { db } from '../../utils/firebase';
+import { db, guardReadOnlyFirestore } from '../../utils/firebase';
 import { ActiveUser, SchoolProfile, Student, hasAdminMenuAccess } from '../../types';
 import { formatTanggalIndo } from '../../utils/dateUtils';
 import { sanitizeHtmlFragment } from '../../utils/sanitize';
@@ -572,6 +572,7 @@ export const PortalAlumniTab: React.FC<Props> = ({
   };
 
   const handleConfirmMigrasi = async () => {
+    guardReadOnlyFirestore('Migrasi Lulusan Alumni');
     if (!isAdmin) return;
     if (migSelectedIds.size === 0) {
       showToast('Pilih minimal 1 siswa Kelas 6 untuk dimigrasi.', 'error');
@@ -677,6 +678,7 @@ export const PortalAlumniTab: React.FC<Props> = ({
   // Add Manual Alumni
   const handleAddManualSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    guardReadOnlyFirestore('Tambah Alumni');
     if (!isAdmin) return;
     const cleanNisn = manualForm.nisn.trim();
     const docId = `alu_${cleanNisn.replace(/[^a-zA-Z0-9_-]/g, '') || Date.now()}`;
@@ -744,6 +746,7 @@ export const PortalAlumniTab: React.FC<Props> = ({
   // Save Biodata Edit
   const handleSaveBiodataEdit = async (e: React.FormEvent) => {
     e.preventDefault();
+    guardReadOnlyFirestore('Ubah Biodata Alumni');
     if (!isAdmin || !selectedAlumni || !bioDraft || !kelDraft) return;
     try {
       await updateDoc(doc(db, 'alumni', selectedAlumni.id), {
@@ -761,6 +764,7 @@ export const PortalAlumniTab: React.FC<Props> = ({
 
   // Save Grade Matrix Edit
   const handleSaveNilaiEdit = async () => {
+    guardReadOnlyFirestore('Simpan Nilai Alumni');
     if (!isAdmin || !selectedAlumni || !nilaiDraft) return;
     const ijVals = Object.values(nilaiDraft.nilaiIjazah || {}).filter((v) => Number(v) > 0);
     const asajVals = Object.values(nilaiDraft.asajPerMapel || {}).filter((v) => Number(v) > 0);
@@ -790,6 +794,7 @@ export const PortalAlumniTab: React.FC<Props> = ({
   // Save Document URL
   const handleSaveDocUrl = async (e: React.FormEvent) => {
     e.preventDefault();
+    guardReadOnlyFirestore('Simpan Tautan Dokumen Alumni');
     if (!isAdmin || !docEditTarget || !selectedAlumni) return;
     try {
       await updateDoc(doc(db, 'alumni', selectedAlumni.id), {
@@ -814,6 +819,7 @@ export const PortalAlumniTab: React.FC<Props> = ({
 
   // Confirm Delete
   const handleConfirmDelete = async () => {
+    guardReadOnlyFirestore('Hapus Arsip Alumni');
     if (!isAdmin || !deleteTarget) return;
     try {
       await deleteDoc(doc(db, 'alumni', deleteTarget.id));

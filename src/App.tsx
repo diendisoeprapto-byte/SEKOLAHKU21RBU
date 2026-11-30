@@ -18,6 +18,7 @@ import {
   KaldikDay,
   ActiveUser,
   ActiveExamHeaderStatus,
+  canAccessStudentIncidents,
   hasAdminMenuAccess,
   isReadOnlyRole,
 } from './types';
@@ -122,6 +123,7 @@ import { BackupTab } from './components/tabs/BackupTab';
 import { TKATabs } from './components/tabs/TKATabs';
 import { PenilaianEkskulTab } from './components/tabs/PenilaianEkskulTab';
 import { DashboardKebiasaanTab } from './components/tabs/DashboardKebiasaanTab';
+import { StudentIncidentsTab } from './components/tabs/StudentIncidentsTab';
 import { ManajemenASAJTab } from './components/tabs/ManajemenASAJTab';
 import { PortalAlumniTab } from './components/tabs/PortalAlumniTab';
 import { PerpustakaanTab } from './components/tabs/PerpustakaanTab';
@@ -369,6 +371,7 @@ export default function App() {
   }, [profile.npsn]);
 
   const handleToggleDynamicThemeMode = React.useCallback(() => {
+    if (isReadOnlyRole(activeUserRef.current?.role)) return;
     const current = profile.dynamicTheme?.enabled
       ? profile.dynamicTheme
       : getDynamicThemeLocal(profile.npsn);
@@ -413,6 +416,9 @@ export default function App() {
         storageKey === 'sekolahku_cbt_exams' ||
         storageKey === 'sekolahku_tka_submissions'
       ) {
+        return;
+      }
+      if (isReadOnlyRole(activeUserRef.current?.role)) {
         return;
       }
       if (
@@ -1034,6 +1040,26 @@ export default function App() {
     };
   }, []);
 
+  const GUEST_ALLOWED_TABS: TabId[] = [
+    'dashboard',
+    'laporan-absensi',
+    'cp',
+    'tp',
+    'kktp',
+    'administrasi-pembelajaran',
+    'media-ajar',
+    'laporan-kebiasaan',
+  ];
+
+  const WALI_ALLOWED_TABS: TabId[] = [
+    'rapor',
+    'hasil-tka',
+    'analisis-tka',
+    'manajemen-asaj',
+    'laporan-kebiasaan',
+    'laporan_catatan_siswa',
+  ];
+
   // Authentication & Session Persistence with 30-minute auto-logout
   const getInitialSession = (): { user: ActiveUser | null; tab: TabId } => {
     try {
@@ -1045,8 +1071,16 @@ export default function App() {
         const timeDiff = Date.now() - Number(lastActivity);
         const THIRTY_MINUTES = 30 * 60 * 1000;
         if (timeDiff < THIRTY_MINUTES) {
-          const user = JSON.parse(storedUser);
-          return { user, tab: storedTab };
+          const user = JSON.parse(storedUser) as ActiveUser;
+          let resolvedTab: TabId = storedTab;
+          if (user?.role === 'guest') {
+            resolvedTab = GUEST_ALLOWED_TABS.includes(storedTab) ? storedTab : 'dashboard';
+          } else if (user?.role === 'wali_murid') {
+            resolvedTab = WALI_ALLOWED_TABS.includes(storedTab) ? storedTab : 'rapor';
+          } else if (storedTab === 'laporan_catatan_siswa' && !canAccessStudentIncidents(user)) {
+            resolvedTab = 'dashboard';
+          }
+          return { user, tab: resolvedTab };
         }
       }
     } catch (e) {
@@ -1113,8 +1147,18 @@ export default function App() {
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
 
   const setActiveTab = (tab: TabId) => {
-    setActiveTabState(tab);
-    localStorage.setItem('sekolahku_last_tab', tab);
+    const currentUser = activeUserRef.current;
+    const currentRole = currentUser?.role;
+    let safeTab = tab;
+    if (currentRole === 'guest' && !GUEST_ALLOWED_TABS.includes(tab)) {
+      safeTab = 'dashboard';
+    } else if (currentRole === 'wali_murid' && !WALI_ALLOWED_TABS.includes(tab)) {
+      safeTab = 'rapor';
+    } else if (tab === 'laporan_catatan_siswa' && !canAccessStudentIncidents(currentUser)) {
+      safeTab = 'dashboard';
+    }
+    setActiveTabState(safeTab);
+    localStorage.setItem('sekolahku_last_tab', safeTab);
   };
 
   // Reset kunci ujian jika pengguna membuka menu/tab lain di luar modul ujian CBT/TKA
@@ -1201,6 +1245,7 @@ export default function App() {
 
   // Sync profile update with cloud & sync Kepala Sekolah record in Data Guru
   const handleSaveProfile = (newProfile: SchoolProfile) => {
+    if (isReadOnlyRole(activeUserRef.current?.role)) return;
     setProfile(newProfile);
     saveStoredProfile(newProfile);
     const kepsekInTeachers = findKepalaSekolahInTeachers(teachers);
@@ -1239,6 +1284,7 @@ export default function App() {
 
   // Sync teachers update directly to dedicated Firestore /teachers collection & sync Kepala Sekolah to profile
   const handleSaveTeachers = (newTeachers: Teacher[]) => {
+    if (isReadOnlyRole(activeUserRef.current?.role)) return;
     const sorted = sortTeachersAlphabetically(newTeachers);
     setTeachers(sorted);
     saveStoredTeachers(sorted);
@@ -1255,6 +1301,7 @@ export default function App() {
 
   // Sync students update with cloud (instantly syncs deletions and additions across laptop & tablet)
   const handleSaveStudents = (newStudents: Student[], skipCloudWrite: boolean = false) => {
+    if (isReadOnlyRole(activeUserRef.current?.role)) return;
     const sorted = sortStudentsAlphabetically(newStudents);
     setStudents(sorted);
     saveStoredStudents(sorted);
@@ -1268,6 +1315,7 @@ export default function App() {
 
   // Sync kaldik update with cloud (dedicated settings/kaldik_days + primary cloud doc)
   const handleSaveKaldik = (newDays: KaldikDay[]) => {
+    if (isReadOnlyRole(activeUserRef.current?.role)) return;
     setKaldikDays(newDays);
     saveStoredKaldik(newDays);
     saveKaldikToFirestore(newDays);
@@ -1276,6 +1324,7 @@ export default function App() {
 
   // Simpan satu catatan kehadiran secara permanen ke koleksi Firestore 'attendance'
   const handleRecordSingleAttendance = async (record: AttendanceRecordItem) => {
+    if (isReadOnlyRole(activeUserRef.current?.role)) return;
     const key = `${record.date}_${record.studentId}`;
     const cleanRecord: AttendanceRecordItem = { ...record, id: key };
     setAttendanceRecords((prev) => {
@@ -1288,6 +1337,7 @@ export default function App() {
 
   // Simpan banyak catatan kehadiran sekaligus (Tandai Semua Hadir) ke koleksi Firestore 'attendance'
   const handleSaveBatchAttendance = async (records: AttendanceRecordItem[]) => {
+    if (isReadOnlyRole(activeUserRef.current?.role)) return;
     const cleanRecords = records.map((rec) => {
       const key = `${rec.date}_${rec.studentId}`;
       return { ...rec, id: key };
@@ -1305,6 +1355,7 @@ export default function App() {
 
   // Hapus catatan kehadiran (Reset Harian / Reset Bulanan di Kalender)
   const handleDeleteAttendanceRecords = async (recordsToDelete: AttendanceRecordItem[]) => {
+    if (isReadOnlyRole(activeUserRef.current?.role)) return;
     const ids = Array.from(
       new Set(
         recordsToDelete
@@ -1336,32 +1387,57 @@ export default function App() {
 
   // Global filters
   const handleFilterChange = (y: string, s: string, c: string) => {
+    const lockedClass =
+      activeUserRef.current?.role === 'wali_murid' && activeUserRef.current.studentData?.kelas
+        ? activeUserRef.current.studentData.kelas
+        : c;
     setActiveYear(y);
     setActiveSemester(s);
-    setActiveClass(c);
-    saveActiveFilters(y, s, c);
+    setActiveClass(lockedClass);
+    saveActiveFilters(y, s, lockedClass);
   };
 
-  // Login & Logout: default always opens Beranda Sekolah ('dashboard')
-  const handleLoginSuccess = (user: ActiveUser) => {
-    activeUserRef.current = user;
-    setActiveUser(user);
-    void ensureFirebaseSessionUser(user);
-    localStorage.setItem('sekolahku_active_user', JSON.stringify(user));
+  // Login & Logout: supports direct targetTab for Instant Guest Login
+  const handleLoginSuccess = (user: ActiveUser, initialTab?: TabId) => {
+    const normalizedUser: ActiveUser =
+      user.role === 'guest'
+        ? {
+            ...user,
+            isGuest: true,
+            readOnly: true,
+            canWrite: false,
+            canDelete: false,
+            canUseSarahAI: false,
+          }
+        : user.role === 'wali_murid'
+        ? {
+            ...user,
+            isGuest: false,
+            readOnly: true,
+            canWrite: false,
+            canDelete: false,
+            canUseSarahAI: false,
+          }
+        : user;
+
+    activeUserRef.current = normalizedUser;
+    setActiveUser(normalizedUser);
+    void ensureFirebaseSessionUser(normalizedUser);
+    localStorage.setItem('sekolahku_active_user', JSON.stringify(normalizedUser));
     localStorage.setItem('sekolahku_last_activity', String(Date.now()));
     // Bridge userRole & identitas untuk modul standalone asaj.html
     const mappedRole =
-      user.role === 'guru'
-        ? user.kelasDiampu?.includes('6')
+      normalizedUser.role === 'guru'
+        ? normalizedUser.kelasDiampu?.includes('6')
           ? 'guru_kelas_6'
           : 'guru_mapel'
-        : user.role;
+        : normalizedUser.role;
     localStorage.setItem('userRole', mappedRole);
-    localStorage.setItem('userName', user.name || '');
-    localStorage.setItem('userNisn', user.studentData?.nisn || '');
-    localStorage.setItem('userUid', user.studentData?.id || '');
+    localStorage.setItem('userName', normalizedUser.name || '');
+    localStorage.setItem('userNisn', normalizedUser.studentData?.nisn || '');
+    localStorage.setItem('userUid', normalizedUser.studentData?.id || '');
     setIsSidebarOpen(false); // Menu tampil dalam posisi minimize saat login
-    if (user.role === 'siswa') {
+    if (normalizedUser.role === 'siswa') {
       // Pastikan seluruh soal di storage siswa bersih dari kunci jawaban
       runWithoutStorageSync(() => {
         const currentCbt = getStoredCBTExams();
@@ -1375,15 +1451,26 @@ export default function App() {
       });
       // Selalu tampilkan portal dashboard kartu utama siswa saat baru login
       setActiveTab('dashboard');
-      if (user.studentData?.kelas) {
-        setActiveClass(user.studentData.kelas);
+      if (normalizedUser.studentData?.kelas) {
+        setActiveClass(normalizedUser.studentData.kelas);
+      }
+    } else if (normalizedUser.role === 'guest') {
+      separatedExamsSyncedRef.current = false;
+      const target = initialTab && GUEST_ALLOWED_TABS.includes(initialTab) ? initialTab : 'dashboard';
+      setActiveTab(target);
+    } else if (normalizedUser.role === 'wali_murid') {
+      separatedExamsSyncedRef.current = false;
+      const target = initialTab && WALI_ALLOWED_TABS.includes(initialTab) ? initialTab : 'rapor';
+      setActiveTab(target);
+      if (normalizedUser.studentData?.kelas) {
+        setActiveClass(normalizedUser.studentData.kelas);
       }
     } else {
       separatedExamsSyncedRef.current = false;
       // Selalu tampilkan menu beranda sekolah saat baru login
-      setActiveTab('dashboard');
-      if (user.kelasDiampu) {
-        setActiveClass(user.kelasDiampu);
+      setActiveTab(initialTab || 'dashboard');
+      if (normalizedUser.kelasDiampu) {
+        setActiveClass(normalizedUser.kelasDiampu);
       }
     }
   };
@@ -1438,6 +1525,7 @@ export default function App() {
 
   // Reset to Factory Default
   const handleResetAll = () => {
+    if (isReadOnlyRole(activeUserRef.current?.role)) return;
     if (confirm('Apakah Anda yakin ingin mereset seluruh data ke setelan awal resmi SDN Rawa Badak Utara 21?')) {
       localStorage.clear();
       setProfile(DEFAULT_SCHOOL_PROFILE);
@@ -1583,17 +1671,23 @@ export default function App() {
             onFilterChange={handleFilterChange}
             onToggleSidebar={() => setIsSidebarOpen(!isSidebarOpen)}
             onLogout={handleLogout}
-            onOpenChangePassword={() => setIsChangePasswordModalOpen(true)}
+            onOpenChangePassword={
+              !isReadOnlyRole(activeUser.role) ? () => setIsChangePasswordModalOpen(true) : undefined
+            }
             onOpenAdminProfile={
-              hasAdminMenuAccess(activeUser) ? () => setIsAdminProfileModalOpen(true) : undefined
+              !isReadOnlyRole(activeUser.role) && hasAdminMenuAccess(activeUser)
+                ? () => setIsAdminProfileModalOpen(true)
+                : undefined
             }
             activeExamStatus={activeExamStatus}
             onLogoSecretClick={handleSecretLogoClick}
             isExamActive={isExamActive}
             onOpenThemeStudio={
-              activeUser.role !== 'siswa' ? () => setActiveTab('tema-dinamis') : undefined
+              activeUser.role !== 'siswa' && !isReadOnlyRole(activeUser.role)
+                ? () => setActiveTab('tema-dinamis')
+                : undefined
             }
-            onToggleThemeMode={handleToggleDynamicThemeMode}
+            onToggleThemeMode={!isReadOnlyRole(activeUser.role) ? handleToggleDynamicThemeMode : undefined}
             onOpenChangelog={() => setIsChangelogModalOpen(true)}
           />
 
@@ -1607,9 +1701,13 @@ export default function App() {
                 students={students}
                 isOpen={isSidebarOpen}
                 onOpenZoom={(url, title) => setZoomModal({ isOpen: true, url, title })}
-                onOpenChangePassword={() => setIsChangePasswordModalOpen(true)}
+                onOpenChangePassword={
+                  !isReadOnlyRole(activeUser.role) ? () => setIsChangePasswordModalOpen(true) : undefined
+                }
                 onOpenAdminProfile={
-                  hasAdminMenuAccess(activeUser) ? () => setIsAdminProfileModalOpen(true) : undefined
+                  !isReadOnlyRole(activeUser.role) && hasAdminMenuAccess(activeUser)
+                    ? () => setIsAdminProfileModalOpen(true)
+                    : undefined
                 }
                 activeExamStatus={activeExamStatus}
                 onLogout={handleLogout}
@@ -1620,17 +1718,21 @@ export default function App() {
 
             <main className="flex-1 min-w-0 space-y-6">
               {isReadOnlyRole(activeUser.role) && (
-                <div className="bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-800 rounded-2xl p-3 flex items-center justify-between text-amber-900 dark:text-amber-200 text-xs font-bold no-print shadow-xs">
+                <div className="bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-800 rounded-2xl p-3 flex flex-wrap items-center justify-between gap-2 text-amber-900 dark:text-amber-200 text-xs font-bold no-print shadow-xs">
                   <div className="flex items-center gap-2">
                     <span className="w-2.5 h-2.5 rounded-full bg-amber-500 animate-pulse shrink-0" />
-                    <span>Mode Lihat Saja (Read-Only) — Anda masuk sebagai {activeUser.role === 'guest' ? 'Tamu' : 'Orang Tua / Wali Murid'}.</span>
+                    <span>
+                      {activeUser.role === 'guest'
+                        ? 'Mode Tamu — Lihat Saja (Read-Only)'
+                        : 'Mode Lihat Saja (Read-Only) — Orang Tua / Wali Murid'}
+                    </span>
                   </div>
                   <button
                     type="button"
                     onClick={handleLogout}
-                    className="px-3 py-1 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-extrabold shadow-2xs transition cursor-pointer"
+                    className="px-3.5 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-extrabold shadow-2xs transition cursor-pointer"
                   >
-                    Keluar
+                    Keluar / Kembali ke Login
                   </button>
                 </div>
               )}
@@ -1657,8 +1759,8 @@ export default function App() {
                   />
                 )}
 
-              {/* Tab 1: Beranda Sekolah (Khusus Guru / Admin / Kepsek / TU) */}
-              {activeUser.role !== 'siswa' && activeTab === 'dashboard' && (
+              {/* Tab 1: Beranda Sekolah (Khusus Guru / Admin / Kepsek / TU / Tamu) */}
+              {activeUser.role !== 'siswa' && activeUser.role !== 'wali_murid' && activeTab === 'dashboard' && (
                 <DashboardTab
                   profile={profile}
                   activeClass={activeClass}
@@ -1673,19 +1775,24 @@ export default function App() {
                   onOpenZoom={(url, title) => setZoomModal({ isOpen: true, url, title })}
                   onSelectClass={setActiveClass}
                   showToast={showToast}
-                  onTriggerSync={async () => {
-                    const success = await syncAllLocalToCloud(activeUser?.name || 'admin');
-                    if (success) {
-                      showToast('Data berhasil disinkronkan ke Cloud Firestore!', 'success');
-                    } else {
-                      showToast('Sinkronisasi cloud gagal. Cek koneksi internet.', 'error');
-                    }
-                  }}
+                  isReadOnly={isReadOnlyRole(activeUser.role)}
+                  onTriggerSync={
+                    isReadOnlyRole(activeUser.role)
+                      ? undefined
+                      : async () => {
+                          const success = await syncAllLocalToCloud(activeUser?.name || 'admin');
+                          if (success) {
+                            showToast('Data berhasil disinkronkan ke Cloud Firestore!', 'success');
+                          } else {
+                            showToast('Sinkronisasi cloud gagal. Cek koneksi internet.', 'error');
+                          }
+                        }
+                  }
                 />
               )}
 
               {/* Tab 1.1: Profil Sekolah */}
-              {activeTab === 'profil-sekolah' && (
+              {!isReadOnlyRole(activeUser.role) && activeUser.role !== 'siswa' && activeTab === 'profil-sekolah' && (
                 <ProfilSekolahTab
                   profile={profile}
                   onSaveProfile={handleSaveProfile}
@@ -1694,7 +1801,7 @@ export default function App() {
               )}
 
               {/* Tab 1.2: Guru */}
-              {activeTab === 'guru' && (
+              {!isReadOnlyRole(activeUser.role) && activeUser.role !== 'siswa' && activeTab === 'guru' && (
                 <GuruTab
                   teachers={teachers}
                   onSaveTeachers={handleSaveTeachers}
@@ -1718,8 +1825,22 @@ export default function App() {
                 />
               )}
 
+              {/* Tab 2.6: Catatan Masalah & Bimbingan Siswa (RBAC Ketat) */}
+              {canAccessStudentIncidents(activeUser) && activeTab === 'laporan_catatan_siswa' && (
+                <StudentIncidentsTab
+                  activeUser={activeUser}
+                  profile={profile}
+                  students={students}
+                  teachers={teachers}
+                  activeYear={activeYear}
+                  activeSemester={activeSemester}
+                  activeClass={activeClass}
+                  showToast={showToast}
+                />
+              )}
+
               {/* Tab 1.3: Rombel */}
-              {activeTab === 'rombel' && (
+              {!isReadOnlyRole(activeUser.role) && activeUser.role !== 'siswa' && activeTab === 'rombel' && (
                 <RombelTab
                   activeClass={activeClass}
                   onSelectClass={setActiveClass}
@@ -1730,7 +1851,7 @@ export default function App() {
               )}
 
               {/* Tab 2.1: Siswa, Akun, Barcode & Verifikasi Siswa Inklusi */}
-              {activeUser.role !== 'siswa' && (activeTab === 'siswa' || activeTab === 'verifikasi-inklusi') && (
+              {!isReadOnlyRole(activeUser.role) && activeUser.role !== 'siswa' && (activeTab === 'siswa' || activeTab === 'verifikasi-inklusi') && (
                 <SiswaTab
                   students={students}
                   onSaveStudents={handleSaveStudents}
@@ -1747,7 +1868,7 @@ export default function App() {
               )}
 
               {/* Tab 2.2: Scan Absensi Barcode */}
-              {activeTab === 'absensi' && (
+              {!isReadOnlyRole(activeUser.role) && activeUser.role !== 'siswa' && activeTab === 'absensi' && (
                 <AbsensiTab
                   students={students}
                   activeClass={activeClass}
@@ -1767,7 +1888,7 @@ export default function App() {
               )}
 
               {/* Tab 2.3: Kalender */}
-              {activeTab === 'kalender' && (
+              {!isReadOnlyRole(activeUser.role) && activeUser.role !== 'siswa' && activeTab === 'kalender' && (
                 <KalenderTab
                   students={students}
                   activeClass={activeClass}
@@ -1788,7 +1909,7 @@ export default function App() {
               )}
 
               {/* Tab 2.4: Laporan Kehadiran */}
-              {activeTab === 'laporan-absensi' && (
+              {activeUser.role !== 'siswa' && activeUser.role !== 'wali_murid' && activeTab === 'laporan-absensi' && (
                 <LaporanAbsensiTab
                   students={students}
                   teachers={teachers}
@@ -1802,28 +1923,36 @@ export default function App() {
                   onNavigateTab={setActiveTab}
                   showToast={showToast}
                   onOpenZoom={(url, title) => setZoomModal({ isOpen: true, url, title })}
+                  isReadOnly={isReadOnlyRole(activeUser.role)}
                 />
               )}
 
               {/* Tab 3: Kurikulum (CP, TP, KKTP, Ekskul, Kokurikuler) */}
-              {(activeTab === 'cp' ||
-                activeTab === 'tp' ||
-                activeTab === 'kktp' ||
-                activeTab === 'ekskul' ||
-                activeTab === 'kokurikuler') && (
+              {activeUser.role !== 'siswa' &&
+                activeUser.role !== 'wali_murid' &&
+                (activeTab === 'cp' ||
+                  activeTab === 'tp' ||
+                  activeTab === 'kktp' ||
+                  (!isReadOnlyRole(activeUser.role) &&
+                    (activeTab === 'ekskul' || activeTab === 'kokurikuler'))) && (
                 <KurikulumTabs
                   subType={activeTab}
                   subjects={subjects}
                   teachers={teachers}
-                  onUpdateSubjects={(updated, targetClass) => {
-                    const cls = targetClass || activeClass;
-                    saveStoredSubjectsForClass(cls, updated);
-                    if (cls === activeClass) {
-                      setSubjects(updated);
-                    }
-                    const allByClass = getStoredSubjectsByClass();
-                    pushAllDataToCloud({ subjects: updated, subjectsByClass: allByClass }, activeUser?.name || 'admin');
-                  }}
+                  isReadOnly={isReadOnlyRole(activeUser.role)}
+                  onUpdateSubjects={
+                    isReadOnlyRole(activeUser.role)
+                      ? undefined
+                      : (updated, targetClass) => {
+                          const cls = targetClass || activeClass;
+                          saveStoredSubjectsForClass(cls, updated);
+                          if (cls === activeClass) {
+                            setSubjects(updated);
+                          }
+                          const allByClass = getStoredSubjectsByClass();
+                          pushAllDataToCloud({ subjects: updated, subjectsByClass: allByClass }, activeUser?.name || 'admin');
+                        }
+                  }
                   activeClass={activeClass}
                   students={students}
                   showToast={showToast}
@@ -1831,7 +1960,7 @@ export default function App() {
               )}
 
               {/* Tab 4.1: Penilaian & Remedial (Sumatif AS, Rem, ASTS, ASAS) */}
-              {activeTab === 'penilaian' && (
+              {!isReadOnlyRole(activeUser.role) && activeUser.role !== 'siswa' && activeTab === 'penilaian' && (
                 <PenilaianTab
                   subjects={subjects}
                   students={students}
@@ -1844,7 +1973,7 @@ export default function App() {
               )}
 
               {/* Tab 4.1b: Penilaian Ekstrakurikuler */}
-              {activeTab === 'penilaian-ekskul' && (
+              {!isReadOnlyRole(activeUser.role) && activeUser.role !== 'siswa' && activeTab === 'penilaian-ekskul' && (
                 <PenilaianEkskulTab
                   students={students}
                   activeYear={activeYear}
@@ -1855,7 +1984,7 @@ export default function App() {
               )}
 
               {/* Tab 4.1c: Input Nilai Akhir Rapor */}
-              {activeTab === 'input-nilai-akhir' && (
+              {!isReadOnlyRole(activeUser.role) && activeUser.role !== 'siswa' && activeTab === 'input-nilai-akhir' && (
                 <InputNilaiAkhirTab
                   profile={profile}
                   students={students}
@@ -1869,7 +1998,7 @@ export default function App() {
               )}
 
               {/* Tab 4.2: Catatan Wali */}
-              {activeTab === 'catatan' && (
+              {!isReadOnlyRole(activeUser.role) && activeUser.role !== 'siswa' && activeTab === 'catatan' && (
                 <CatatanWaliTab
                   students={students}
                   subjects={subjects}
@@ -1882,7 +2011,7 @@ export default function App() {
               )}
 
               {/* Tab 4.3: Leger & Analisis Soal (Tab Menu Terpadu) */}
-              {(activeTab === 'leger' || activeTab === 'analisis-soal') && (
+              {!isReadOnlyRole(activeUser.role) && activeUser.role !== 'siswa' && (activeTab === 'leger' || activeTab === 'analisis-soal') && (
                 <LegerAnalisisTab
                   activeUser={activeUser}
                   profile={profile}
@@ -1899,7 +2028,7 @@ export default function App() {
               )}
 
               {/* Tab 4.4: CBT Exam (Bank Soal & Pengaturan untuk Guru/Admin) */}
-              {activeUser.role !== 'siswa' && (activeTab === 'ujian' || activeTab === 'pengaturan-cbt') && (
+              {!isReadOnlyRole(activeUser.role) && activeUser.role !== 'siswa' && (activeTab === 'ujian' || activeTab === 'pengaturan-cbt') && (
                 <CBTTab
                   activeUser={activeUser}
                   activeClass={activeClass}
@@ -1925,7 +2054,7 @@ export default function App() {
               )}
 
               {/* Tab 4.6: e-Rapor Merdeka */}
-              {activeTab === 'rapor' && (
+              {activeUser.role !== 'guest' && activeTab === 'rapor' && (
                 <ERaporTab
                   profile={profile}
                   students={students}
@@ -1941,7 +2070,7 @@ export default function App() {
               )}
 
               {/* Tab 4.8: Manajemen ASAJ, Rekapitulasi, SKL & Ijazah / Pengumuman Siswa */}
-              {activeTab === 'manajemen-asaj' && (
+              {activeUser.role !== 'guest' && activeTab === 'manajemen-asaj' && (
                 <ManajemenASAJTab
                   activeUser={activeUser}
                   profile={profile}
@@ -1952,7 +2081,7 @@ export default function App() {
               )}
 
               {/* Tab 4.9: Portal Alumni & Arsip Lulusan */}
-              {activeUser.role !== 'siswa' && activeTab === 'portal-alumni' && (
+              {!isReadOnlyRole(activeUser.role) && activeUser.role !== 'siswa' && activeTab === 'portal-alumni' && (
                 <PortalAlumniTab
                   activeUser={activeUser}
                   profile={profile}
@@ -1962,8 +2091,8 @@ export default function App() {
                 />
               )}
 
-              {/* Tab 4.10: Perpustakaan Digital & Literasi (Semua Peran) */}
-              {activeTab === 'perpustakaan' && (
+              {/* Tab 4.10: Perpustakaan Digital & Literasi */}
+              {!isReadOnlyRole(activeUser.role) && activeTab === 'perpustakaan' && (
                 <PerpustakaanTab
                   activeUser={activeUser}
                   profile={profile}
@@ -1975,8 +2104,8 @@ export default function App() {
                 />
               )}
 
-              {/* Tab 3.6: Bank Media Ajar PPT (Semua Peran dengan Filter Kelas Otomatis) */}
-              {activeTab === 'media-ajar' && (
+              {/* Tab 3.6: Bank Media Ajar PPT */}
+              {activeUser.role !== 'wali_murid' && activeTab === 'media-ajar' && (
                 <MediaAjarTab
                   activeUser={activeUser}
                   students={students}
@@ -1985,7 +2114,7 @@ export default function App() {
                 />
               )}
 
-              {activeTab === 'administrasi-pembelajaran' && (
+              {activeUser.role !== 'siswa' && activeUser.role !== 'wali_murid' && activeTab === 'administrasi-pembelajaran' && (
                 <AdministrasiPembelajaranTab
                   activeUser={activeUser}
                   profile={profile}
@@ -1996,19 +2125,27 @@ export default function App() {
                   activeYear={activeYear}
                   activeClass={activeClass}
                   showToast={showToast}
-                  onUpdateSchoolProfile={(updated) => handleSaveProfile({ ...profile, ...updated })}
+                  onUpdateSchoolProfile={
+                    isReadOnlyRole(activeUser.role)
+                      ? undefined
+                      : (updated) => handleSaveProfile({ ...profile, ...updated })
+                  }
                 />
               )}
 
               {/* Tab 5: Modul TKA (Siswa TKA, CP & TP TKA, Bank Soal TKA, Pengaturan TKA, Analisis Soal TKA) */}
               {activeUser.role !== 'siswa' &&
+                activeUser.role !== 'guest' &&
                 (activeTab === 'siswa-tka' ||
                   activeTab === 'cp-tp-tka' ||
                   activeTab === 'bank-soal-tka' ||
                   activeTab === 'pengaturan-tka' ||
                   activeTab === 'analisis-tka' ||
                   activeTab === 'hasil-tka' ||
-                  activeTab === 'tes-tka-siswa') && (
+                  activeTab === 'tes-tka-siswa') &&
+                (activeUser.role !== 'wali_murid' ||
+                  activeTab === 'hasil-tka' ||
+                  activeTab === 'analisis-tka') && (
                 <TKATabs
                   subType={activeTab}
                   students={students}
@@ -2019,13 +2156,13 @@ export default function App() {
                   activeUser={activeUser}
                   showToast={showToast}
                   onOpenZoom={(url, title) => setZoomModal({ isOpen: true, url, title })}
-                  onSaveStudents={handleSaveStudents}
+                  onSaveStudents={isReadOnlyRole(activeUser.role) ? undefined : handleSaveStudents}
                 />
               )}
               </React.Fragment>
 
               {/* Tab 6: 2 Logo & Backup Data */}
-              {activeTab === 'backup' && (
+              {!isReadOnlyRole(activeUser.role) && activeUser.role !== 'siswa' && activeTab === 'backup' && (
                 <BackupTab
                   profile={profile}
                   students={students}
@@ -2045,7 +2182,7 @@ export default function App() {
               )}
 
               {/* Tab Tema Dinamis Berbasis Wallpaper */}
-              {activeUser.role !== 'siswa' && activeTab === 'tema-dinamis' && (
+              {activeUser.role !== 'siswa' && !isReadOnlyRole(activeUser.role) && activeTab === 'tema-dinamis' && (
                 <DynamicThemeStudio
                   profile={profile}
                   activeUser={activeUser}
@@ -2055,7 +2192,7 @@ export default function App() {
               )}
 
               {/* Tab Inventaris & Sarpras Digital QR */}
-              {activeUser.role !== 'siswa' && activeTab === 'inventaris-sarpras' && (
+              {activeUser.role !== 'siswa' && !isReadOnlyRole(activeUser.role) && activeTab === 'inventaris-sarpras' && (
                 <InventoryTab
                   activeUser={activeUser}
                   profile={profile}
@@ -2065,7 +2202,7 @@ export default function App() {
               )}
 
               {/* Tab Pustaka KKG Bersama (Lintas Sekolah) */}
-              {activeUser.role !== 'siswa' && activeTab === 'pustaka-kkg' && (
+              {activeUser.role !== 'siswa' && !isReadOnlyRole(activeUser.role) && activeTab === 'pustaka-kkg' && (
                 <KkgLibraryTab
                   activeUser={activeUser}
                   profile={profile}
@@ -2073,8 +2210,8 @@ export default function App() {
                 />
               )}
 
-              {/* Tab Asisten AI SARAH (Khusus Guru & Admin) */}
-              {activeUser.role !== 'siswa' && activeTab === 'asisten-sarah' && (
+              {/* Tab Asisten AI SARAH (Khusus Guru & Admin - Dinonaktifkan Penuh untuk Tamu & Wali Murid) */}
+              {activeUser.role !== 'siswa' && !isReadOnlyRole(activeUser.role) && activeTab === 'asisten-sarah' && (
                 <SarahAssistantTab
                   activeUser={activeUser}
                   profile={profile}

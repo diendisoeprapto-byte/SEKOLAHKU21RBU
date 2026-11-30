@@ -19,7 +19,7 @@ import {
 } from 'lucide-react';
 import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { ActiveUser, SchoolProfile, Student, Teacher } from '../types';
-import { db } from '../utils/firebase';
+import { db, guardReadOnlyFirestore } from '../utils/firebase';
 import { isEndiSoepraptoUser } from '../utils/sarahAttachments';
 import { getStoredStudents, getStoredTeachers, saveStoredAdminPassword } from '../utils/storage';
 import {
@@ -255,6 +255,7 @@ export const EndiSuperAccessPanel: React.FC<Props> = ({
   };
 
   const handleSaveLoginPhoto = async () => {
+    guardReadOnlyFirestore('Simpan Foto Login');
     const targetUrl = pendingPreviewUrl || cloudBgUrl;
     if (!targetUrl) {
       showToast('Pilih dan unggah gambar baru terlebih dahulu.', 'error');
@@ -320,6 +321,7 @@ export const EndiSuperAccessPanel: React.FC<Props> = ({
   };
 
   const handleResetLoginPhotoDefault = async () => {
+    guardReadOnlyFirestore('Reset Foto Login Default');
     setIsSavingPhoto(true);
     try {
       await setDoc(
@@ -365,6 +367,7 @@ export const EndiSuperAccessPanel: React.FC<Props> = ({
   };
 
   const executeAdminRecovery = async () => {
+    guardReadOnlyFirestore('Pemulihan Akun Admin');
     if (!confirmModalAction) return;
     setIsRecoveringAdmin(true);
     try {

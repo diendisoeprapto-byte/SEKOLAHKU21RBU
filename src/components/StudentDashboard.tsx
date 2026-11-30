@@ -2230,7 +2230,7 @@ export const StudentDashboard: React.FC<Props> = ({
     return (
       <section className="space-y-6">
         {/* Hero Greeting Siswa */}
-        <div className="no-print bg-gradient-to-r from-rose-600 via-rose-700 to-amber-600 p-6 sm:p-8 rounded-[2.5rem] text-white shadow-xl relative overflow-hidden">
+        <div className="no-print bg-gradient-to-r from-slate-950 via-slate-900 to-rose-950 border border-slate-800 p-6 sm:p-8 rounded-[2.5rem] text-white shadow-xl relative overflow-hidden">
           <div className="absolute right-0 top-0 w-80 h-80 bg-white/10 rounded-full blur-3xl pointer-events-none"></div>
 
           <div className="relative z-10 flex flex-col md:flex-row items-center md:items-start justify-between gap-6">

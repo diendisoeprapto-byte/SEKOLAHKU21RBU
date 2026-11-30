@@ -418,6 +418,37 @@ service cloud.firestore {
           (!('keadaanBarang' in d) || (d.keadaanBarang is string && d.keadaanBarang.size() <= 60));
       }
 
+      function isValidStudentIncident(d) {
+        return
+          d.id is string && d.id.size() > 0 && d.id.size() <= 160 &&
+          d.npsn is string && d.npsn == npsn &&
+          d.studentId is string && d.studentId.size() > 0 && d.studentId.size() <= 160 &&
+          d.studentName is string && d.studentName.size() > 0 && d.studentName.size() <= 200 &&
+          d.className is string && d.className.size() > 0 && d.className.size() <= 60 &&
+          d.academicYear is string && d.academicYear.size() > 0 && d.academicYear.size() <= 40 &&
+          d.semester is string && d.semester.size() > 0 && d.semester.size() <= 40 &&
+          d.date is string && d.date.size() > 0 && d.date.size() <= 30 &&
+          d.category in [
+            'Kedisiplinan & Kehadiran',
+            'Keterlibatan & Fokus Belajar',
+            'Capaian Akademik & Kompetensi',
+            'Interaksi Sosial & Regulasi Emosi',
+            '7 Kebiasaan Anak Indonesia Hebat & Kemandirian'
+          ] &&
+          d.factDescription is string && d.factDescription.size() > 0 && d.factDescription.size() <= 3000 &&
+          (!('triggerContext' in d) || (d.triggerContext is string && d.triggerContext.size() <= 2000)) &&
+          d.followUpPlan is string && d.followUpPlan.size() > 0 && d.followUpPlan.size() <= 3000 &&
+          d.status in ['Dalam Pemantauan', 'Membaik', 'Tuntas'] &&
+          d.visibleToParent is bool &&
+          d.recordedBy is string && d.recordedBy.size() > 0 && d.recordedBy.size() <= 200 &&
+          d.updatedAt is string && d.updatedAt.size() > 0 && d.updatedAt.size() <= 60 &&
+          (!('nisn' in d) || (d.nisn is string && d.nisn.size() <= 40)) &&
+          (!('incidentTime' in d) || (d.incidentTime is string && d.incidentTime.size() <= 20)) &&
+          (!('recordedByUsername' in d) || (d.recordedByUsername is string && d.recordedByUsername.size() <= 160)) &&
+          (!('recordedByRole' in d) || (d.recordedByRole is string && d.recordedByRole.size() <= 120)) &&
+          (!('createdAt' in d) || (d.createdAt is string && d.createdAt.size() <= 60));
+      }
+
       allow read: if isValidTenantId(npsn);
       allow create, update: if isValidTenantId(npsn);
       allow delete: if false;
@@ -472,6 +503,25 @@ service cloud.firestore {
         allow list: if isValidTenantId(npsn);
         allow create, update: if isValidTenantId(npsn) && isValidTenantId(itemId) && isValidInventoryItem(request.resource.data);
         allow delete: if isValidTenantId(npsn) && isValidTenantId(itemId);
+      }
+
+      // Catatan Masalah & Bimbingan Siswa per NPSN sekolah
+      match /student_incidents/{incidentId} {
+        allow get: if isValidTenantId(npsn) && isValidTenantId(incidentId);
+        allow list: if isValidTenantId(npsn);
+        allow create, update: if isValidTenantId(npsn) && isValidTenantId(incidentId) && isValidStudentIncident(request.resource.data);
+        allow delete: if isValidTenantId(npsn) && isValidTenantId(incidentId);
+      }
+
+      // Nilai Akhir Rapor & Pengaturan Kunci per NPSN sekolah
+      match /final_grades/{gradeId} {
+        allow get, create, update, delete: if isValidTenantId(npsn) && gradeId is string && gradeId.size() > 0 && gradeId.size() <= 240;
+        allow list: if isValidTenantId(npsn);
+      }
+
+      match /settings/{settingId} {
+        allow get, create, update, delete: if isValidTenantId(npsn) && isValidTenantId(settingId);
+        allow list: if isValidTenantId(npsn);
       }
     }
 

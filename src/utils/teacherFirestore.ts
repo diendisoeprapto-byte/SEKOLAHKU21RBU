@@ -8,7 +8,7 @@ import {
   setDoc,
   serverTimestamp,
 } from 'firebase/firestore';
-import { db } from './firebase';
+import { db, guardReadOnlyFirestore } from './firebase';
 import { Teacher } from '../types';
 import { saveStoredTeachers } from './storage';
 
@@ -25,6 +25,7 @@ export async function saveSingleTeacherToFirestore(
   teacher: Teacher,
   updatedAllTeachers?: Teacher[]
 ): Promise<void> {
+  guardReadOnlyFirestore('Simpan Data Guru');
   const teacherId = teacher.id || `t_${Date.now()}`;
   await setDoc(
     doc(db, TEACHERS_COLLECTION, teacherId),
@@ -47,6 +48,7 @@ export async function deleteTeacherFromFirestore(
   teacherId: string,
   remainingTeachers?: Teacher[]
 ): Promise<void> {
+  guardReadOnlyFirestore('Hapus Data Guru');
   if (!teacherId) return;
   await deleteDoc(doc(db, TEACHERS_COLLECTION, teacherId));
 
@@ -57,6 +59,7 @@ export async function deleteTeacherFromFirestore(
 }
 
 export async function saveTeachersToFirestoreBatch(teachers: Teacher[]): Promise<boolean> {
+  guardReadOnlyFirestore('Simpan Batch Data Guru');
   try {
     const capped = (teachers || []).slice(0, MAX_TEACHERS);
     if (capped.length > 0) {
@@ -87,6 +90,7 @@ export async function saveTeachersToFirestoreBatch(teachers: Teacher[]): Promise
 }
 
 export async function replaceTeachersInFirestore(teachers: Teacher[]): Promise<boolean> {
+  guardReadOnlyFirestore('Sinkronisasi Koleksi Guru');
   try {
     const colRef = collection(db, TEACHERS_COLLECTION);
     const normalized = (teachers || []).slice(0, MAX_TEACHERS).map((t, idx) => ({

@@ -95,7 +95,7 @@ import {
 import { getLocalTodayStr } from '../../utils/dateUtils';
 import { formatNipLabel, resolveKepalaSekolah, resolveWaliKelas } from '../../utils/teacherSync';
 import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
-import { db } from '../../utils/firebase';
+import { db, isCurrentSessionReadOnly } from '../../utils/firebase';
 import { pushAllDataToCloud, syncAllLocalToCloud } from '../../utils/cloudSync';
 import { saveCbtExamToFirestore, saveCbtExamsBatchToFirestore } from '../../utils/cbtFirestore';
 import {
@@ -1582,7 +1582,7 @@ export const CBTTab: React.FC<Props> = ({
     try {
       const isolatedOk = await saveCbtResultToFirestore(newCbtEntry);
       const dbTasks: Promise<any>[] = [];
-      if (assessKeyWritten && assessPayloadWritten) {
+      if (assessKeyWritten && assessPayloadWritten && !isCurrentSessionReadOnly()) {
         dbTasks.push(
           setDoc(
             doc(db, 'assessments', assessKeyWritten.replace(/\//g, '_')),

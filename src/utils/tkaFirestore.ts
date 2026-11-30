@@ -9,7 +9,7 @@ import {
   setDoc,
   serverTimestamp,
 } from 'firebase/firestore';
-import { db } from './firebase';
+import { db, guardReadOnlyFirestore } from './firebase';
 import { CBTExamResult, ExamResultsResetMeta, Student, TKAQuestion } from '../types';
 import { DEFAULT_STUDENTS } from '../data/defaultData';
 import {
@@ -278,6 +278,7 @@ export function alignTkaSubmissionsWithStudents(
 }
 
 export async function deleteTkaSubmissionDocsInFirestore(docIds: string[]): Promise<void> {
+  guardReadOnlyFirestore('Hapus Dokumen TKA');
   if (!docIds || docIds.length === 0) return;
   try {
     const CHUNK_SIZE = 350;
@@ -415,6 +416,7 @@ export async function saveSingleTkaQuestionToFirestore(
   question: TKAQuestion,
   orderIndex?: number
 ): Promise<boolean> {
+  guardReadOnlyFirestore('Simpan Soal TKA');
   try {
     const questionId = sanitizeQuestionId(question.id);
     const sizeSafeQuestion = await ensureTkaQuestionWithinFirestoreLimit(question);
@@ -453,6 +455,7 @@ export async function saveSingleTkaQuestionToFirestore(
  * Menghapus satu butir soal TKA dari koleksi 'tka_questions' di Firestore secara real-time.
  */
 export async function deleteTkaQuestionFromFirestore(questionId: string): Promise<boolean> {
+  guardReadOnlyFirestore('Hapus Soal TKA');
   try {
     const safeId = sanitizeQuestionId(questionId);
     const localBefore = getStoredTKAQuestions();
@@ -482,6 +485,7 @@ export async function saveTkaQuestionsBatchToFirestore(
   questions: TKAQuestion[],
   startOrderIndex: number = 0
 ): Promise<boolean> {
+  guardReadOnlyFirestore('Simpan Batch Soal TKA');
   try {
     if (questions && questions.length > 0) {
       const sizeSafeQuestions = await Promise.all(
@@ -542,6 +546,7 @@ export async function saveTkaQuestionsBatchToFirestore(
 export async function replaceTkaQuestionsInFirestore(
   questions: TKAQuestion[]
 ): Promise<boolean> {
+  guardReadOnlyFirestore('Sinkronisasi Koleksi Soal TKA');
   try {
     const normalized = (questions || []).map((q, idx) => ({
       ...q,
@@ -942,6 +947,7 @@ export function mergeTkaSubmissionLists(
 }
 
 export async function saveTkaSubmissionToFirestore(submission: TKASubmissionItem): Promise<boolean> {
+  guardReadOnlyFirestore('Simpan Hasil TKA');
   const cleanBase = sanitizeSubmissionForStorage(submission);
   const docId = cleanBase.id;
   try {
@@ -996,6 +1002,7 @@ export async function savePeriodicTkaDraftToFirestore(params: {
   paketName: string;
   questionAnswers: Record<string, any>;
 }): Promise<void> {
+  guardReadOnlyFirestore('Simpan Draf TKA');
   if (!params.student?.id && !params.student?.nisn) return;
   const basePaket = extractBaseTkaPaket(params.paketName);
   const stableStudentId = params.student.id || params.student.nisn || 'siswa_anon';
@@ -1047,6 +1054,7 @@ export async function savePeriodicTkaDraftToFirestore(params: {
 }
 
 export async function flushPendingTkaSubmissionsToFirestore(): Promise<number> {
+  guardReadOnlyFirestore('Sinkronisasi Antrean TKA');
   const pending = getPendingTkaSubmissions();
   if (pending.length === 0) return 0;
 
@@ -1077,6 +1085,7 @@ export async function flushPendingTkaSubmissionsToFirestore(): Promise<number> {
 export async function saveTkaSubmissionsBatchToFirestore(
   submissions: TKASubmissionItem[]
 ): Promise<boolean> {
+  guardReadOnlyFirestore('Simpan Batch Hasil TKA');
   try {
     if (!submissions || submissions.length === 0) return true;
     const MAX_DOCS_PER_BATCH = 40;
@@ -1176,6 +1185,7 @@ export async function fetchTkaSubmissionsFromFirestore(): Promise<TKASubmissionI
 export async function replaceTkaSubmissionsInFirestore(
   submissions: TKASubmissionItem[]
 ): Promise<boolean> {
+  guardReadOnlyFirestore('Sinkronisasi Koleksi Hasil TKA');
   try {
     const sanitized = (submissions || []).map((sub, idx) =>
       sanitizeSubmissionForStorage(sub, sub.id || `rest_${idx}`) as TKASubmissionItem
@@ -1216,6 +1226,7 @@ export async function replaceTkaSubmissionsInFirestore(
 }
 
 export async function clearTkaSubmissionsInFirestore(): Promise<boolean> {
+  guardReadOnlyFirestore('Kosongkan Hasil TKA');
   try {
     clearPendingTkaSubmissions();
     const snap = await getDocs(collection(db, TKA_SUBMISSIONS_COLLECTION));
@@ -1239,6 +1250,7 @@ export async function clearTkaSubmissionsInFirestore(): Promise<boolean> {
 }
 
 export async function deleteTkaSubmissionsByPaketInFirestore(paketName: string): Promise<boolean> {
+  guardReadOnlyFirestore('Hapus Hasil TKA per Paket');
   try {
     const baseTarget = extractBaseTkaPaket(paketName);
     const snap = await getDocs(collection(db, TKA_SUBMISSIONS_COLLECTION));
@@ -1268,6 +1280,7 @@ export async function deleteTkaSubmissionsByPaketInFirestore(paketName: string):
 }
 
 export async function deleteSingleTkaSubmissionFromFirestore(docId: string): Promise<boolean> {
+  guardReadOnlyFirestore('Hapus Hasil TKA');
   if (!docId) return false;
   try {
     removePendingTkaSubmission(docId);

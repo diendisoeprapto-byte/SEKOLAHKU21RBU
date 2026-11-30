@@ -7,7 +7,7 @@ import {
   onSnapshot,
   serverTimestamp,
 } from 'firebase/firestore';
-import { db } from './firebase';
+import { db, guardReadOnlyFirestore } from './firebase';
 import { SharedKkgItem } from '../types';
 
 export const KKG_COLLECTION = 'shared_kkg_items';
@@ -34,6 +34,7 @@ export function subscribeToSharedKkgItems(callback: (items: SharedKkgItem[]) => 
 }
 
 export async function publishItemToKkgLibrary(item: Omit<SharedKkgItem, 'id' | 'createdAt'>): Promise<boolean> {
+  guardReadOnlyFirestore('Publikasi ke Pustaka KKG');
   const colRef = collection(db, KKG_COLLECTION);
   const itemId = `kkg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
   const ref = doc(colRef, itemId);
@@ -47,6 +48,7 @@ export async function publishItemToKkgLibrary(item: Omit<SharedKkgItem, 'id' | '
 }
 
 export async function removeSharedKkgItem(itemId: string): Promise<boolean> {
+  guardReadOnlyFirestore('Hapus Item Pustaka KKG');
   const ref = doc(db, KKG_COLLECTION, itemId);
   await deleteDoc(ref);
   return true;

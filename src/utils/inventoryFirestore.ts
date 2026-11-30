@@ -8,7 +8,7 @@ import {
   onSnapshot,
   serverTimestamp,
 } from 'firebase/firestore';
-import { db } from './firebase';
+import { db, guardReadOnlyFirestore } from './firebase';
 import { InventoryItem } from '../types';
 import { getActiveSchoolNpsn, SCHOOLS_COLLECTION } from './examAnswerKeyFirestore';
 
@@ -42,6 +42,7 @@ export function subscribeToInventoryItems(npsn: string | undefined, callback: (i
 }
 
 export async function saveInventoryItemToFirestore(item: InventoryItem, npsn?: string): Promise<boolean> {
+  guardReadOnlyFirestore('Simpan Data Sarpras');
   const tenant = getActiveSchoolNpsn(npsn);
   const itemId = item.id || `inv_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
   const ref = doc(db, SCHOOLS_COLLECTION, tenant, INVENTORY_SUBCOLLECTION, itemId);
@@ -60,6 +61,7 @@ export async function saveInventoryItemToFirestore(item: InventoryItem, npsn?: s
 }
 
 export async function deleteInventoryItemFromFirestore(itemId: string, npsn?: string): Promise<boolean> {
+  guardReadOnlyFirestore('Hapus Data Sarpras');
   const tenant = getActiveSchoolNpsn(npsn);
   const ref = doc(db, SCHOOLS_COLLECTION, tenant, INVENTORY_SUBCOLLECTION, itemId);
   await deleteDoc(ref);
@@ -67,6 +69,7 @@ export async function deleteInventoryItemFromFirestore(itemId: string, npsn?: st
 }
 
 export async function saveInventoryBatchToFirestore(items: InventoryItem[], npsn?: string): Promise<boolean> {
+  guardReadOnlyFirestore('Simpan Batch Data Sarpras');
   const tenant = getActiveSchoolNpsn(npsn);
   if (!items || items.length === 0) return true;
   const CHUNK_SIZE = 400;
@@ -126,6 +129,7 @@ export async function saveInventoryRoomsToFirestore(
   rooms: string[],
   npsn?: string
 ): Promise<boolean> {
+  guardReadOnlyFirestore('Simpan Ruang Sarpras');
   const tenant = getActiveSchoolNpsn(npsn);
   const cleanRooms = Array.from(
     new Set(rooms.map((r) => String(r || '').trim()).filter(Boolean))

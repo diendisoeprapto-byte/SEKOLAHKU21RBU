@@ -8,7 +8,7 @@ import {
   getDoc,
   getDocs,
 } from 'firebase/firestore';
-import { db } from './firebase';
+import { db, guardReadOnlyFirestore } from './firebase';
 import { AttendanceRecordItem, saveStoredAttendance } from './storage';
 import { KaldikDay } from '../types';
 
@@ -22,6 +22,7 @@ export const KALDIK_DOC_ID = 'kaldik_days';
 export async function saveSingleAttendanceToFirestore(
   record: AttendanceRecordItem
 ): Promise<boolean> {
+  guardReadOnlyFirestore('Simpan Kehadiran');
   try {
     const docId = record.id || `${record.date}_${record.studentId}`;
     const docRef = doc(db, ATTENDANCE_COLLECTION, docId);
@@ -49,6 +50,7 @@ export async function saveSingleAttendanceToFirestore(
 export async function saveBatchAttendanceToFirestore(
   records: AttendanceRecordItem[]
 ): Promise<boolean> {
+  guardReadOnlyFirestore('Simpan Batch Kehadiran');
   try {
     if (records && records.length > 0) {
       const CHUNK_SIZE = 400;
@@ -91,6 +93,7 @@ export async function saveBatchAttendanceToFirestore(
 export async function replaceAttendanceInFirestore(
   records: AttendanceRecordItem[]
 ): Promise<boolean> {
+  guardReadOnlyFirestore('Sinkronisasi Koleksi Kehadiran');
   try {
     const colRef = collection(db, ATTENDANCE_COLLECTION);
     const normalized = (records || []).map((rec) => ({
@@ -171,6 +174,7 @@ export async function fetchAttendanceFromFirestore(): Promise<Record<string, Att
 export async function deleteAttendanceRecordsFromFirestore(
   recordIds: string[]
 ): Promise<boolean> {
+  guardReadOnlyFirestore('Hapus Data Kehadiran');
   try {
     if (recordIds.length > 0) {
       const CHUNK_SIZE = 400;
@@ -238,6 +242,7 @@ export function subscribeToAttendanceCollection(
  * agar sinkron real-time dengan AbsensiTab & KalenderTab tanpa terhambat ukuran dokumen utama.
  */
 export async function saveKaldikToFirestore(days: KaldikDay[]): Promise<boolean> {
+  guardReadOnlyFirestore('Simpan Kalender Pendidikan');
   try {
     const docRef = doc(db, KALDIK_DOC_COLLECTION, KALDIK_DOC_ID);
     await setDoc(

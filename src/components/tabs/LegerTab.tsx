@@ -1,9 +1,10 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Table, FileSpreadsheet, Printer, TrendingUp, Trophy } from 'lucide-react';
 import { Subject, Student, SchoolProfile } from '../../types';
 import { exportLegerToXLSX } from '../../utils/excel';
 import { getStoredAssessments, getAssessmentCount } from '../../utils/storage';
 import { calculateClassStudentRankings } from '../../utils/rankingHelper';
+import { loadAllFinalGradesForClassFromCloud } from '../../utils/finalGradeFirestore';
 
 interface Props {
   profile: SchoolProfile;
@@ -26,9 +27,26 @@ export const LegerTab: React.FC<Props> = ({
   showToast,
   onOpenZoom,
 }) => {
+  const [finalGradeSyncTick, setFinalGradeSyncTick] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    void loadAllFinalGradesForClassFromCloud(
+      activeYear,
+      activeSemester,
+      activeClass,
+      profile.npsn
+    ).then(() => {
+      if (active) setFinalGradeSyncTick((t) => t + 1);
+    });
+    return () => {
+      active = false;
+    };
+  }, [activeYear, activeSemester, activeClass, profile.npsn]);
+
   const { rankedMap, studentRows, displaySubjects, hasAnyData } = useMemo(() => {
     return calculateClassStudentRankings(students, subjects, activeClass, activeYear, activeSemester);
-  }, [students, subjects, activeClass, activeYear, activeSemester]);
+  }, [students, subjects, activeClass, activeYear, activeSemester, finalGradeSyncTick]);
 
   const handleExportXLSX = () => {
     const dataForExcel = studentRows.map((row, idx) => {

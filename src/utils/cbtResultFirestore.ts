@@ -9,7 +9,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { CBTExamResult, ExamResultsResetMeta } from '../types';
-import { db } from './firebase';
+import { db, guardReadOnlyFirestore } from './firebase';
 import {
   filterExamResultsByResetMeta,
   getStoredCBTResults,
@@ -132,6 +132,7 @@ export function clearPendingCbtResults(): void {
  * dengan exponential backoff (4x percobaan) & antrean fallback offline.
  */
 export async function saveCbtResultToFirestore(result: CBTExamResult): Promise<boolean> {
+  guardReadOnlyFirestore('Simpan Hasil CBT');
   const clean = sanitizeCbtResultPayload({
     ...result,
     statusPengerjaan: 'selesai',
@@ -193,6 +194,7 @@ export async function savePeriodicCbtDraftToFirestore(params: {
   timeLeft: number;
   examStartTimestamp?: number;
 }): Promise<void> {
+  guardReadOnlyFirestore('Simpan Draf CBT');
   if (!params.examId || (!params.studentId && !params.nisn)) return;
   const docId = buildCbtResultDocId(params.examId, params.nisn || params.studentId);
   try {
@@ -223,6 +225,7 @@ export async function savePeriodicCbtDraftToFirestore(params: {
 }
 
 export async function flushPendingCbtResultsToFirestore(): Promise<number> {
+  guardReadOnlyFirestore('Sinkronisasi Antrean Hasil CBT');
   const pending = getPendingCbtResults();
   if (pending.length === 0) return 0;
 
@@ -239,6 +242,7 @@ export async function deleteSingleCbtResultFromFirestore(params: {
   studentId: string;
   nisn?: string;
 }): Promise<boolean> {
+  guardReadOnlyFirestore('Hapus Hasil CBT');
   if (!params.examId) return false;
   const keysToTry = Array.from(
     new Set(
@@ -268,6 +272,7 @@ export async function clearCbtResultsInFirestore(options?: {
   targetPaket?: string;
   targetMapel?: string;
 }): Promise<boolean> {
+  guardReadOnlyFirestore('Kosongkan Hasil CBT');
   try {
     if (!options?.targetPaket && !options?.targetMapel) {
       clearPendingCbtResults();

@@ -6,7 +6,7 @@ import {
   serverTimestamp,
   deleteField,
 } from 'firebase/firestore';
-import { db } from './firebase';
+import { db, guardReadOnlyFirestore, isCurrentSessionReadOnly } from './firebase';
 import {
   SchoolProfile,
   Teacher,
@@ -204,6 +204,7 @@ async function writeChunkedJsonDocs(
   prefix: string,
   dataObj: Record<string, any>
 ): Promise<number> {
+  guardReadOnlyFirestore('Tulis Chunk Data Cloud');
   const jsonStr = JSON.stringify(dataObj || {});
   const totalChunks = Math.max(1, Math.ceil(jsonStr.length / CHUNK_CHAR_LIMIT));
   const writes: Promise<void>[] = [];
@@ -641,6 +642,7 @@ export async function pushAllDataToCloud(
   payload: Partial<CloudSyncPayload>,
   username: string = 'admin'
 ): Promise<boolean> {
+  if (isCurrentSessionReadOnly()) return false;
   try {
     const docRef = doc(db, PRIMARY_DOC_PATH, PRIMARY_DOC_ID);
     const nextVersion = Date.now();
@@ -755,6 +757,7 @@ async function writeCloudBackupDocs(
   backupMap: Record<string, any>,
   username: string
 ): Promise<void> {
+  guardReadOnlyFirestore('Tulis Cadangan Cloud');
   const jsonStr = JSON.stringify(backupMap || {});
   const totalKeys = Object.keys(backupMap || {}).length;
 
@@ -795,6 +798,7 @@ async function pushSnapshotAndPrimaryDocs(
   username: string,
   options?: { restoreVersion?: number }
 ): Promise<number> {
+  guardReadOnlyFirestore('Sinkronisasi Snapshot Cloud');
   const profile = getStoredProfile();
   const teachers = getStoredTeachers();
   const subjects = getStoredSubjects();
@@ -892,6 +896,7 @@ async function pushSnapshotAndPrimaryDocs(
  * serta snapshot chunked untuk seluruh modul) ke cloud Firestore secara aman & real-time.
  */
 export async function syncAllLocalToCloud(username: string = 'admin'): Promise<boolean> {
+  guardReadOnlyFirestore('Sinkronisasi Penuh ke Cloud');
   try {
     const fullBackupMap = collectPersistentLocalBackup();
     await writeCloudBackupDocs(fullBackupMap, username);
@@ -910,10 +915,12 @@ let moduleSyncTimer: ReturnType<typeof setTimeout> | null = null;
  * seperti Penilaian, CBT, TKA, Catatan Wali, Kurikulum, Ekskul, dsb.
  */
 export function scheduleRealtimeModuleSync(username?: string) {
+  if (isCurrentSessionReadOnly()) return;
   if (moduleSyncTimer) {
     clearTimeout(moduleSyncTimer);
   }
   moduleSyncTimer = setTimeout(async () => {
+    if (isCurrentSessionReadOnly()) return;
     try {
       const actor =
         username ||
@@ -949,6 +956,7 @@ export async function restoreBackupJsonToCloudRealtime(
   jsonString: string,
   username: string = 'admin'
 ): Promise<RestoreCloudResult> {
+  guardReadOnlyFirestore('Pulihkan Backup JSON ke Cloud');
   const parsed = JSON.parse(jsonString);
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error('Format file cadangan JSON tidak valid.');
@@ -1457,6 +1465,7 @@ export async function restoreDeletionLogEntryFromLog(
   logId: string,
   actorName: string = 'Admin/Guru'
 ): Promise<{ ok: boolean; category?: 'tka' | 'cbt'; message: string }> {
+  guardReadOnlyFirestore('Pulihkan Log Penghapusan Ujian');
   const logs = getStoredExamDeletionLog();
   const entry = logs.find((item) => item.logId === logId);
   if (!entry) {
@@ -1563,6 +1572,7 @@ export async function recoverDeletedExamDataByStudentId(params: {
   recoveredCbtCount: number;
   studentName?: string;
 }> {
+  guardReadOnlyFirestore('Pulihkan Data Ujian Siswa');
   const rawInputId = (params.studentId || '').trim();
   const category = params.category || 'all';
   const actorName = params.actorName || 'Admin/Guru';

@@ -30,7 +30,7 @@ import {
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { collection, onSnapshot, query, orderBy, deleteDoc, doc, addDoc } from 'firebase/firestore';
-import { db } from '../../utils/firebase';
+import { db, guardReadOnlyFirestore } from '../../utils/firebase';
 import { KebiasaanReportItem, TUJUH_KEBIASAAN_LIST, Student, SchoolProfile, Teacher, KaldikDay, ActiveUser, isReadOnlyRole } from '../../types';
 import { CLASSES_LIST } from '../../utils/storage';
 import { getLocalTodayStr } from '../../utils/dateUtils';
@@ -273,18 +273,28 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
   }, [students, activeYear, activeSemester, todayStr]);
 
   const isMockFallbackActive = !loading && termReports.length === 0 && useMockPreviewFallback;
-  const effectiveTermReports = isMockFallbackActive ? mockPreviewReports : termReports;
+  const effectiveTermReports = useMemo(() => {
+    const base = isMockFallbackActive ? mockPreviewReports : termReports;
+    if (!isWali || !activeUser?.studentData) return base;
+    const childId = activeUser.studentData.id;
+    const childNama = (activeUser.studentData.nama || '').toLowerCase();
+    return base.filter(
+      (item) =>
+        (childId && item.studentId === childId) ||
+        (childNama && item.namaSiswa?.toLowerCase() === childNama)
+    );
+  }, [isMockFallbackActive, mockPreviewReports, termReports, isWali, activeUser]);
 
   // Filtered reports
   const filteredReports = useMemo(() => {
     return effectiveTermReports.filter((item) => {
-      if (selectedClassFilter !== 'Semua Kelas' && item.kelas !== selectedClassFilter) {
+      if (!isWali && selectedClassFilter !== 'Semua Kelas' && item.kelas !== selectedClassFilter) {
         return false;
       }
       if (selectedDateFilter && item.tanggal !== selectedDateFilter) {
         return false;
       }
-      if (searchQuery.trim()) {
+      if (!isWali && searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
         const matchesName = item.namaSiswa.toLowerCase().includes(q);
         const matchesClass = item.kelas.toLowerCase().includes(q);
@@ -292,7 +302,7 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
       }
       return true;
     });
-  }, [effectiveTermReports, selectedClassFilter, selectedDateFilter, searchQuery]);
+  }, [effectiveTermReports, selectedClassFilter, selectedDateFilter, searchQuery, isWali]);
 
   // Statistik Agregat (per semester aktif)
   const isTodayInActiveSemester = isDateInSemester(todayStr, activeYear, activeSemester);
@@ -365,11 +375,20 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
   ]);
 
   const habitsRanked = useMemo(() => {
+    const scopedStudents =
+      isWali && activeUser?.studentData
+        ? students.filter(
+            (s) =>
+              s.id === activeUser.studentData?.id ||
+              (activeUser.studentData?.nisn && s.nisn === activeUser.studentData.nisn) ||
+              s.nama.toLowerCase() === activeUser.studentData?.nama?.toLowerCase()
+          )
+        : students;
     const inputs = buildSevenHabitsEvaluationInputs({
-      students,
+      students: scopedStudents,
       reports: rankingHabitReportsScope,
-      classFilter: selectedClassFilter,
-      searchQuery,
+      classFilter: isWali && activeUser?.studentData?.kelas ? activeUser.studentData.kelas : selectedClassFilter,
+      searchQuery: isWali ? '' : searchQuery,
     });
     return evaluateSevenHabitsRanking(inputs, rankingEffectiveDays, {
       minAvg: rankingThresholds.minHabitAvg,
@@ -378,6 +397,8 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
     });
   }, [
     students,
+    isWali,
+    activeUser,
     rankingHabitReportsScope,
     selectedClassFilter,
     searchQuery,
@@ -427,6 +448,7 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
     setDeleteTargetReportId(null);
 
     try {
+      guardReadOnlyFirestore('Hapus Laporan Kebiasaan');
       await deleteDoc(doc(db, 'laporan_kebiasaan', targetId));
       showToast('Laporan berhasil dihapus dari sistem Firestore!', 'success');
     } catch (err: any) {
@@ -445,6 +467,7 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
     if (termReports.length === 0) return;
     setIsClearing(true);
     try {
+      guardReadOnlyFirestore('Kosongkan Laporan Kebiasaan');
       const deletePromises = termReports.map((r) => {
         if (r.id) {
           return deleteDoc(doc(db, 'laporan_kebiasaan', r.id));
@@ -468,6 +491,7 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
       showToast('Aksi ditolak: Akun dalam Mode Lihat Saja (Read-Only).', 'error');
       return;
     }
+    guardReadOnlyFirestore('Tambah Sampel Laporan Kebiasaan');
     setLoading(true);
     const sampleNames = [
       { nama: 'Ahmad Faiz Pratama', kelas: 'Kelas 6A', skor: 7 },
@@ -781,7 +805,7 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
 
           {/* Action Buttons */}
           <div className="flex flex-wrap items-center gap-2">
-            {termReports.length === 0 && isTodayInActiveSemester && (
+            {!isReadOnly && termReports.length === 0 && isTodayInActiveSemester && (
               <button
                 type="button"
                 onClick={handleSeedSampleData}
@@ -990,17 +1014,20 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
           )}
         </div>
 
-        {/* Filter Bar (Aktif di kedua Tab agar filter kelas/tanggal langsung memperbarui tabel & grafik indikator) */}
+        {/* Filter Bar (Aktif di kedua Tab; dikunci ke data anak untuk wali_murid) */}
         <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 grid grid-cols-1 sm:grid-cols-12 gap-3 items-center text-xs">
           {/* Search by Name */}
           <div className="sm:col-span-5 relative">
             <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
             <input
               type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              value={isWali ? (activeUser?.studentData?.nama || searchQuery) : searchQuery}
+              disabled={isWali}
+              onChange={(e) => {
+                if (!isWali) setSearchQuery(e.target.value);
+              }}
               placeholder="Cari nama siswa atau kelas..."
-              className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-300 bg-white font-medium text-xs text-slate-800 outline-none focus:border-amber-500 shadow-2xs"
+              className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-300 bg-white font-medium text-xs text-slate-800 outline-none focus:border-amber-500 shadow-2xs disabled:bg-slate-100 disabled:text-slate-600"
             />
           </div>
 
@@ -1008,9 +1035,12 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
           <div className="sm:col-span-4 flex items-center gap-2">
             <Filter className="w-3.5 h-3.5 text-slate-500 shrink-0" />
             <select
-              value={selectedClassFilter}
-              onChange={(e) => setSelectedClassFilter(e.target.value)}
-              className="w-full p-2 rounded-xl border border-slate-300 bg-white font-extrabold text-xs text-slate-800 outline-none cursor-pointer focus:border-amber-500 shadow-2xs"
+              value={isWali ? (activeUser?.studentData?.kelas || selectedClassFilter) : selectedClassFilter}
+              disabled={isWali}
+              onChange={(e) => {
+                if (!isWali) setSelectedClassFilter(e.target.value);
+              }}
+              className="w-full p-2 rounded-xl border border-slate-300 bg-white font-extrabold text-xs text-slate-800 outline-none cursor-pointer focus:border-amber-500 shadow-2xs disabled:bg-slate-100 disabled:cursor-not-allowed"
             >
               <option value="Semua Kelas">Semua Kelas (1A - 6B)</option>
               {CLASSES_LIST.map((c) => (
@@ -1083,7 +1113,7 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
                     <tr>
                       <td colSpan={8} className="p-8 text-center text-slate-500 font-medium space-y-2">
                         <p>Belum ada data laporan kebiasaan pada {activeSemester} ({activeYear}).</p>
-                        {isTodayInActiveSemester && (
+                        {!isReadOnly && isTodayInActiveSemester && (
                           <button
                             type="button"
                             onClick={handleSeedSampleData}

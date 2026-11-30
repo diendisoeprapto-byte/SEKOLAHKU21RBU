@@ -22,7 +22,8 @@ import {
   Search,
   Share2,
 } from 'lucide-react';
-import { ActiveUser, SchoolProfile, Student, Subject, Teacher } from '../../types';
+import { ActiveUser, SchoolProfile, Student, Subject, Teacher, isReadOnlyRole } from '../../types';
+import { guardReadOnlyFirestore } from '../../utils/firebase';
 import { isEndiSoepraptoUser } from '../../utils/sarahAttachments';
 import { publishItemToKkgLibrary } from '../../utils/kkgFirestore';
 import { sanitizeInput } from '../../utils/sanitize';
@@ -272,7 +273,7 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
         const alreadySeeded = localStorage.getItem(DOCS_SEEDED_KEY) === 'true';
         if (alreadySeeded) {
           setDocs([]);
-        } else if (!docsInitialSeedTried) {
+        } else if (!docsInitialSeedTried && !isReadOnlyRole(activeUser.role)) {
           docsInitialSeedTried = true;
           localStorage.setItem(DOCS_SEEDED_KEY, 'true');
           setDocs((current) => {
@@ -298,7 +299,7 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
         const alreadySeeded = localStorage.getItem(JOURNALS_SEEDED_KEY) === 'true';
         if (alreadySeeded) {
           setJournals([]);
-        } else if (!journalsInitialSeedTried) {
+        } else if (!journalsInitialSeedTried && !isReadOnlyRole(activeUser.role)) {
           journalsInitialSeedTried = true;
           localStorage.setItem(JOURNALS_SEEDED_KEY, 'true');
           setJournals((current) => {
@@ -352,24 +353,28 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
   }, [remedials, REMEDIAL_KEY]);
 
   // Role & permissions
+  const isReadOnly = isReadOnlyRole(activeUser.role);
   const currentTeacherId = activeUser.username || activeUser.name || 't_current';
   const currentTeacherName = activeUser.name || activeUser.username || 'Guru Pengajar';
   const isEndi =
-    isEndiSoepraptoUser(activeUser) ||
-    currentTeacherName.toLowerCase().includes('endi soeprapto') ||
-    (activeUser.username || '').toLowerCase().includes('endi');
-  const isAdmin = activeUser.role === 'admin';
+    !isReadOnly &&
+    (isEndiSoepraptoUser(activeUser) ||
+      currentTeacherName.toLowerCase().includes('endi soeprapto') ||
+      (activeUser.username || '').toLowerCase().includes('endi'));
+  const isAdmin = !isReadOnly && activeUser.role === 'admin';
   const isHeadmaster =
-    (activeUser.detail || '').toLowerCase().includes('kepala sekolah') ||
-    currentTeacherName.toLowerCase().includes('kepala sekolah');
-  const canSupervise = isAdmin || isHeadmaster || isEndi;
+    !isReadOnly &&
+    ((activeUser.detail || '').toLowerCase().includes('kepala sekolah') ||
+      currentTeacherName.toLowerCase().includes('kepala sekolah'));
+  const canSupervise = !isReadOnly && (isAdmin || isHeadmaster || isEndi);
 
   const canManageDoc = (item: LearningAdminDoc) =>
-    isAdmin ||
-    isHeadmaster ||
-    isEndi ||
-    item.teacherId === currentTeacherId ||
-    item.teacherName === currentTeacherName;
+    !isReadOnly &&
+    (isAdmin ||
+      isHeadmaster ||
+      isEndi ||
+      item.teacherId === currentTeacherId ||
+      item.teacherName === currentTeacherName);
 
   // Scoped by active academic year
   const yearFilteredDocs = useMemo(() => {
@@ -595,6 +600,7 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
 
   // Handle toggle public learning admin
   const handleTogglePublic = () => {
+    if (isReadOnly) return;
     const nextVal = !profile?.isLearningAdminPublic;
     if (onUpdateSchoolProfile) {
       onUpdateSchoolProfile({ isLearningAdminPublic: nextVal });
@@ -609,6 +615,7 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
 
   // Open Create/Edit Document Modal
   const openCreateDocModal = () => {
+    if (isReadOnly) return;
     setEditingDocId(null);
     setDocForm({
       type: 'modul_ajar',
@@ -623,6 +630,7 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
   };
 
   const openEditDocModal = (item: LearningAdminDoc) => {
+    if (isReadOnly) return;
     setEditingDocId(item.id);
     setDocForm({
       type: item.type,
@@ -637,6 +645,11 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
   };
 
   const handleShareDocToKkg = async (item: LearningAdminDoc) => {
+    if (isReadOnly) {
+      showToast('Mode Lihat Saja: tidak dapat membagikan dokumen.', 'error');
+      return;
+    }
+    guardReadOnlyFirestore('Bagikan Dokumen ke KKG');
     setSharingKkgDocId(item.id);
     try {
       await publishItemToKkgLibrary({
@@ -665,6 +678,11 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
   // Save Document (Create or Edit -> Firestore)
   const handleSaveDoc = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isReadOnly) {
+      showToast('Mode Lihat Saja: tidak dapat menyimpan perangkat ajar.', 'error');
+      return;
+    }
+    guardReadOnlyFirestore('Simpan Perangkat Ajar');
     if (!docForm.title.trim()) {
       showToast('Judul dokumen wajib diisi!', 'error');
       return;
@@ -734,6 +752,11 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
   // Delete Document Confirmed -> Firestore + real-time update
   const handleConfirmDeleteDoc = async () => {
     if (!deletingDocTarget) return;
+    if (isReadOnly) {
+      showToast('Mode Lihat Saja: tidak dapat menghapus perangkat ajar.', 'error');
+      return;
+    }
+    guardReadOnlyFirestore('Hapus Perangkat Ajar');
     const target = deletingDocTarget;
     setIsDeletingDoc(true);
     try {
@@ -856,6 +879,11 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
   // Save Journal -> Firestore
   const handleSaveJournal = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isReadOnly) {
+      showToast('Mode Lihat Saja: tidak dapat menyimpan jurnal.', 'error');
+      return;
+    }
+    guardReadOnlyFirestore('Simpan Jurnal Mengajar');
     if (!journalForm.objective.trim()) {
       showToast('Tujuan Pembelajaran (TP) / Materi pokok wajib diisi!', 'error');
       return;
@@ -917,6 +945,11 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
 
   const handleConfirmDeleteJournal = async () => {
     if (!deletingJournalTarget) return;
+    if (isReadOnly) {
+      showToast('Mode Lihat Saja: tidak dapat menghapus jurnal.', 'error');
+      return;
+    }
+    guardReadOnlyFirestore('Hapus Jurnal Mengajar');
     const target = deletingJournalTarget;
     localStorage.setItem(JOURNALS_SEEDED_KEY, 'true');
     setJournals((prev) => prev.filter((j) => j.id !== target.id));
@@ -933,6 +966,11 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
   // Save Remedial -> Firestore
   const handleSaveRemedial = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isReadOnly) {
+      showToast('Mode Lihat Saja: tidak dapat mencatat tindak lanjut.', 'error');
+      return;
+    }
+    guardReadOnlyFirestore('Simpan Remedial');
     if (!remedialForm.studentName.trim() || !remedialForm.description.trim()) {
       showToast('Nama siswa dan keterangan wajib diisi!', 'error');
       return;
@@ -973,6 +1011,8 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
   };
 
   const handleDeleteRemedial = async (id: string) => {
+    if (isReadOnly) return;
+    guardReadOnlyFirestore('Hapus Catatan Remedial');
     setRemedials((prev) => prev.filter((r) => r.id !== id));
     try {
       await deleteStudentRemedialFromFirestore(npsnKey, id);
@@ -984,6 +1024,8 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
 
   // Supervisor verification action -> Firestore
   const handleVerifyDoc = async (docId: string, status: LearningDocStatus) => {
+    if (isReadOnly) return;
+    guardReadOnlyFirestore('Verifikasi Perangkat Ajar');
     const existing = docs.find((d) => d.id === docId);
     if (!existing) return;
     const updatedDoc: LearningAdminDoc = {
@@ -1273,12 +1315,14 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
                   Unggah dan kelola ATP, Prota, Promes, Modul Ajar, dan PPI Inklusi Anda per tahun ajaran ({defaultYear}).
                 </p>
               </div>
-              <button
-                onClick={openCreateDocModal}
-                className="px-5 py-2.5 rounded-2xl bg-rose-600 hover:bg-rose-700 text-white font-display font-bold text-xs flex items-center gap-2 shadow-md cursor-pointer transition active:scale-95 shrink-0"
-              >
-                <Plus className="w-4 h-4" /> Upload Perangkat Ajar
-              </button>
+              {!isReadOnly && (
+                <button
+                  onClick={openCreateDocModal}
+                  className="px-5 py-2.5 rounded-2xl bg-rose-600 hover:bg-rose-700 text-white font-display font-bold text-xs flex items-center gap-2 shadow-md cursor-pointer transition active:scale-95 shrink-0"
+                >
+                  <Plus className="w-4 h-4" /> Upload Perangkat Ajar
+                </button>
+              )}
             </div>
 
             {/* Filter & Search Bar */}
@@ -1414,7 +1458,7 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
                             <Trash2 className="w-3.5 h-3.5" /> Hapus
                           </button>
                         )}
-                        {item.type === 'modul_ajar' && (
+                        {!isReadOnly && item.type === 'modul_ajar' && (
                           <button
                             type="button"
                             disabled={sharingKkgDocId === item.id}
@@ -1464,12 +1508,14 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                <button
-                  onClick={handleOpenAddJournalModal}
-                  className="px-4 py-2.5 rounded-2xl bg-rose-600 hover:bg-rose-700 text-white font-display font-bold text-xs flex items-center gap-2 shadow-sm cursor-pointer"
-                >
-                  <Plus className="w-4 h-4" /> Catat Jurnal Baru
-                </button>
+                {!isReadOnly && (
+                  <button
+                    onClick={handleOpenAddJournalModal}
+                    className="px-4 py-2.5 rounded-2xl bg-rose-600 hover:bg-rose-700 text-white font-display font-bold text-xs flex items-center gap-2 shadow-sm cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" /> Catat Jurnal Baru
+                  </button>
+                )}
                 <button
                   onClick={() => setIsPrintingJournal(true)}
                   className="px-4 py-2.5 rounded-2xl bg-sky-600 hover:bg-sky-700 text-white font-display font-bold text-xs flex items-center gap-2 shadow-sm cursor-pointer"
@@ -1607,7 +1653,7 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
                           </td>
                           <td className="p-4 text-slate-600 max-w-xs">{j.reflection || '-'}</td>
                           <td className="p-4 text-center">
-                            {allowDeleteJournal && (
+                            {!isReadOnly && allowDeleteJournal && (
                               <button
                                 type="button"
                                 onClick={() => setDeletingJournalTarget(j)}
@@ -1641,12 +1687,14 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
                 Catat bimbingan khusus untuk siswa yang memerlukan perhatian akademik maupun karakter.
               </p>
             </div>
-            <button
-              onClick={() => setShowAddRemedialModal(true)}
-              className="px-5 py-2.5 rounded-2xl bg-rose-600 hover:bg-rose-700 text-white font-display font-bold text-xs flex items-center gap-2 shadow-md cursor-pointer shrink-0"
-            >
-              <Plus className="w-4 h-4" /> Catat Tindak Lanjut
-            </button>
+            {!isReadOnly && (
+              <button
+                onClick={() => setShowAddRemedialModal(true)}
+                className="px-5 py-2.5 rounded-2xl bg-rose-600 hover:bg-rose-700 text-white font-display font-bold text-xs flex items-center gap-2 shadow-md cursor-pointer shrink-0"
+              >
+                <Plus className="w-4 h-4" /> Catat Tindak Lanjut
+              </button>
+            )}
           </div>
 
           <div className="bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden">
@@ -1689,7 +1737,7 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
                         <td className="p-4 text-slate-600">{r.description}</td>
                         <td className="p-4 text-slate-800 font-medium">{r.actionTaken || '-'}</td>
                         <td className="p-4 text-center">
-                          {(canSupervise || r.teacherId === currentTeacherId) && (
+                          {!isReadOnly && (canSupervise || r.teacherId === currentTeacherId) && (
                             <button
                               type="button"
                               onClick={() => handleDeleteRemedial(r.id)}
