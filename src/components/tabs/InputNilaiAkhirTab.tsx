@@ -1,0 +1,560 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import { Award, CheckCircle2, Lock, Unlock, Save, RefreshCcw, Info, Sparkles, ShieldCheck } from 'lucide-react';
+import { Student, SchoolProfile, Subject, ActiveUser, hasAdminMenuAccess } from '../../types';
+import { getDefaultSubjectsForGrade, getGradeNumberFromClass } from '../../data/classCurriculumData';
+import { isEndiSoepraptoUser } from '../../utils/sarahAttachments';
+import {
+  FinalGradeItem,
+  FinalGradeLockDoc,
+  loadFinalGradesFromCloud,
+  saveFinalGradeItem,
+  clearFinalGradesForSubjectClass,
+  loadFinalGradeLockStatus,
+  saveFinalGradeLockStatus,
+  subscribeFinalGradeLock,
+} from '../../utils/finalGradeFirestore';
+import { getStoredAssessments, getAssessmentCount } from '../../utils/storage';
+
+interface Props {
+  profile: SchoolProfile;
+  students: Student[];
+  subjects?: Subject[];
+  activeClass: string;
+  activeYear: string;
+  activeSemester: string;
+  activeUser: ActiveUser;
+  showToast: (msg: string, type?: 'success' | 'error') => void;
+}
+
+export const InputNilaiAkhirTab: React.FC<Props> = ({
+  profile,
+  students,
+  subjects = [],
+  activeClass,
+  activeYear,
+  activeSemester,
+  activeUser,
+  showToast,
+}) => {
+  const filteredStudents = useMemo(() => students.filter((s) => s.kelas === activeClass), [students, activeClass]);
+
+  const availableSubjects = useMemo(() => {
+    const grade = getGradeNumberFromClass(activeClass);
+    const defaults = getDefaultSubjectsForGrade(grade, activeClass);
+    const combined = [...defaults];
+    (subjects || []).forEach((s) => {
+      if (!combined.some((d) => d.id === s.id || d.name.toLowerCase() === s.name.toLowerCase())) {
+        combined.push(s);
+      }
+    });
+    return combined;
+  }, [activeClass, subjects]);
+
+  const [selectedSubjectId, setSelectedSubjectId] = useState<string>(availableSubjects[0]?.id || 'pancasila');
+  const [gradesMap, setGradesMap] = useState<Record<string, FinalGradeItem>>({});
+  const [lockDoc, setLockDoc] = useState<FinalGradeLockDoc>({ isLocked: false, updatedBy: '', updatedAt: '' });
+  const [isLoading, setIsLoading] = useState<boolean>(false);
+  const [isSaving, setIsSaving] = useState<boolean>(false);
+
+  // Check lock authority: admin, tata_usaha, or Endi Soeprapto
+  const userDetailLower = (activeUser.detail || '').toLowerCase();
+  const userNameLower = (activeUser.name || '').toLowerCase();
+  const userUsernameLower = (activeUser.username || '').toLowerCase();
+  const canLockUnlock =
+    activeUser.role === 'admin' ||
+    hasAdminMenuAccess(activeUser) ||
+    isEndiSoepraptoUser(activeUser) ||
+    userDetailLower.includes('tata usaha') ||
+    userUsernameLower.includes('tata_usaha') ||
+    userNameLower.includes('endi soeprapto') ||
+    userUsernameLower.includes('endi');
+
+  const selectedSubject = availableSubjects.find((s) => s.id === selectedSubjectId) || availableSubjects[0];
+
+  // Load final grades & lock status
+  useEffect(() => {
+    let active = true;
+    setIsLoading(true);
+    void loadFinalGradesFromCloud(activeYear, activeSemester, activeClass, selectedSubjectId).then((map) => {
+      if (active) {
+        setGradesMap(map);
+        setIsLoading(false);
+      }
+    });
+
+    void loadFinalGradeLockStatus().then((docData) => {
+      if (active) setLockDoc(docData);
+    });
+
+    const unsubLock = subscribeFinalGradeLock(undefined, (newLock) => {
+      if (active) setLockDoc(newLock);
+    });
+
+    return () => {
+      active = false;
+      unsubLock();
+    };
+  }, [activeYear, activeSemester, activeClass, selectedSubjectId]);
+
+  // Ensure local state for each filtered student
+  const studentRows = useMemo(() => {
+    return filteredStudents.map((st) => {
+      const docKey = `${activeYear}_${activeSemester}_${activeClass}_${selectedSubjectId}_${st.id}`;
+      const existing = gradesMap[docKey];
+      return {
+        student: st,
+        docKey,
+        nilaiAkhir: existing?.nilaiAkhir !== undefined ? existing.nilaiAkhir : '',
+        tpTerbaik: existing?.tpTerbaik || [],
+        tpKurang: existing?.tpKurang || [],
+        deskripsiOtomatis: existing?.deskripsiOtomatis || '',
+      };
+    });
+  }, [filteredStudents, gradesMap, activeYear, activeSemester, activeClass, selectedSubjectId]);
+
+  const [rowEdits, setRowEdits] = useState<Record<string, { nilaiAkhir: number | ''; tpTerbaik: number[]; tpKurang: number[] }>>({});
+
+  useEffect(() => {
+    const nextEdits: Record<string, { nilaiAkhir: number | ''; tpTerbaik: number[]; tpKurang: number[] }> = {};
+    studentRows.forEach((r) => {
+      nextEdits[r.student.id] = {
+        nilaiAkhir: r.nilaiAkhir,
+        tpTerbaik: [...r.tpTerbaik],
+        tpKurang: [...r.tpKurang],
+      };
+    });
+    setRowEdits(nextEdits);
+  }, [studentRows]);
+
+  const getTpList = (): string[] => {
+    if (selectedSubject?.tujuanPembelajaran && selectedSubject.tujuanPembelajaran.length > 0) {
+      return selectedSubject.tujuanPembelajaran;
+    }
+    return [
+      'Memahami konsep dasar materi dan mengaplikasikannya dalam kehidupan sehari-hari.',
+      'Menyusun argumen logis, membaca pemahaman, serta menyelesaikan latihan soal secara mandiri.',
+      'Melakukan praktik atau eksperimen terbimbing dengan ketelitian dan tanggung jawab.',
+      'Menunjukkan kerja sama kelompok, kreativitas, dan kedisiplinan dalam menyelesaikan proyek belajar.',
+    ];
+  };
+
+  const tpList = getTpList().slice(0, 4); // TP 1 - TP 4
+
+  const generateAutoDescription = (tpBest: number[], tpWorst: number[]): string => {
+    const bestTexts = tpBest.map((idx) => tpList[idx - 1]).filter(Boolean);
+    const worstTexts = tpWorst.map((idx) => tpList[idx - 1]).filter(Boolean);
+
+    let parts: string[] = [];
+    if (bestTexts.length > 0) {
+      parts.push(`Ananda menunjukkan penguasaan yang sangat baik dalam ${bestTexts.join(', ')}.`);
+    }
+    if (worstTexts.length > 0) {
+      parts.push(`Perlu bimbingan dan penguatan lebih lanjut dalam ${worstTexts.join(', ')}.`);
+    }
+    if (parts.length === 0) {
+      parts.push('Menunjukkan keaktifan dan pemahaman yang baik dalam pencapaian kompetensi semester ini.');
+    }
+    return parts.join(' ');
+  };
+
+  const handleFieldChange = (studentId: string, field: 'nilaiAkhir' | 'tpTerbaik' | 'tpKurang', val: any) => {
+    if (lockDoc.isLocked && !canLockUnlock) {
+      showToast('Form Input Nilai Akhir terkunci oleh Administrator / Tata Usaha.', 'error');
+      return;
+    }
+
+    setRowEdits((prev) => {
+      const current = prev[studentId] || { nilaiAkhir: '', tpTerbaik: [], tpKurang: [] };
+      let nextBest = [...current.tpTerbaik];
+      let nextWorst = [...current.tpKurang];
+
+      if (field === 'tpTerbaik') {
+        const tpNum = Number(val);
+        if (nextBest.includes(tpNum)) {
+          nextBest = nextBest.filter((n) => n !== tpNum);
+        } else {
+          nextBest.push(tpNum);
+          nextWorst = nextWorst.filter((n) => n !== tpNum); // auto uncheck from worst
+        }
+      } else if (field === 'tpKurang') {
+        const tpNum = Number(val);
+        if (nextWorst.includes(tpNum)) {
+          nextWorst = nextWorst.filter((n) => n !== tpNum);
+        } else {
+          nextWorst.push(tpNum);
+          nextBest = nextBest.filter((n) => n !== tpNum); // auto uncheck from best
+        }
+      }
+
+      return {
+        ...prev,
+        [studentId]: {
+          ...current,
+          [field]: field === 'nilaiAkhir' ? (val === '' ? '' : Math.max(0, Math.min(100, Number(val)))) : field === 'tpTerbaik' ? nextBest : nextWorst,
+        },
+      };
+    });
+  };
+
+  const handleSaveAll = async () => {
+    if (lockDoc.isLocked && !canLockUnlock) {
+      showToast('Form Input Nilai Akhir terkunci oleh Administrator / Tata Usaha.', 'error');
+      return;
+    }
+
+    setIsSaving(true);
+    try {
+      const promises: Array<Promise<void>> = [];
+      const nextMap: Record<string, FinalGradeItem> = { ...gradesMap };
+
+      studentRows.forEach((r) => {
+        const edit = rowEdits[r.student.id] || { nilaiAkhir: '', tpTerbaik: [], tpKurang: [] };
+        if (edit.nilaiAkhir === '' && edit.tpTerbaik.length === 0 && edit.tpKurang.length === 0) {
+          return;
+        }
+
+        const desc = generateAutoDescription(edit.tpTerbaik, edit.tpKurang);
+        const item: FinalGradeItem = {
+          id: r.docKey,
+          studentId: r.student.id,
+          className: activeClass,
+          subjectId: selectedSubjectId,
+          academicYear: activeYear,
+          semester: activeSemester,
+          nilaiAkhir: edit.nilaiAkhir,
+          tpTerbaik: edit.tpTerbaik,
+          tpKurang: edit.tpKurang,
+          deskripsiOtomatis: desc,
+          inputMode: 'manual_final',
+          updatedAt: new Date().toISOString(),
+          updatedBy: activeUser.name,
+        };
+
+        nextMap[r.docKey] = item;
+        promises.push(saveFinalGradeItem(item));
+      });
+
+      await Promise.all(promises);
+      setGradesMap(nextMap);
+      showToast('Semua Nilai Akhir Rapor berhasil disimpan dan disinkronkan ke e-Rapor & Leger!', 'success');
+    } catch (err: any) {
+      showToast(`Gagal menyimpan nilai akhir: ${err?.message || 'Kesalahan sistem'}`, 'error');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleResetAll = async () => {
+    if (lockDoc.isLocked && !canLockUnlock) {
+      showToast('Form Input Nilai Akhir terkunci oleh Administrator / Tata Usaha.', 'error');
+      return;
+    }
+    if (!window.confirm(`Kosongkan semua nilai akhir untuk mapel ${selectedSubject?.name} kelas ${activeClass}? Sistem akan kembali menggunakan perhitungan nilai reguler (Sumatif/PTS/PAS).`)) {
+      return;
+    }
+
+    setIsSaving(true);
+    try {
+      await clearFinalGradesForSubjectClass(activeYear, activeSemester, activeClass, selectedSubjectId);
+      setGradesMap({});
+      const resetEdits: Record<string, { nilaiAkhir: number | ''; tpTerbaik: number[]; tpKurang: number[] }> = {};
+      studentRows.forEach((r) => {
+        resetEdits[r.student.id] = { nilaiAkhir: '', tpTerbaik: [], tpKurang: [] };
+      });
+      setRowEdits(resetEdits);
+      showToast('Nilai akhir berhasil dikosongkan. Kembali ke perhitungan reguler.', 'success');
+    } catch (err: any) {
+      showToast(`Gagal mengosongkan nilai: ${err?.message || ''}`, 'error');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleToggleLock = async () => {
+    if (!canLockUnlock) {
+      showToast('Hanya Administrator, Tata Usaha, atau akun Endi Soeprapto yang memiliki otoritas mengunci/membuka nilai akhir.', 'error');
+      return;
+    }
+    const nextLocked = !lockDoc.isLocked;
+    await saveFinalGradeLockStatus(nextLocked, activeUser.name);
+    setLockDoc({ isLocked: nextLocked, updatedBy: activeUser.name, updatedAt: new Date().toISOString() });
+    showToast(nextLocked ? 'Form Input Nilai Akhir BERHASIL DIKUNCI.' : 'Form Input Nilai Akhir DIBUKA KEMBALI.', 'success');
+  };
+
+  return (
+    <section className="space-y-6">
+      {/* Header & Filter Bar */}
+      <div className="bg-white p-6 rounded-3xl shadow-md border border-slate-100 space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-extrabold uppercase bg-indigo-100 text-indigo-800 px-3 py-1 rounded-full">
+                Modul Akademik V5.8.0
+              </span>
+              {lockDoc.isLocked && (
+                <span className="text-xs font-black uppercase bg-rose-100 text-rose-700 px-2.5 py-1 rounded-full flex items-center gap-1">
+                  <Lock className="w-3.5 h-3.5" /> Terkunci
+                </span>
+              )}
+            </div>
+            <h2 className="text-xl font-display font-black text-slate-900 mt-1.5 flex items-center gap-2">
+              <Award className="w-6 h-6 text-indigo-600" /> Input Nilai Akhir Rapor &amp; Tujuan Pembelajaran (TP)
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Input nilai akhir langsung (0–100) dan ceklis TP Terbaik / Kurang untuk menyusun deskripsi rapor e-Rapor &amp; Leger secara instan.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            {canLockUnlock && (
+              <button
+                type="button"
+                onClick={() => void handleToggleLock()}
+                className={`px-4 py-2.5 rounded-xl font-display font-black text-xs flex items-center gap-2 shadow-xs transition cursor-pointer ${
+                  lockDoc.isLocked
+                    ? 'bg-amber-500 hover:bg-amber-600 text-white'
+                    : 'bg-slate-900 hover:bg-slate-800 text-white'
+                }`}
+              >
+                {lockDoc.isLocked ? <Unlock className="w-4 h-4" /> : <Lock className="w-4 h-4" />}
+                <span>{lockDoc.isLocked ? 'Buka Kunci Input' : 'Kunci Input Nilai Akhir'}</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              disabled={isSaving || (lockDoc.isLocked && !canLockUnlock)}
+              onClick={() => void handleSaveAll()}
+              className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-display font-black text-xs flex items-center gap-2 shadow-xs transition cursor-pointer"
+            >
+              <Save className="w-4 h-4" />
+              <span>{isSaving ? 'Menyimpan...' : 'Simpan Semua Nilai Akhir'}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={isSaving || (lockDoc.isLocked && !canLockUnlock)}
+              onClick={() => void handleResetAll()}
+              className="px-3.5 py-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 disabled:opacity-50 text-rose-700 border border-rose-200 font-display font-extrabold text-xs flex items-center gap-1.5 transition cursor-pointer"
+            >
+              <RefreshCcw className="w-3.5 h-3.5" />
+              <span>Kosongkan Nilai</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Filters */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 pt-3 border-t border-slate-100">
+          <div>
+            <label className="block text-[11px] font-extrabold text-slate-600 uppercase mb-1">
+              Mata Pelajaran Aktif
+            </label>
+            <select
+              value={selectedSubjectId}
+              onChange={(e) => setSelectedSubjectId(e.target.value)}
+              className="w-full px-3.5 py-2.5 rounded-xl border-2 border-indigo-200 bg-indigo-50/40 text-xs font-display font-black text-slate-900 outline-none cursor-pointer"
+            >
+              {availableSubjects.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name} ({s.code})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <div className="flex-1">
+              <label className="block text-[11px] font-extrabold text-slate-600 uppercase mb-1">
+                Kelas Aktif
+              </label>
+              <div className="px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-bold text-slate-800">
+                {activeClass}
+              </div>
+            </div>
+            <div className="flex-1">
+              <label className="block text-[11px] font-extrabold text-slate-600 uppercase mb-1">
+                Tahun Ajaran / Semester
+              </label>
+              <div className="px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-bold text-slate-800 truncate">
+                {activeYear} • {activeSemester}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Lock Banner */}
+      {lockDoc.isLocked && (
+        <div className="p-4 rounded-2xl bg-rose-50 border-2 border-rose-200 text-rose-900 text-xs flex items-center justify-between gap-3 shadow-xs">
+          <div className="flex items-center gap-2.5">
+            <Lock className="w-5 h-5 text-rose-600 shrink-0" />
+            <div>
+              <span className="font-display font-black">Status Rapor Dikunci:</span> Form input nilai akhir dikunci oleh {lockDoc.updatedBy || 'Administrator'}. Guru lain hanya dapat melihat data.
+            </div>
+          </div>
+          {!canLockUnlock && (
+            <span className="text-[11px] font-bold bg-white px-3 py-1 rounded-xl border border-rose-200 text-rose-700">
+              Mode Lihat Saja
+            </span>
+          )}
+        </div>
+      )}
+
+      {/* Panel Referensi TP */}
+      <div className="bg-gradient-to-br from-indigo-900 to-slate-900 text-white p-5 rounded-3xl shadow-md space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="font-display font-black text-sm text-indigo-200 flex items-center gap-2">
+            <Sparkles className="w-4 h-4 text-amber-300" /> Referensi Tujuan Pembelajaran (TP 1 – TP 4) • {selectedSubject?.name}
+          </h3>
+          <span className="text-[10px] font-mono text-indigo-300 bg-indigo-950 px-2.5 py-0.5 rounded-full">
+            Kktp: {selectedSubject?.kktp || 75}
+          </span>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+          {tpList.map((tpText, idx) => (
+            <div key={idx} className="p-3 rounded-2xl bg-white/10 border border-white/15 space-y-1">
+              <div className="font-display font-black text-xs text-amber-300">TP {idx + 1}</div>
+              <p className="text-[11px] text-slate-200 leading-snug line-clamp-3">{tpText}</p>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Student Input Table */}
+      <div className="bg-white rounded-3xl shadow-md border border-slate-100 overflow-hidden">
+        <div className="p-5 border-b border-slate-100 flex items-center justify-between gap-3">
+          <h3 className="font-display font-black text-base text-slate-800">
+            Daftar Peserta Didik ({filteredStudents.length} Siswa) • {activeClass}
+          </h3>
+          <span className="text-xs font-bold text-slate-500">
+            Mapel: {selectedSubject?.name}
+          </span>
+        </div>
+
+        {isLoading ? (
+          <div className="p-12 text-center text-slate-500 text-sm font-bold">Memuat data nilai akhir...</div>
+        ) : studentRows.length === 0 ? (
+          <div className="p-12 text-center text-slate-500 text-sm font-bold">Tidak ada siswa terdaftar di kelas {activeClass}.</div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-200 text-slate-700 font-display font-black">
+                  <th className="p-3.5 text-center w-12">No</th>
+                  <th className="p-3.5 min-w-[180px]">Nama Siswa &amp; NISN</th>
+                  <th className="p-3.5 text-center w-36">Nilai Akhir (0–100)</th>
+                  <th className="p-3.5 min-w-[200px]">Ceklis TP Terbaik (Pilih TP)</th>
+                  <th className="p-3.5 min-w-[200px]">Ceklis TP Kurang (Pilih TP)</th>
+                  <th className="p-3.5 min-w-[240px]">Pratinjau Deskripsi Otomatis</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {studentRows.map((row, index) => {
+                  const edit = rowEdits[row.student.id] || { nilaiAkhir: '', tpTerbaik: [], tpKurang: [] };
+                  const previewDesc = generateAutoDescription(edit.tpTerbaik, edit.tpKurang);
+
+                  // Check regular assessment status
+                  const assessmentKey = `${activeYear}_${activeSemester}_${activeClass}_${selectedSubjectId}`;
+                  const regData = getStoredAssessments(assessmentKey)[row.student.id];
+                  const hasRegScore = regData && (regData.asts > 0 || regData.asas > 0 || Object.keys(regData.sumatif || {}).length > 0);
+
+                  return (
+                    <tr key={row.student.id} className="hover:bg-slate-50/70 transition">
+                      <td className="p-3.5 text-center font-bold text-slate-500">{index + 1}</td>
+                      <td className="p-3.5">
+                        <div className="font-display font-black text-slate-900">{row.student.nama}</div>
+                        <div className="text-[11px] text-slate-500 font-mono">NISN: {row.student.nisn || '-'}</div>
+                        <div className="mt-1">
+                          {hasRegScore ? (
+                            <span className="inline-block px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                              Reguler Tersedia
+                            </span>
+                          ) : (
+                            <span className="inline-block px-2 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-bold">
+                              Reguler Kosong
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="p-3.5 text-center">
+                        <input
+                          type="number"
+                          min="0"
+                          max="100"
+                          disabled={lockDoc.isLocked && !canLockUnlock}
+                          value={edit.nilaiAkhir}
+                          onChange={(e) => handleFieldChange(row.student.id, 'nilaiAkhir', e.target.value)}
+                          placeholder="Kosong"
+                          className="w-24 text-center px-3 py-2 rounded-xl border-2 border-slate-300 focus:border-indigo-600 font-display font-black text-sm text-slate-900 outline-none disabled:bg-slate-100"
+                        />
+                      </td>
+                      <td className="p-3.5">
+                        <div className="flex flex-wrap gap-1.5">
+                          {tpList.map((_, tpIdx) => {
+                            const tpNum = tpIdx + 1;
+                            const isChecked = edit.tpTerbaik.includes(tpNum);
+                            return (
+                              <label
+                                key={tpNum}
+                                className={`px-2 py-1 rounded-lg border text-[11px] font-bold flex items-center gap-1 cursor-pointer select-none transition ${
+                                  isChecked
+                                    ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
+                                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                                }`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  disabled={lockDoc.isLocked && !canLockUnlock}
+                                  checked={isChecked}
+                                  onChange={() => handleFieldChange(row.student.id, 'tpTerbaik', tpNum)}
+                                  className="hidden"
+                                />
+                                <span>TP {tpNum}</span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </td>
+                      <td className="p-3.5">
+                        <div className="flex flex-wrap gap-1.5">
+                          {tpList.map((_, tpIdx) => {
+                            const tpNum = tpIdx + 1;
+                            const isChecked = edit.tpKurang.includes(tpNum);
+                            return (
+                              <label
+                                key={tpNum}
+                                className={`px-2 py-1 rounded-lg border text-[11px] font-bold flex items-center gap-1 cursor-pointer select-none transition ${
+                                  isChecked
+                                    ? 'bg-amber-600 text-white border-amber-600 shadow-2xs'
+                                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                                }`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  disabled={lockDoc.isLocked && !canLockUnlock}
+                                  checked={isChecked}
+                                  onChange={() => handleFieldChange(row.student.id, 'tpKurang', tpNum)}
+                                  className="hidden"
+                                />
+                                <span>TP {tpNum}</span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </td>
+                      <td className="p-3.5">
+                        <p className="text-[11px] text-slate-600 italic bg-slate-50 p-2.5 rounded-xl border border-slate-200/80 leading-relaxed">
+                          "{previewDesc}"
+                        </p>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+};

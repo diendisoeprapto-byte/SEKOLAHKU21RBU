@@ -1,6 +1,7 @@
 import { Student, Subject } from '../types';
 import { getStoredAssessments, getAssessmentCount } from './storage';
 import { getGradeNumberFromClass } from '../data/classCurriculumData';
+import { getStoredFinalGradesMap, getFinalGradeDocId } from './finalGradeFirestore';
 
 export interface StudentRankResult {
   student: Student;
@@ -84,28 +85,38 @@ export function calculateClassStudentRankings(
 
       let naRapor = 0;
       if (matchedSubject) {
-        const key = `${activeYear}_${activeSemester}_${activeClass}_${matchedSubject.id}`;
-        const assessmentData = getStoredAssessments(key);
-        const count = getAssessmentCount(key);
-        const studentGrade = assessmentData[s.id];
+        const finalGradesStore = getStoredFinalGradesMap();
+        const fgKey = getFinalGradeDocId(activeYear, activeSemester, activeClass, matchedSubject.id, s.id);
+        const fgItem = finalGradesStore[fgKey];
 
-        if (studentGrade) {
-          let totalAs = 0;
-          const kktp = matchedSubject.kktp || 75;
-          for (let i = 1; i <= count; i++) {
-            const pure = studentGrade.sumatif?.[i] ?? 0;
-            const rem = studentGrade.remedial?.[i] ?? 0;
-            const effective = rem > 0 ? Math.max(pure, Math.min(rem, kktp)) : pure;
-            totalAs += effective;
-          }
-          const avgAs = count > 0 ? totalAs / count : 0;
-          const asts = studentGrade.asts || 0;
-          const asas = studentGrade.asas || 0;
-          if (avgAs > 0 || asts > 0 || asas > 0) {
-            naRapor = Math.round((2 * avgAs + asts + asas) / 4);
-            if (naRapor > 0) {
-              hasAnyData = true;
-              gradedSubjectCount++;
+        if (fgItem && fgItem.nilaiAkhir !== '' && fgItem.nilaiAkhir !== undefined && fgItem.nilaiAkhir !== null) {
+          naRapor = Number(fgItem.nilaiAkhir);
+          hasAnyData = true;
+          gradedSubjectCount++;
+        } else {
+          const key = `${activeYear}_${activeSemester}_${activeClass}_${matchedSubject.id}`;
+          const assessmentData = getStoredAssessments(key);
+          const count = getAssessmentCount(key);
+          const studentGrade = assessmentData[s.id];
+
+          if (studentGrade) {
+            let totalAs = 0;
+            const kktp = matchedSubject.kktp || 75;
+            for (let i = 1; i <= count; i++) {
+              const pure = studentGrade.sumatif?.[i] ?? 0;
+              const rem = studentGrade.remedial?.[i] ?? 0;
+              const effective = rem > 0 ? Math.max(pure, Math.min(rem, kktp)) : pure;
+              totalAs += effective;
+            }
+            const avgAs = count > 0 ? totalAs / count : 0;
+            const asts = studentGrade.asts || 0;
+            const asas = studentGrade.asas || 0;
+            if (avgAs > 0 || asts > 0 || asas > 0) {
+              naRapor = Math.round((2 * avgAs + asts + asas) / 4);
+              if (naRapor > 0) {
+                hasAnyData = true;
+                gradedSubjectCount++;
+              }
             }
           }
         }

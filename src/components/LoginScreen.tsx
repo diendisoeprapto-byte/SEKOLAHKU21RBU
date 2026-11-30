@@ -50,7 +50,7 @@ interface Props {
   onLogoSecretClick?: () => void;
 }
 
-type LoginRoleTab = 'siswa' | 'guru' | 'wali_murid' | 'admin';
+type LoginRoleTab = 'siswa' | 'guru' | 'wali_murid' | 'admin' | 'guest';
 
 const REMEMBER_LOGIN_STORAGE_KEY = 'serbu21_remember_login_v1';
 
@@ -202,6 +202,18 @@ export const LoginScreen: React.FC<Props> = ({
     e.preventDefault();
     setLoginError('');
 
+    if (selectedRole === 'guest') {
+      onLoginSuccess({
+        role: 'guest',
+        username: 'guest',
+        name: 'Tamu Pengunjung',
+        detail: 'Akses Lihat Saja (Read-Only) • SERBU 21',
+        fotoUrl: profile.logoSekolahUrl || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150',
+      });
+      showToast('Berhasil masuk sebagai Tamu (Read-Only)!', 'success');
+      return;
+    }
+
     const u = username.trim().toLowerCase();
     const p = password.trim();
 
@@ -335,7 +347,7 @@ export const LoginScreen: React.FC<Props> = ({
         persistRememberPreference(rememberMe, username, selectedRole);
         const isWali = selectedRole === 'wali_murid';
         onLoginSuccess({
-          role: 'siswa',
+          role: isWali ? 'wali_murid' : 'siswa',
           username: validStudent.username,
           name: validStudent.nama,
           detail: isWali
@@ -619,6 +631,30 @@ export const LoginScreen: React.FC<Props> = ({
             >
               <span>Masuk ke Sistem</span>
               <ArrowRight className="w-4 h-4" />
+            </button>
+
+            <div className="relative flex py-1 items-center">
+              <div className="flex-grow border-t border-slate-200" />
+              <span className="flex-shrink mx-3 text-slate-400 text-[10px] font-black uppercase tracking-wider">Akses Publik</span>
+              <div className="flex-grow border-t border-slate-200" />
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                onLoginSuccess({
+                  role: 'guest',
+                  username: 'guest',
+                  name: 'Tamu Pengunjung',
+                  detail: 'Akses Lihat Saja (Read-Only) • SERBU 21',
+                  fotoUrl: profile.logoSekolahUrl || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150',
+                });
+                showToast('Selamat datang! Masuk sebagai Tamu (Mode Lihat Saja)', 'success');
+              }}
+              className="w-full bg-slate-100 hover:bg-slate-200 text-slate-700 hover:text-slate-900 font-display font-extrabold py-2.5 rounded-xl border border-slate-300 transition flex items-center justify-center gap-2 text-xs sm:text-sm cursor-pointer shadow-2xs"
+            >
+              <Eye className="w-4 h-4 text-slate-500" />
+              <span>Masuk sebagai Tamu</span>
             </button>
           </form>
         </div>

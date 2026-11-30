@@ -101,6 +101,7 @@ export type TabId =
   | 'pustaka-kkg'
   | 'asisten-sarah'
   | 'administrasi-pembelajaran'
+  | 'input-nilai-akhir'
   | 'tema-dinamis'
   | 'super-access-endi';
 
@@ -264,7 +265,7 @@ export const Sidebar: React.FC<Props> = ({
           )}
         </div>
 
-        {/* Quick Access: Asisten SARAH (di atas Cari Menu, di bawah Nama User; dihilangkan saat siswa ujian CBT/TKA) */}
+        {/* Quick Access: Asisten SARAH (dihilangkan untuk siswa ujian, guest, dan wali_murid) */}
         {isStudent ? (
           !isStudentTakingExam && (
             <button
@@ -282,33 +283,35 @@ export const Sidebar: React.FC<Props> = ({
             </button>
           )
         ) : (
-          <button
-            type="button"
-            onClick={() => onSelectTab('asisten-sarah')}
-            className={`w-full px-4 py-3 rounded-2xl font-display font-extrabold text-xs sm:text-sm flex items-center justify-between gap-2 text-left transition border-2 cursor-pointer ${
-              activeTab === 'asisten-sarah'
-                ? 'bg-slate-950 text-white border-slate-800 shadow-md ring-2 ring-indigo-500/40'
-                : 'bg-white dark:bg-slate-900/80 text-slate-900 dark:text-slate-100 border-indigo-200/80 dark:border-indigo-900/60 hover:bg-indigo-50/50 dark:hover:bg-indigo-950/40 shadow-2xs'
-            }`}
-          >
-            <span className="flex items-center gap-2.5 min-w-0">
-              <Sparkles
-                className={`w-5 h-5 shrink-0 ${
-                  activeTab === 'asisten-sarah' ? 'text-amber-300' : 'text-indigo-600 dark:text-indigo-400'
-                }`}
-              />
-              <span className="truncate font-black tracking-wide">Asisten SARAH (AI)</span>
-            </span>
-            <span
-              className={`text-[9px] font-black uppercase px-2 py-0.5 rounded-full shrink-0 ${
+          activeUser.role !== 'guest' && activeUser.role !== 'wali_murid' && (
+            <button
+              type="button"
+              onClick={() => onSelectTab('asisten-sarah')}
+              className={`w-full px-4 py-3 rounded-2xl font-display font-extrabold text-xs sm:text-sm flex items-center justify-between gap-2 text-left transition border-2 cursor-pointer ${
                 activeTab === 'asisten-sarah'
-                  ? 'bg-indigo-600 text-white'
-                  : 'bg-indigo-100 dark:bg-indigo-950 text-indigo-800 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800'
+                  ? 'bg-slate-950 text-white border-slate-800 shadow-md ring-2 ring-indigo-500/40'
+                  : 'bg-white dark:bg-slate-900/80 text-slate-900 dark:text-slate-100 border-indigo-200/80 dark:border-indigo-900/60 hover:bg-indigo-50/50 dark:hover:bg-indigo-950/40 shadow-2xs'
               }`}
             >
-              AI
-            </span>
-          </button>
+              <span className="flex items-center gap-2.5 min-w-0">
+                <Sparkles
+                  className={`w-5 h-5 shrink-0 ${
+                    activeTab === 'asisten-sarah' ? 'text-amber-300' : 'text-indigo-600 dark:text-indigo-400'
+                  }`}
+                />
+                <span className="truncate font-black tracking-wide">Asisten SARAH (AI)</span>
+              </span>
+              <span
+                className={`text-[9px] font-black uppercase px-2 py-0.5 rounded-full shrink-0 ${
+                  activeTab === 'asisten-sarah'
+                    ? 'bg-indigo-600 text-white'
+                    : 'bg-indigo-100 dark:bg-indigo-950 text-indigo-800 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800'
+                }`}
+              >
+                AI
+              </span>
+            </button>
+          )
         )}
 
         {/* Search */}
@@ -323,7 +326,7 @@ export const Sidebar: React.FC<Props> = ({
           />
         </div>
 
-        {/* Student Navigation */}
+        {/* Navigation by Role */}
         {isStudent ? (
           <nav className="space-y-1.5">
             <button
@@ -449,6 +452,118 @@ export const Sidebar: React.FC<Props> = ({
                 <span>Administrasi Pembelajaran</span>
               </button>
             )}
+          </nav>
+        ) : activeUser.role === 'guest' ? (
+          <nav className="space-y-1.5">
+            <button
+              onClick={() => onSelectTab('dashboard')}
+              className={`w-full px-4 py-3 rounded-2xl font-display font-extrabold text-xs sm:text-sm flex items-center gap-3 text-left transition ${
+                activeTab === 'dashboard'
+                  ? 'bg-gradient-to-r from-rose-600 to-rose-700 text-white shadow-md'
+                  : 'text-slate-700 hover:bg-rose-50'
+              }`}
+            >
+              <Home className="w-5 h-5 text-rose-500" />
+              <span>Beranda Tamu (Dashboard)</span>
+            </button>
+
+            <button
+              onClick={() => onSelectTab('laporan-absensi')}
+              className={`w-full px-4 py-3 rounded-2xl font-display font-extrabold text-xs sm:text-sm flex items-center gap-3 text-left transition ${
+                activeTab === 'laporan-absensi'
+                  ? 'bg-gradient-to-r from-sky-600 to-sky-700 text-white shadow-md'
+                  : 'text-slate-700 hover:bg-sky-50'
+              }`}
+            >
+              <PieChart className="w-5 h-5 text-sky-500" />
+              <span>Laporan Kehadiran</span>
+            </button>
+
+            <button
+              onClick={() => onSelectTab('cp')}
+              className={`w-full px-4 py-3 rounded-2xl font-display font-extrabold text-xs sm:text-sm flex items-center gap-3 text-left transition ${
+                activeTab === 'cp' || activeTab === 'tp' || activeTab === 'kktp'
+                  ? 'bg-gradient-to-r from-amber-600 to-amber-700 text-white shadow-md'
+                  : 'text-slate-700 hover:bg-amber-50'
+              }`}
+            >
+              <Compass className="w-5 h-5 text-amber-500" />
+              <span>Kurikulum &amp; Perangkat</span>
+            </button>
+
+            <button
+              onClick={() => onSelectTab('administrasi-pembelajaran')}
+              className={`w-full px-4 py-3 rounded-2xl font-display font-extrabold text-xs sm:text-sm flex items-center gap-3 text-left transition ${
+                activeTab === 'administrasi-pembelajaran'
+                  ? 'bg-gradient-to-r from-rose-600 to-amber-600 text-white shadow-md'
+                  : 'text-slate-700 hover:bg-rose-50'
+              }`}
+            >
+              <BookOpen className="w-5 h-5 text-rose-600" />
+              <span>Administrasi Pembelajaran</span>
+            </button>
+
+            <button
+              onClick={() => onSelectTab('media-ajar')}
+              className={`w-full px-4 py-3 rounded-2xl font-display font-extrabold text-xs sm:text-sm flex items-center gap-3 text-left transition ${
+                activeTab === 'media-ajar'
+                  ? 'bg-gradient-to-r from-rose-600 to-rose-700 text-white shadow-md'
+                  : 'text-slate-700 hover:bg-rose-50'
+              }`}
+            >
+              <Presentation className="w-5 h-5 text-rose-600" />
+              <span>Bank Media Ajar (PPT)</span>
+            </button>
+          </nav>
+        ) : activeUser.role === 'wali_murid' ? (
+          <nav className="space-y-1.5">
+            <button
+              onClick={() => onSelectTab('rapor')}
+              className={`w-full px-4 py-3 rounded-2xl font-display font-extrabold text-xs sm:text-sm flex items-center gap-3 text-left transition ${
+                activeTab === 'rapor'
+                  ? 'bg-gradient-to-r from-emerald-600 to-teal-600 text-white shadow-md'
+                  : 'text-slate-700 hover:bg-emerald-50'
+              }`}
+            >
+              <Award className="w-5 h-5 text-emerald-600" />
+              <span>e-Rapor Anak</span>
+            </button>
+
+            <button
+              onClick={() => onSelectTab('hasil-tka')}
+              className={`w-full px-4 py-3 rounded-2xl font-display font-extrabold text-xs sm:text-sm flex items-center gap-3 text-left transition ${
+                activeTab === 'hasil-tka' || activeTab === 'analisis-tka'
+                  ? 'bg-gradient-to-r from-purple-600 to-indigo-600 text-white shadow-md'
+                  : 'text-slate-700 hover:bg-purple-50'
+              }`}
+            >
+              <Sparkles className="w-5 h-5 text-purple-600" />
+              <span>Progres Nilai TKA</span>
+            </button>
+
+            <button
+              onClick={() => onSelectTab('manajemen-asaj')}
+              className={`w-full px-4 py-3 rounded-2xl font-display font-extrabold text-xs sm:text-sm flex items-center gap-3 text-left transition ${
+                activeTab === 'manajemen-asaj'
+                  ? 'bg-gradient-to-r from-teal-600 to-emerald-600 text-white shadow-md'
+                  : 'text-slate-700 hover:bg-teal-50'
+              }`}
+            >
+              <GraduationCap className="w-5 h-5 text-teal-600" />
+              <span>Pengumuman Kelulusan</span>
+            </button>
+
+            <button
+              onClick={() => onSelectTab('laporan-kebiasaan')}
+              className={`w-full px-4 py-3 rounded-2xl font-display font-extrabold text-xs sm:text-sm flex items-center gap-3 text-left transition ${
+                activeTab === 'laporan-kebiasaan'
+                  ? 'bg-gradient-to-r from-amber-500 to-orange-600 text-white shadow-md'
+                  : 'text-slate-700 hover:bg-amber-50'
+              }`}
+            >
+              <HeartHandshake className="w-5 h-5 text-amber-500" />
+              <span>Laporan 7 Kebiasaan Anak</span>
+            </button>
           </nav>
         ) : (
           /* Admin / Guru Navigation */
@@ -865,6 +980,19 @@ export const Sidebar: React.FC<Props> = ({
                     >
                       <GraduationCap className="w-4 h-4" />
                       <span>Manajemen ASAJ</span>
+                    </button>
+                  )}
+                  {(!searchQuery || 'input nilai akhir rapor tp terbaik kurang'.includes(searchQuery)) && (
+                    <button
+                      onClick={() => onSelectTab('input-nilai-akhir')}
+                      className={`w-full px-3 py-2 rounded-xl font-display font-extrabold text-xs flex items-center gap-2.5 text-left transition ${
+                        activeTab === 'input-nilai-akhir'
+                          ? 'bg-emerald-600 text-white shadow-xs'
+                          : 'text-slate-700 hover:bg-emerald-50'
+                      }`}
+                    >
+                      <Edit3 className="w-4 h-4 text-amber-300" />
+                      <span>Input Nilai Akhir Rapor</span>
                     </button>
                   )}
                 </div>

@@ -1,12 +1,13 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { Printer, UserCheck, FileText, Info } from 'lucide-react';
-import { Student, SchoolProfile, Teacher, Subject, AttendanceRecord } from '../../types';
+import { Student, SchoolProfile, Teacher, Subject, AttendanceRecord, ActiveUser } from '../../types';
 import { getStoredReportNotesForTerm, getStoredAssessments, getAssessmentCount } from '../../utils/storage';
 import { getGradeNumberFromClass } from '../../data/classCurriculumData';
 import { getStoredPenilaianEkskul } from './PenilaianEkskulTab';
 import { getCatatanWaliOtomatisByRank } from './CatatanWaliTab';
 import { formatNipLabel, resolveKepalaSekolah, resolveWaliKelas } from '../../utils/teacherSync';
 import { isDateInSemester, isSemesterOneLabel } from '../../utils/semesterUtils';
+import { getEffectiveSubjectGrade } from '../../utils/finalGradeFirestore';
 
 interface Props {
   profile: SchoolProfile;
@@ -17,6 +18,7 @@ interface Props {
   activeYear: string;
   activeSemester: string;
   attendanceRecords?: Record<string, AttendanceRecord>;
+  activeUser?: ActiveUser;
   showToast: (msg: string, type?: 'success' | 'error') => void;
 }
 
@@ -29,17 +31,26 @@ export const ERaporTab: React.FC<Props> = ({
   activeYear,
   activeSemester,
   attendanceRecords = {},
+  activeUser,
 }) => {
+  const isWali = activeUser?.role === 'wali_murid';
   const filteredStudents = students.filter((s) => s.kelas === activeClass);
-  const [selectedStudentId, setSelectedStudentId] = useState<string>(filteredStudents[0]?.id || '');
+  const [selectedStudentId, setSelectedStudentId] = useState<string>(() => {
+    if (isWali && activeUser?.studentData?.id) return activeUser.studentData.id;
+    return filteredStudents[0]?.id || '';
+  });
   const [paperSize, setPaperSize] = useState<'A4' | 'F4'>('A4');
   const [withKop, setWithKop] = useState(true);
 
   useEffect(() => {
+    if (isWali && activeUser?.studentData?.id) {
+      setSelectedStudentId(activeUser.studentData.id);
+      return;
+    }
     if (filteredStudents.length > 0 && !filteredStudents.some((s) => s.id === selectedStudentId)) {
       setSelectedStudentId(filteredStudents[0].id);
     }
-  }, [activeClass, filteredStudents, selectedStudentId]);
+  }, [activeClass, filteredStudents, selectedStudentId, isWali, activeUser]);
 
   const student = filteredStudents.find((s) => s.id === selectedStudentId) || filteredStudents[0];
   const wali = resolveWaliKelas(teachers, activeClass);
@@ -102,6 +113,7 @@ export const ERaporTab: React.FC<Props> = ({
     return baseList.map((item) => {
       let finalScore = 0;
       let dynamicCap = 'Belum ada nilai dan deskripsi capaian kompetensi untuk semester ini.';
+      let gradeSource: 'final_grade' | 'regular' | 'none' = 'none';
 
       if (subjects && student) {
         const matched = subjects.find(
@@ -114,56 +126,18 @@ export const ERaporTab: React.FC<Props> = ({
         );
 
         if (matched) {
-          const key = `${activeYear}_${activeSemester}_${activeClass}_${matched.id}`;
-          const assessmentData = getStoredAssessments(key);
-          const count = getAssessmentCount(key);
-          const grade = assessmentData[student.id];
-
-          if (grade) {
-            let totalAs = 0;
-            const kktp = matched.kktp || 75;
-            let highestScore = -1;
-            let highestTpText = '';
-            let lowestScore = 999;
-            let lowestTpText = '';
-
-            for (let i = 1; i <= count; i++) {
-              const pure = grade.sumatif?.[i] ?? 0;
-              const rem = grade.remedial?.[i] ?? 0;
-              const effective = rem > 0 ? Math.max(pure, Math.min(rem, kktp)) : pure;
-              totalAs += effective;
-
-              const tpText = matched.tujuanPembelajaran?.[i - 1] || `tujuan pembelajaran ke-${i}`;
-              if (effective > highestScore) {
-                highestScore = effective;
-                highestTpText = tpText;
-              }
-              if (effective > 0 && effective < lowestScore) {
-                lowestScore = effective;
-                lowestTpText = tpText;
-              }
-            }
-            const avgAs = count > 0 ? totalAs / count : 0;
-            const asts = grade.asts || 0;
-            const asas = grade.asas || 0;
-            if (avgAs > 0 || asts > 0 || asas > 0) {
-              finalScore = Math.round((2 * avgAs + asts + asas) / 4);
-
-              if (highestScore >= 80 && lowestScore > 0 && lowestScore < kktp && highestTpText && lowestTpText) {
-                dynamicCap = `Menunjukkan penguasaan yang sangat baik dalam ${highestTpText}. Perlu bimbingan dan peningkatan dalam ${lowestTpText}.`;
-              } else if (highestScore >= 75 && highestTpText) {
-                dynamicCap = `Menunjukkan penguasaan yang sangat baik dalam ${highestTpText}, serta mampu menyelesaikan tugas dengan disiplin.`;
-              } else if (lowestScore > 0 && lowestScore < kktp && lowestTpText) {
-                dynamicCap = `Cukup menguasai materi pembelajaran, namun perlu bimbingan lebih lanjut dalam ${lowestTpText}.`;
-              } else if (matched.tujuanPembelajaran && matched.tujuanPembelajaran.length > 0) {
-                dynamicCap = `Menunjukkan penguasaan yang baik dalam ${matched.tujuanPembelajaran[0]}.`;
-              } else if (matched.description) {
-                dynamicCap = `Menunjukkan pemahaman yang baik sesuai Capaian Pembelajaran: ${matched.description}`;
-              } else {
-                dynamicCap = item.cap;
-              }
-            }
-          }
+          const eff = getEffectiveSubjectGrade(
+            student.id,
+            matched.id,
+            activeClass,
+            activeYear,
+            activeSemester,
+            matched,
+            item.cap
+          );
+          finalScore = eff.finalScore;
+          dynamicCap = eff.description;
+          gradeSource = eff.source;
         }
       }
 
@@ -171,6 +145,7 @@ export const ERaporTab: React.FC<Props> = ({
         name: item.name,
         score: finalScore,
         cap: dynamicCap,
+        source: gradeSource,
       };
     });
   };
@@ -263,20 +238,27 @@ export const ERaporTab: React.FC<Props> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
-          <div className="flex items-center gap-2">
-            <UserCheck className="w-4 h-4 text-slate-500" />
-            <select
-              value={selectedStudentId}
-              onChange={(e) => setSelectedStudentId(e.target.value)}
-              className="px-3.5 py-2 rounded-xl border-2 border-emerald-500 bg-white font-display font-extrabold text-xs text-slate-800 outline-none cursor-pointer"
-            >
-              {filteredStudents.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.nama} ({s.barcodeId})
-                </option>
-              ))}
-            </select>
-          </div>
+          {isWali ? (
+            <div className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-emerald-50 border-2 border-emerald-500 text-xs font-display font-extrabold text-emerald-900 shadow-2xs">
+              <UserCheck className="w-4 h-4 text-emerald-600" />
+              <span>Data Rapor Ananda: {student?.nama || activeUser?.name}</span>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2">
+              <UserCheck className="w-4 h-4 text-slate-500" />
+              <select
+                value={selectedStudentId}
+                onChange={(e) => setSelectedStudentId(e.target.value)}
+                className="px-3.5 py-2 rounded-xl border-2 border-emerald-500 bg-white font-display font-extrabold text-xs text-slate-800 outline-none cursor-pointer"
+              >
+                {filteredStudents.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.nama} ({s.barcodeId})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
           <select
             value={paperSize}
@@ -428,7 +410,16 @@ export const ERaporTab: React.FC<Props> = ({
                 {subjectsWithGrades.map((sub, idx) => (
                   <tr key={idx} className="border-b border-slate-900">
                     <td className="p-2 border-r border-slate-900 text-center font-bold">{idx + 1}</td>
-                    <td className="p-2 border-r border-slate-900 font-bold leading-tight">{sub.name}</td>
+                    <td className="p-2 border-r border-slate-900 font-bold leading-tight">
+                      <div>{sub.name}</div>
+                      {sub.source === 'final_grade' && (
+                        <div className="no-print mt-0.5">
+                          <span className="inline-block text-[9px] font-extrabold text-emerald-800 bg-emerald-100 px-1.5 py-0.2 rounded border border-emerald-300">
+                            Sumber: Nilai Akhir Langsung
+                          </span>
+                        </div>
+                      )}
+                    </td>
                     <td className="p-2 border-r border-slate-900 text-center font-mono font-black text-sm">
                       {sub.score > 0 ? sub.score : '-'}
                     </td>

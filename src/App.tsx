@@ -19,7 +19,9 @@ import {
   ActiveUser,
   ActiveExamHeaderStatus,
   hasAdminMenuAccess,
+  isReadOnlyRole,
 } from './types';
+import { InputNilaiAkhirTab } from './components/tabs/InputNilaiAkhirTab';
 import {
   getStoredProfile,
   saveStoredProfile,
@@ -1617,6 +1619,21 @@ export default function App() {
             )}
 
             <main className="flex-1 min-w-0 space-y-6">
+              {isReadOnlyRole(activeUser.role) && (
+                <div className="bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-800 rounded-2xl p-3 flex items-center justify-between text-amber-900 dark:text-amber-200 text-xs font-bold no-print shadow-xs">
+                  <div className="flex items-center gap-2">
+                    <span className="w-2.5 h-2.5 rounded-full bg-amber-500 animate-pulse shrink-0" />
+                    <span>Mode Lihat Saja (Read-Only) — Anda masuk sebagai {activeUser.role === 'guest' ? 'Tamu' : 'Orang Tua / Wali Murid'}.</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleLogout}
+                    className="px-3 py-1 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-extrabold shadow-2xs transition cursor-pointer"
+                  >
+                    Keluar
+                  </button>
+                </div>
+              )}
               <React.Fragment key={`restore_${restoreTick}`}>
               {/* Portal Siswa Khusus: Dashboard Cards, Alur Ujian (CBT & TKA), & Form Laporan 7 Kebiasaan */}
               {activeUser.role === 'siswa' &&
@@ -1696,6 +1713,7 @@ export default function App() {
                   activeYear={activeYear}
                   activeSemester={activeSemester}
                   kaldikDays={kaldikDays}
+                  activeUser={activeUser}
                   showToast={showToast}
                 />
               )}
@@ -1836,6 +1854,20 @@ export default function App() {
                 />
               )}
 
+              {/* Tab 4.1c: Input Nilai Akhir Rapor */}
+              {activeTab === 'input-nilai-akhir' && (
+                <InputNilaiAkhirTab
+                  profile={profile}
+                  students={students}
+                  subjects={subjects}
+                  activeClass={activeClass}
+                  activeYear={activeYear}
+                  activeSemester={activeSemester}
+                  activeUser={activeUser}
+                  showToast={showToast}
+                />
+              )}
+
               {/* Tab 4.2: Catatan Wali */}
               {activeTab === 'catatan' && (
                 <CatatanWaliTab
@@ -1903,6 +1935,7 @@ export default function App() {
                   activeYear={activeYear}
                   activeSemester={activeSemester}
                   attendanceRecords={attendanceRecords}
+                  activeUser={activeUser}
                   showToast={showToast}
                 />
               )}

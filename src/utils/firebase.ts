@@ -89,3 +89,24 @@ export function handleFirestoreError(
   console.error('Firestore Error: ', JSON.stringify(errInfo));
   throw new Error(JSON.stringify(errInfo));
 }
+
+export function isCurrentSessionReadOnly(): boolean {
+  try {
+    const raw = localStorage.getItem('sekolahku_active_user');
+    if (raw) {
+      const u = JSON.parse(raw);
+      if (u && (u.role === 'guest' || u.role === 'wali_murid')) {
+        return true;
+      }
+    }
+  } catch {}
+  return false;
+}
+
+export function guardReadOnlyFirestore(actionName = 'Operasi Firestore'): void {
+  if (isCurrentSessionReadOnly()) {
+    const msg = `[Akses Ditolak] ${actionName} diblokir untuk akun Tamu dan Orang Tua / Wali Murid (Mode Lihat Saja).`;
+    console.warn(msg);
+    throw new Error(msg);
+  }
+}

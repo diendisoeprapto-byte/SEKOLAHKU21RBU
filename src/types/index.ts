@@ -451,7 +451,7 @@ export interface ExamDeletionLogEntry {
 }
 
 export interface ActiveUser {
-  role: 'admin' | 'guru' | 'siswa';
+  role: 'admin' | 'guru' | 'siswa' | 'guest' | 'wali_murid';
   username: string;
   name: string;
   detail: string;
@@ -459,6 +459,10 @@ export interface ActiveUser {
   kelasDiampu?: string;
   studentData?: Student;
 }
+
+export const isReadOnlyRole = (role?: string): boolean => {
+  return role === 'guest' || role === 'wali_murid';
+};
 
 export interface KebiasaanIndikatorItem {
   id: string;

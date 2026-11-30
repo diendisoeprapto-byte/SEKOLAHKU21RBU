@@ -31,7 +31,7 @@ import {
 import * as XLSX from 'xlsx';
 import { collection, onSnapshot, query, orderBy, deleteDoc, doc, addDoc } from 'firebase/firestore';
 import { db } from '../../utils/firebase';
-import { KebiasaanReportItem, TUJUH_KEBIASAAN_LIST, Student, SchoolProfile, Teacher, KaldikDay } from '../../types';
+import { KebiasaanReportItem, TUJUH_KEBIASAAN_LIST, Student, SchoolProfile, Teacher, KaldikDay, ActiveUser, isReadOnlyRole } from '../../types';
 import { CLASSES_LIST } from '../../utils/storage';
 import { getLocalTodayStr } from '../../utils/dateUtils';
 import { formatNipLabel, resolveKepalaSekolah, resolveWaliKelas } from '../../utils/teacherSync';
@@ -73,6 +73,7 @@ interface Props {
   activeYear?: string;
   activeSemester?: string;
   kaldikDays?: KaldikDay[];
+  activeUser?: ActiveUser;
   showToast: (msg: string, type?: 'success' | 'error') => void;
 }
 
@@ -84,8 +85,12 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
   activeYear = '2026/2027',
   activeSemester = 'Semester 1',
   kaldikDays = [],
+  activeUser,
   showToast,
 }) => {
+  const isReadOnly = isReadOnlyRole(activeUser?.role);
+  const isWali = activeUser?.role === 'wali_murid';
+
   const [reports, setReports] = useState<KebiasaanReportItem[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [realtimeStatus, setRealtimeStatus] = useState<'connecting' | 'connected' | 'offline'>('connecting');
@@ -102,10 +107,16 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
   const [rankingBasisMode, setRankingBasisMode] = useState<'hari_lapor' | 'kaldik'>('hari_lapor');
   const [useMockPreviewFallback, setUseMockPreviewFallback] = useState<boolean>(true);
 
-  // Filters
-  const [selectedClassFilter, setSelectedClassFilter] = useState<string>('Semua Kelas');
+  // Filters (auto-scoped for wali_murid to their child)
+  const [selectedClassFilter, setSelectedClassFilter] = useState<string>(() => {
+    if (isWali && activeUser?.studentData?.kelas) return activeUser.studentData.kelas;
+    return 'Semua Kelas';
+  });
   const [selectedDateFilter, setSelectedDateFilter] = useState<string>('');
-  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [searchQuery, setSearchQuery] = useState<string>(() => {
+    if (isWali && activeUser?.studentData?.nama) return activeUser.studentData.nama;
+    return '';
+  });
 
   // Detail Modal State
   const [activeModalReport, setActiveModalReport] = useState<KebiasaanReportItem | null>(null);
@@ -406,6 +417,11 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
 
   // Handler Hapus Laporan Tunggal (via in-app confirmation modal)
   const confirmDeleteSingleReport = async () => {
+    if (isReadOnly) {
+      showToast('Aksi ditolak: Akun dalam Mode Lihat Saja (Read-Only).', 'error');
+      setDeleteTargetReportId(null);
+      return;
+    }
     if (!deleteTargetReportId) return;
     const targetId = deleteTargetReportId;
     setDeleteTargetReportId(null);
@@ -421,6 +437,11 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
 
   // Handler Kosongkan Data Laporan Semester Aktif dari Firestore
   const handleClearAllReports = async () => {
+    if (isReadOnly) {
+      showToast('Aksi ditolak: Akun dalam Mode Lihat Saja (Read-Only).', 'error');
+      setIsClearAllModalOpen(false);
+      return;
+    }
     if (termReports.length === 0) return;
     setIsClearing(true);
     try {
@@ -443,6 +464,10 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
 
   // Handler Seed Data Sampel (jika data masih kosong)
   const handleSeedSampleData = async () => {
+    if (isReadOnly) {
+      showToast('Aksi ditolak: Akun dalam Mode Lihat Saja (Read-Only).', 'error');
+      return;
+    }
     setLoading(true);
     const sampleNames = [
       { nama: 'Ahmad Faiz Pratama', kelas: 'Kelas 6A', skor: 7 },
@@ -797,17 +822,19 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
               <span>Cetak Rekap Live</span>
             </button>
 
-            {/* Tombol Kosongkan Data */}
-            <button
-              type="button"
-              disabled={termReports.length === 0 || isClearing}
-              onClick={() => setIsClearAllModalOpen(true)}
-              className="bg-rose-50 hover:bg-rose-100 text-rose-700 font-display font-black px-4 py-2.5 rounded-2xl text-xs border border-rose-200 flex items-center gap-1.5 transition cursor-pointer shadow-2xs disabled:opacity-40 disabled:cursor-not-allowed"
-              title="Kosongkan data laporan 7 kebiasaan pada semester aktif di Firestore"
-            >
-              <Trash2 className="w-4 h-4 text-rose-600" />
-              <span>Kosongkan Data</span>
-            </button>
+            {/* Tombol Kosongkan Data (hanya untuk guru/admin non-read-only) */}
+            {!isReadOnly && (
+              <button
+                type="button"
+                disabled={termReports.length === 0 || isClearing}
+                onClick={() => setIsClearAllModalOpen(true)}
+                className="bg-rose-50 hover:bg-rose-100 text-rose-700 font-display font-black px-4 py-2.5 rounded-2xl text-xs border border-rose-200 flex items-center gap-1.5 transition cursor-pointer shadow-2xs disabled:opacity-40 disabled:cursor-not-allowed"
+                title="Kosongkan data laporan 7 kebiasaan pada semester aktif di Firestore"
+              >
+                <Trash2 className="w-4 h-4 text-rose-600" />
+                <span>Kosongkan Data</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -1174,7 +1201,7 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
                               >
                                 <Eye className="w-4 h-4" />
                               </button>
-                              {!String(item.id || '').startsWith('mock_preview_') && (
+                              {!isReadOnly && !String(item.id || '').startsWith('mock_preview_') && (
                                 <button
                                   type="button"
                                   onClick={() => item.id && setDeleteTargetReportId(item.id)}

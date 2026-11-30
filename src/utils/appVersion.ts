@@ -29,6 +29,17 @@ export interface ChangelogVersionItem {
 
 export const CHANGELOG_DATA: ChangelogVersionItem[] = [
   {
+    version: 'v5.8.0',
+    date: '30 November 2026',
+    title: 'Pembaruan Rilis v5.8.0: Menu Input Nilai Akhir Rapor, Penguncian Kunci Rapor & Hak Akses Tamu/Wali Murid',
+    highlights: [
+      'Menambahkan menu baru "Input Nilai Akhir Rapor" dengan pilihan Kelas (1A–6B) dan Mata Pelajaran, ceklis TP Terbaik & TP Kurang (TP 1–TP 4), serta penyusunan otomatis deskripsi rapor.',
+      'Menambahkan sistem Kunci / Buka Kunci input nilai akhir khusus untuk Admin, Tata Usaha, dan akun Endi Soeprapto.',
+      'Penerapan aturan prioritas otomatis pada e-Rapor dan Leger Nilai: nilai langsung dari Input Nilai Akhir Rapor menjadi acuan utama jika terisi, dengan cadangan perhitungan reguler jika kosong.',
+      'Pembaruan manajemen hak akses untuk peran Tamu (guest) dan Orang Tua / Wali Murid (wali_murid) dengan mode lihat saja (read-only) ketat serta pembatasan menu navigasi.',
+    ],
+  },
+  {
     version: 'v5.7.0',
     date: '29 November 2026',
     title: 'Pembaruan Rilis v5.7.0: Analisis Indikator 7 Kebiasaan, Evaluasi Siswa Terbaik & Generator Ikon PWA',

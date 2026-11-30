@@ -1185,7 +1185,7 @@ export const AbsensiTab: React.FC<Props> = ({
                   streak.count = 1;
                 }
 
-                const meetsConfidenceThreshold = bestMatched.confidence > 90;
+                const meetsConfidenceThreshold = bestMatched.confidence >= 85;
 
                 if (scanMode === 'dual' && dualVerifyRule === 'verify_barcode' && !autoSubmitFaceAttendance) {
                   setFaceStatusText(
@@ -1194,8 +1194,8 @@ export const AbsensiTab: React.FC<Props> = ({
                 } else if (autoSubmitFaceAttendance) {
                   setFaceStatusText(
                     meetsConfidenceThreshold
-                      ? `Terdeteksi: ${student.nama} (${bestMatched.confidence}% > 90% • Auto-Submit)`
-                      : `Terdeteksi: ${student.nama} (${bestMatched.confidence}% • butuh > 90% untuk Auto-Submit)`
+                      ? `Terdeteksi: ${student.nama} (${bestMatched.confidence}% ≥ 85% • Auto-Submit Hadir)`
+                      : `Terdeteksi: ${student.nama} (${bestMatched.confidence}% • butuh ≥ 85% untuk Auto-Submit)`
                   );
                 } else {
                   setFaceStatusText(
@@ -1203,7 +1203,7 @@ export const AbsensiTab: React.FC<Props> = ({
                   );
                 }
 
-                // Auto-submit attendance only when switch is ON, confidence > 90%, and cooldown elapsed
+                // Auto-submit attendance only when switch is ON, confidence >= 85%, and cooldown elapsed
                 const canTriggerFaceMode =
                   scanMode === 'face' ||
                   (scanMode === 'dual' && (dualVerifyRule === 'parallel' || meetsConfidenceThreshold));
@@ -1212,7 +1212,7 @@ export const AbsensiTab: React.FC<Props> = ({
                   autoSubmitFaceAttendance &&
                   canTriggerFaceMode &&
                   meetsConfidenceThreshold &&
-                  now - streak.lastTrigger > 3500
+                  now - streak.lastTrigger > 2500
                 ) {
                   streak.lastTrigger = now;
                   streak.count = 0;
@@ -2045,19 +2045,19 @@ export const AbsensiTab: React.FC<Props> = ({
             )}
           </div>
 
-          {/* Pengaturan Auto-Submit Absen Wajah (> 90%) — selalu terlihat di pengaturan AbsensiTab */}
+          {/* Pengaturan Auto-Submit Absen Wajah (≥ 85%) — selalu terlihat di pengaturan AbsensiTab */}
           <div className="p-3 rounded-2xl bg-indigo-50/70 border border-indigo-200 flex items-center justify-between gap-3">
             <div className="min-w-0">
               <div className="text-xs font-extrabold text-indigo-950 flex items-center gap-1.5">
                 <ScanFace className="w-3.5 h-3.5 text-indigo-700 shrink-0" />
                 <span>Auto-Submit Absen Wajah</span>
                 <span className="px-1.5 py-0.5 rounded-md bg-indigo-100 text-indigo-800 text-[10px] font-black">
-                  &gt; 90%
+                  ≥ 85%
                 </span>
               </div>
               <p className="text-[11px] text-indigo-800/80 mt-0.5 leading-snug">
                 {autoSubmitFaceAttendance
-                  ? 'Aktif — kehadiran otomatis disimpan saat kepercayaan deteksi wajah di atas 90%.'
+                  ? 'Aktif — kehadiran otomatis disimpan saat kesamaan wajah mencapai 85% atau lebih.'
                   : 'Nonaktif — tampilkan tombol konfirmasi manual saat wajah siswa terdeteksi.'}
               </p>
             </div>
@@ -2480,10 +2480,10 @@ export const AbsensiTab: React.FC<Props> = ({
                     </div>
                   </div>
 
-                  {/* Manual Confirm Action when face is detected & auto-submit is OFF or <= 90% */}
+                  {/* Manual Confirm Action when face is detected & auto-submit is OFF or < 85% */}
                   {faceCameraActive &&
                     liveDetectedFace?.studentId &&
-                    (!autoSubmitFaceAttendance || liveDetectedFace.confidence <= 90) && (() => {
+                    (!autoSubmitFaceAttendance || liveDetectedFace.confidence < 85) && (() => {
                       const detectedStudent = students.find((s) => s.id === liveDetectedFace.studentId);
                       if (!detectedStudent) return null;
                       return (
