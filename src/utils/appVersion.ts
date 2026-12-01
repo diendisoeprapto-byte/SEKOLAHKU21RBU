@@ -29,6 +29,17 @@ export interface ChangelogVersionItem {
 
 export const CHANGELOG_DATA: ChangelogVersionItem[] = [
   {
+    version: 'v5.8.1',
+    date: '1 Desember 2026',
+    title: 'Pembaruan Rilis v5.8.1: Sapaan Suara Otomatis Absen Datang Inklusif & Aman Memori',
+    highlights: [
+      'Menambahkan sapaan suara otomatis khusus Absen Datang (Masuk) yang mendeteksi agama siswa (Islam: Assalamualaikum, Kristen/Katolik: Salam sejahtera, Hindu: Om Swastiastu, Buddha: Namo Buddhaya, Konghucu: Salam kebajikan, atau sapaan umum) serta waktu otomatis (Selamat pagi/siang/sore).',
+      'Membedakan ucapan suara otomatis untuk status hadir tepat waktu, terlambat (> 07.00 WIB), maupun siswa yang sudah tercatat hari ini, serta menonaktifkan suara sepenuhnya pada mode Absen Pulang.',
+      'Menambahkan tombol kontrol Suara Aktif / Senyap (Mute/Unmute), tampilan teks sapaan di kartu hasil scan, dan jeda anti-ulang minimal 4 detik per siswa.',
+      'Mengoptimalkan penggunaan satu instance AudioContext bersama, pembersihan cooldown otomatis, serta isolasi try/catch agar proses simpan ke Cloud Firestore tidak pernah terhambat.',
+    ],
+  },
+  {
     version: 'v5.8.0',
     date: '30 November 2026',
     title: 'Pembaruan Rilis v5.8.0: Menu Input Nilai Akhir Rapor, Penguncian Kunci Rapor & Hak Akses Tamu/Wali Murid',

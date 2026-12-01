@@ -19,6 +19,7 @@ import {
   FileImage,
   SwitchCamera,
   Volume2,
+  VolumeX,
   ScanFace,
   UserPlus,
   Trash2,
@@ -84,6 +85,13 @@ import {
   extractImageFilesFromDataTransfer,
   useWindowImagePaste,
 } from '../../utils/imageDropPaste';
+import {
+  AttendanceEventType,
+  installAudioUnlockListeners,
+  isArrivalLate,
+  playAttendanceTone,
+  triggerCheckInVoiceGreeting,
+} from '../../utils/attendanceVoice';
 
 interface Props {
   students: Student[];
@@ -154,7 +162,17 @@ export const AbsensiTab: React.FC<Props> = ({
     status: 'H' | 'S' | 'I' | 'A';
     alreadyPresent?: boolean;
     methodLabel?: string;
+    voiceMessage?: string;
+    voiceNotice?: string;
   } | null>(null);
+
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
+  const soundEnabledRef = useRef<boolean>(soundEnabled);
+  soundEnabledRef.current = soundEnabled;
+
+  const [attendanceSession, setAttendanceSession] = useState<AttendanceEventType>('datang');
+  const attendanceSessionRef = useRef<AttendanceEventType>(attendanceSession);
+  attendanceSessionRef.current = attendanceSession;
 
   const [manualCode, setManualCode] = useState('');
   const [selectedStudentDropdown, setSelectedStudentDropdown] = useState('');
@@ -527,53 +545,17 @@ export const AbsensiTab: React.FC<Props> = ({
     };
   }, []);
 
-  // Play auditory tone
-  const playBeep = (type: 'success' | 'error' | 'duplicate' = 'success') => {
-    try {
-      const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
-      if (!AudioContextClass) return;
-      const audioCtx = new AudioContextClass();
+  // Silent one-time Web Audio & SpeechSynthesis unlock on first interaction
+  useEffect(() => {
+    const cleanupUnlock = installAudioUnlockListeners();
+    return () => {
+      cleanupUnlock();
+    };
+  }, []);
 
-      if (type === 'success') {
-        const osc = audioCtx.createOscillator();
-        const gain = audioCtx.createGain();
-        osc.type = 'sine';
-        osc.frequency.setValueAtTime(880, audioCtx.currentTime); // A5
-        osc.frequency.exponentialRampToValueAtTime(1760, audioCtx.currentTime + 0.12); // A6
-        gain.gain.setValueAtTime(0.3, audioCtx.currentTime);
-        gain.gain.linearRampToValueAtTime(0.01, audioCtx.currentTime + 0.22);
-        osc.connect(gain);
-        gain.connect(audioCtx.destination);
-        osc.start();
-        osc.stop(audioCtx.currentTime + 0.22);
-      } else if (type === 'duplicate') {
-        const osc = audioCtx.createOscillator();
-        const gain = audioCtx.createGain();
-        osc.type = 'triangle';
-        osc.frequency.setValueAtTime(660, audioCtx.currentTime);
-        osc.frequency.setValueAtTime(520, audioCtx.currentTime + 0.14);
-        gain.gain.setValueAtTime(0.28, audioCtx.currentTime);
-        gain.gain.linearRampToValueAtTime(0.01, audioCtx.currentTime + 0.3);
-        osc.connect(gain);
-        gain.connect(audioCtx.destination);
-        osc.start();
-        osc.stop(audioCtx.currentTime + 0.3);
-      } else {
-        const osc = audioCtx.createOscillator();
-        const gain = audioCtx.createGain();
-        osc.type = 'sawtooth';
-        osc.frequency.setValueAtTime(320, audioCtx.currentTime);
-        osc.frequency.setValueAtTime(220, audioCtx.currentTime + 0.15);
-        gain.gain.setValueAtTime(0.25, audioCtx.currentTime);
-        gain.gain.linearRampToValueAtTime(0.01, audioCtx.currentTime + 0.35);
-        osc.connect(gain);
-        gain.connect(audioCtx.destination);
-        osc.start();
-        osc.stop(audioCtx.currentTime + 0.35);
-      }
-    } catch {
-      // Audio autoplay policy handled silently
-    }
+  // Play auditory tone using single reused AudioContext instance
+  const playBeep = (type: 'success' | 'error' | 'duplicate' = 'success') => {
+    playAttendanceTone(type, soundEnabledRef.current);
   };
 
   // Record student attendance permanently to state, localStorage, and Firestore 'attendance' collection
@@ -586,10 +568,57 @@ export const AbsensiTab: React.FC<Props> = ({
       isFaceAttendance?: boolean;
       confidence?: number;
       snapshotUrl?: string;
+      eventType?: AttendanceEventType;
     }
   ) => {
     const key = `${activeDate}_${student.id}`;
     const existingRec = attendanceRecords[key];
+    const currentEventType: AttendanceEventType = options?.eventType || attendanceSessionRef.current;
+
+    // Absen Pulang: tetap senyap (tanpa suara otomatis) & pertahankan jam datang awal bila sudah tercatat
+    if (currentEventType === 'pulang') {
+      const timeStr = getLocalTimeStr(new Date(), true);
+      const shortTime = timeStr.slice(0, 5);
+      const preservedStatus = existingRec?.status || status;
+      const preservedTime = existingRec?.time || shortTime;
+
+      setLastScannedStudent(
+        `${student.nama} (${student.barcodeId}) - ABSEN PULANG (${shortTime})`
+      );
+      setLastScannedTime(shortTime);
+      setLastScannedStatus(preservedStatus);
+      setScannedSuccessItem({
+        student,
+        time: timeStr,
+        status: preservedStatus,
+        alreadyPresent: Boolean(existingRec),
+        methodLabel: options?.methodLabel
+          ? `${options.methodLabel} • Absen Pulang`
+          : 'Absen Pulang (Senyap)',
+      });
+
+      if (!existingRec) {
+        try {
+          await onRecordSingleAttendance({
+            id: key,
+            studentId: student.id,
+            date: activeDate,
+            status,
+            time: shortTime,
+          });
+        } catch (error) {
+          console.error('Gagal menyimpan presensi ke Firestore:', error);
+          showToast('Gagal menyimpan presensi ke Cloud Firestore. Cek koneksi internet.', 'error');
+          return;
+        }
+      }
+
+      showToast(
+        `✓ Absen Pulang ${student.nama} (${shortTime} WIB${existingRec ? `, jam masuk ${preservedTime}` : ''}) — Suara otomatis senyap.`,
+        'success'
+      );
+      return;
+    }
 
     if (options?.skipIfAlreadyRecorded && existingRec) {
       const existingLabel =
@@ -602,6 +631,40 @@ export const AbsensiTab: React.FC<Props> = ({
           : 'ALPA';
       const existingTime = existingRec.time || '--:--';
 
+      // Trigger inclusive Check-In voice greeting in isolated try/catch block
+      let voiceMessage = '';
+      let voiceNotice = '';
+      try {
+        playBeep('duplicate');
+        const voiceRes = triggerCheckInVoiceGreeting({
+          student,
+          eventType: 'datang',
+          outcome: 'already_recorded',
+          soundEnabled: soundEnabledRef.current,
+          now: new Date(),
+          onFallbackNotice: (msg, reason) => {
+            const prefix =
+              reason === 'muted'
+                ? '🔇 Sapaan (Mode Senyap): '
+                : reason === 'no_id_voice'
+                ? '🔊 Sapaan (Suara ID tidak tersedia): '
+                : '💬 Sapaan Kehadiran: ';
+            window.setTimeout(() => {
+              showToast(`${prefix}${msg}`, 'success');
+            }, 35);
+          },
+        });
+        voiceMessage = voiceRes.message;
+        if (!voiceRes.spoken && voiceRes.reason !== 'cooldown') {
+          voiceNotice =
+            voiceRes.reason === 'muted'
+              ? 'Mode senyap aktif'
+              : 'Teks sapaan ditampilkan di layar';
+        }
+      } catch {
+        // Voice synthesis errors never affect attendance flow
+      }
+
       setLastScannedStudent(
         `${student.nama} (${student.barcodeId}) - SUDAH ${existingLabel}`
       );
@@ -613,23 +676,10 @@ export const AbsensiTab: React.FC<Props> = ({
         status: existingRec.status,
         alreadyPresent: true,
         methodLabel: options?.methodLabel,
+        voiceMessage,
+        voiceNotice,
       });
-      playBeep('duplicate');
-      try {
-        if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-          window.speechSynthesis.cancel();
-          const utterance = new SpeechSynthesisUtterance(
-            existingRec.status === 'H'
-              ? 'Anak ini sudah hadir'
-              : `Anak ini sudah tercatat ${existingLabel.toLowerCase()}`
-          );
-          utterance.lang = 'id-ID';
-          utterance.rate = 1.05;
-          window.speechSynthesis.speak(utterance);
-        }
-      } catch {
-        // Abaikan jika SpeechSynthesis tidak tersedia
-      }
+
       if (options?.isFaceAttendance || (options?.methodLabel || '').toLowerCase().includes('wajah')) {
         pushFaceDetectionHistory({
           student,
@@ -649,20 +699,59 @@ export const AbsensiTab: React.FC<Props> = ({
       return;
     }
 
-    const timeStr = getLocalTimeStr(new Date(), true);
+    const nowDate = new Date();
+    const timeStr = getLocalTimeStr(nowDate, true);
+    const shortTime = timeStr.slice(0, 5);
     const newRecord: AttendanceRecordItem = {
       id: key,
       studentId: student.id,
       date: activeDate,
       status,
-      time: timeStr.slice(0, 5),
+      time: shortTime,
     };
 
     const statusLabel =
       status === 'H' ? 'HADIR' : status === 'S' ? 'SAKIT' : status === 'I' ? 'IZIN' : 'ALPA';
 
+    // Play auditory chime & inclusive Check-In voice greeting in isolated try/catch (only for status 'H')
+    let voiceMessage = '';
+    let voiceNotice = '';
+    try {
+      playBeep('success');
+      if (status === 'H') {
+        const outcome = isArrivalLate(shortTime) ? 'late' : 'on_time';
+        const voiceRes = triggerCheckInVoiceGreeting({
+          student,
+          eventType: 'datang',
+          outcome,
+          soundEnabled: soundEnabledRef.current,
+          now: nowDate,
+          onFallbackNotice: (msg, reason) => {
+            const prefix =
+              reason === 'muted'
+                ? '🔇 Sapaan (Mode Senyap): '
+                : reason === 'no_id_voice'
+                ? '🔊 Sapaan (Suara ID tidak tersedia): '
+                : '💬 Sapaan Kehadiran: ';
+            window.setTimeout(() => {
+              showToast(`${prefix}${msg}`, 'success');
+            }, 35);
+          },
+        });
+        voiceMessage = voiceRes.message;
+        if (!voiceRes.spoken && voiceRes.reason !== 'cooldown') {
+          voiceNotice =
+            voiceRes.reason === 'muted'
+              ? 'Mode senyap aktif'
+              : 'Teks sapaan ditampilkan di layar';
+        }
+      }
+    } catch {
+      // Voice errors must never block Firestore persistence
+    }
+
     setLastScannedStudent(`${student.nama} (${student.barcodeId}) - ${statusLabel}`);
-    setLastScannedTime(timeStr.slice(0, 5));
+    setLastScannedTime(shortTime);
     setLastScannedStatus(status);
     setScannedSuccessItem({
       student,
@@ -670,8 +759,9 @@ export const AbsensiTab: React.FC<Props> = ({
       status,
       alreadyPresent: false,
       methodLabel: options?.methodLabel,
+      voiceMessage,
+      voiceNotice,
     });
-    playBeep('success');
 
     try {
       await onRecordSingleAttendance(newRecord);
@@ -1733,6 +1823,49 @@ export const AbsensiTab: React.FC<Props> = ({
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex items-center bg-slate-100 p-0.5 rounded-xl border border-slate-200">
+            <button
+              type="button"
+              onClick={() => setAttendanceSession('datang')}
+              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-display font-extrabold transition cursor-pointer ${
+                attendanceSession === 'datang'
+                  ? 'bg-emerald-600 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+              title="Mode Absen Datang (Suara sapaan otomatis aktif)"
+            >
+              Absen Datang
+            </button>
+            <button
+              type="button"
+              onClick={() => setAttendanceSession('pulang')}
+              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-display font-extrabold transition cursor-pointer ${
+                attendanceSession === 'pulang'
+                  ? 'bg-amber-600 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+              title="Mode Absen Pulang (Suara sapaan otomatis dimatikan)"
+            >
+              Absen Pulang
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSoundEnabled((prev) => !prev)}
+            className={`font-display font-extrabold px-3 py-1.5 rounded-xl text-xs transition flex items-center gap-1.5 cursor-pointer border ${
+              soundEnabled
+                ? 'bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border-indigo-200'
+                : 'bg-slate-100 hover:bg-slate-200 text-slate-600 border-slate-300'
+            }`}
+            title={
+              soundEnabled
+                ? 'Klik untuk membisukan suara sapaan otomatis (Mute)'
+                : 'Klik untuk mengaktifkan suara sapaan otomatis (Unmute)'
+            }
+          >
+            {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+            <span>{soundEnabled ? 'Suara Aktif' : 'Suara Senyap'}</span>
+          </button>
           <div className="px-3 py-1.5 rounded-xl bg-slate-900 text-emerald-300 font-mono text-xs font-black flex items-center gap-1.5 shadow-xs">
             <Clock className="w-3.5 h-3.5 text-emerald-400" />
             <span>{liveClock} WIB</span>
@@ -2806,6 +2939,27 @@ export const AbsensiTab: React.FC<Props> = ({
                     {isDuplicate ? `Waktu Awal: ${scannedSuccessItem.time}` : `Waktu: ${scannedSuccessItem.time}`}
                   </span>
                 </div>
+
+                {scannedSuccessItem.voiceMessage && (
+                  <div
+                    className={`mt-2.5 px-3 py-2 rounded-2xl border text-[11px] font-semibold flex items-start gap-2 ${theme.dupBoxCls}`}
+                  >
+                    {soundEnabled ? (
+                      <Volume2 className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                    ) : (
+                      <VolumeX className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                    )}
+                    <div className="min-w-0">
+                      <span className="font-extrabold">Sapaan Absen Datang: </span>
+                      <span>“{scannedSuccessItem.voiceMessage}”</span>
+                      {scannedSuccessItem.voiceNotice && (
+                        <span className="ml-1.5 opacity-80 italic">
+                          ({scannedSuccessItem.voiceNotice})
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                )}
 
                 {/* Aksi Kirim Bukti Kehadiran ke No. Telpon / WA Orang Tua */}
                 {(() => {
