@@ -10,6 +10,7 @@ export interface VoiceGreetingResult {
   reason:
     | 'spoken'
     | 'checkout_silent'
+    | 'already_recorded_muted'
     | 'cooldown'
     | 'muted'
     | 'unsupported'
@@ -25,6 +26,7 @@ const LATE_CUTOFF_MINUTES = 7 * 60; // 07:00 WIB
 // Single shared AudioContext & bounded cooldown map across the entire session
 let sharedAudioCtx: AudioContext | null = null;
 let audioUnlocked = false;
+let greetingVariantCounter = 0;
 const voiceCooldownMap = new Map<string, number>();
 
 function getAudioContextClass(): typeof AudioContext | null {
@@ -114,7 +116,7 @@ export function playAttendanceTone(
       osc.type = 'sine';
       osc.frequency.setValueAtTime(880, now);
       osc.frequency.exponentialRampToValueAtTime(1760, now + 0.12);
-      gain.gain.setValueAtTime(0.26, now);
+      gain.gain.setValueAtTime(0.24, now);
       gain.gain.linearRampToValueAtTime(0.01, now + 0.22);
       osc.connect(gain);
       gain.connect(audioCtx.destination);
@@ -132,7 +134,7 @@ export function playAttendanceTone(
       osc.type = 'triangle';
       osc.frequency.setValueAtTime(660, now);
       osc.frequency.setValueAtTime(520, now + 0.14);
-      gain.gain.setValueAtTime(0.24, now);
+      gain.gain.setValueAtTime(0.22, now);
       gain.gain.linearRampToValueAtTime(0.01, now + 0.3);
       osc.connect(gain);
       gain.connect(audioCtx.destination);
@@ -150,7 +152,7 @@ export function playAttendanceTone(
       osc.type = 'sawtooth';
       osc.frequency.setValueAtTime(320, now);
       osc.frequency.setValueAtTime(220, now + 0.15);
-      gain.gain.setValueAtTime(0.22, now);
+      gain.gain.setValueAtTime(0.2, now);
       gain.gain.linearRampToValueAtTime(0.01, now + 0.35);
       osc.connect(gain);
       gain.connect(audioCtx.destination);
@@ -242,36 +244,90 @@ export function isArrivalLate(timeStr?: string, cutoffMinutes: number = LATE_CUT
   return h * 60 + m > cutoffMinutes;
 }
 
+const ON_TIME_CLOSINGS = [
+  'Absen datang berhasil. Semangat belajar hari ini!',
+  'Kehadiranmu sudah tercatat. Selamat belajar dan tetap ceria!',
+  'Terima kasih sudah datang tepat waktu. Semoga harimu menyenangkan!',
+  'Absen datang berhasil dicatat. Yuk, raih prestasi terbaik hari ini!',
+];
+
+const LATE_CLOSINGS = [
+  'Absen datang tercatat terlambat, silakan segera menuju kelas ya.',
+  'Kehadiranmu tercatat terlambat hari ini, yuk segera masuk ke kelas.',
+  'Absen datang berhasil dicatat walau sedikit terlambat, mari langsung menuju kelas.',
+];
+
 /**
- * Builds the localized, inclusive Check-In (Absen Datang) speech greeting.
+ * Selects the warmest, most natural Indonesian voice available on the device.
+ * Prioritizes voices labeled Natural, Neural, Online, or Enhanced in id-ID,
+ * then falls back to any Indonesian voice.
+ */
+export function pickBestIndonesianVoice(
+  voices: SpeechSynthesisVoice[]
+): { selected: SpeechSynthesisVoice | null; hasIndonesian: boolean } {
+  if (!Array.isArray(voices) || voices.length === 0) {
+    return { selected: null, hasIndonesian: false };
+  }
+
+  const idVoices = voices.filter((v) => {
+    const lang = String(v.lang || '').trim().toLowerCase().replace('_', '-');
+    return lang === 'id-id' || lang.startsWith('id-') || lang === 'id';
+  });
+
+  if (idVoices.length === 0) {
+    return { selected: null, hasIndonesian: false };
+  }
+
+  const priorityKeywords = ['natural', 'neural', 'online', 'enhanced', 'google bahasa indonesia'];
+  for (const keyword of priorityKeywords) {
+    const match = idVoices.find((v) =>
+      String(v.name || '').toLowerCase().includes(keyword)
+    );
+    if (match) {
+      return { selected: match, hasIndonesian: true };
+    }
+  }
+
+  const exactIdId = idVoices.find(
+    (v) => String(v.lang || '').trim().toLowerCase().replace('_', '-') === 'id-id'
+  );
+  return { selected: exactIdId || idVoices[0], hasIndonesian: true };
+}
+
+/**
+ * Builds the localized, warm, and inclusive Check-In (Absen Datang) speech greeting
+ * with natural punctuation pauses and varied encouraging sentences.
  */
 export function buildCheckInGreetingText(params: {
   student: Partial<Student> & { religion?: string | null };
   outcome: CheckInVoiceOutcome;
   now?: Date;
+  variantIndex?: number;
 }): string {
-  const { student, outcome, now = new Date() } = params;
-  const religiousGreeting = getReligiousGreeting(student);
-  const timeGreeting = getTimeOfDayGreeting(now);
+  const { student, outcome, now = new Date(), variantIndex } = params;
   const studentName = String(student.nama || 'Ananda').trim();
 
-  if (religiousGreeting) {
-    if (outcome === 'late') {
-      return `${religiousGreeting}, ${timeGreeting}, ${studentName}. Absen datang tercatat terlambat, silakan segera menuju kelas.`;
-    }
-    if (outcome === 'already_recorded') {
-      return `${religiousGreeting}, ${studentName}. Absen datang ananda sudah tercatat hari ini.`;
-    }
-    return `${religiousGreeting}, ${timeGreeting}, ${studentName}. Absen datang berhasil. Semangat belajar hari ini!`;
+  if (outcome === 'already_recorded') {
+    return `Siswa sudah absen datang hari ini — ${studentName}`;
   }
 
-  if (outcome === 'late') {
-    return `Absen datang tercatat terlambat. ${timeGreeting}, ${studentName}, silakan segera menuju kelas.`;
+  const religiousGreeting = getReligiousGreeting(student);
+  const timeGreeting = getTimeOfDayGreeting(now);
+  const idx =
+    typeof variantIndex === 'number'
+      ? Math.abs(variantIndex)
+      : greetingVariantCounter++;
+
+  const closing =
+    outcome === 'late'
+      ? LATE_CLOSINGS[idx % LATE_CLOSINGS.length]
+      : ON_TIME_CLOSINGS[idx % ON_TIME_CLOSINGS.length];
+
+  if (religiousGreeting) {
+    return `${religiousGreeting}, ${timeGreeting}, ${studentName}. ${closing}`;
   }
-  if (outcome === 'already_recorded') {
-    return `Absen datang ${studentName} sudah tercatat hari ini.`;
-  }
-  return `Absen datang berhasil. ${timeGreeting}, ${studentName}. Semangat belajar hari ini!`;
+
+  return `${timeGreeting}, ${studentName}. ${closing}`;
 }
 
 function pruneCooldownMap(nowMs: number): void {
@@ -289,14 +345,17 @@ function pruneCooldownMap(nowMs: number): void {
 }
 
 /**
- * Speaks an inclusive Check-In (Absen Datang) greeting using Web Speech API.
- * Strictly silent for 'pulang', protected by >= 4s per-student cooldown,
- * isolated inside try/catch, and triggers onFallbackNotice when muted/unavailable/blocked.
+ * Speaks a warm, inclusive Check-In (Absen Datang) greeting using Web Speech API.
+ * - Strictly silent on 'pulang' (Absen Pulang)
+ * - Strictly muted when outcome === 'already_recorded' (only returns display text)
+ * - Protected by >= 4s per-student cooldown & isolated try/catch
+ * - Prioritizes Natural/Neural/Online/Enhanced id-ID voices with natural rate/pitch
  */
 export function triggerCheckInVoiceGreeting(params: {
   student: Partial<Student> & { id?: string; religion?: string | null };
   eventType: AttendanceEventType;
   outcome: CheckInVoiceOutcome;
+  alreadyRecorded?: boolean;
   soundEnabled: boolean;
   now?: Date;
   onFallbackNotice?: (
@@ -308,14 +367,29 @@ export function triggerCheckInVoiceGreeting(params: {
     student,
     eventType,
     outcome,
+    alreadyRecorded,
     soundEnabled,
     now = new Date(),
     onFallbackNotice,
   } = params;
 
-  // Rule: Strictly silent on Absen Pulang
+  // Rule 1: Strictly silent on Absen Pulang
   if (eventType !== 'datang') {
     return { spoken: false, message: '', reason: 'checkout_silent' };
+  }
+
+  // Rule 2: Mute voice & chime automatically when student is already recorded today
+  if (alreadyRecorded || outcome === 'already_recorded') {
+    const noticeMsg = buildCheckInGreetingText({
+      student,
+      outcome: 'already_recorded',
+      now,
+    });
+    return {
+      spoken: false,
+      message: noticeMsg,
+      reason: 'already_recorded_muted',
+    };
   }
 
   const nowMs = Date.now();
@@ -354,18 +428,15 @@ export function triggerCheckInVoiceGreeting(params: {
 
     const synth = window.speechSynthesis;
     const voices = synth.getVoices?.() || [];
-    const idVoice = voices.find((v) =>
-      String(v.lang || '')
-        .toLowerCase()
-        .startsWith('id')
-    );
+    const { selected: bestVoice, hasIndonesian } = pickBestIndonesianVoice(voices);
 
     const utterance = new SpeechSynthesisUtterance(message);
-    utterance.lang = idVoice?.lang || 'id-ID';
-    if (idVoice) {
-      utterance.voice = idVoice;
+    utterance.lang = bestVoice?.lang || 'id-ID';
+    if (bestVoice) {
+      utterance.voice = bestVoice;
     }
-    utterance.rate = 1.0;
+    // Natural, warm, friendly tempo & pitch
+    utterance.rate = 0.96;
     utterance.pitch = 1.04;
     utterance.onerror = () => {
       try {
@@ -378,7 +449,7 @@ export function triggerCheckInVoiceGreeting(params: {
     synth.cancel();
     synth.speak(utterance);
 
-    if (voices.length > 0 && !idVoice) {
+    if (voices.length > 0 && !hasIndonesian) {
       try {
         onFallbackNotice?.(message, 'no_id_voice');
       } catch {

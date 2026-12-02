@@ -31,12 +31,12 @@ export const CHANGELOG_DATA: ChangelogVersionItem[] = [
   {
     version: 'v5.8.1',
     date: '1 Desember 2026',
-    title: 'Pembaruan Rilis v5.8.1: Sapaan Suara Otomatis Absen Datang Inklusif & Aman Memori',
+    title: 'Pembaruan Rilis v5.8.1: Sapaan Suara Alami Inklusif & Pengaturan Ambang Scan Wajah Admin',
     highlights: [
-      'Menambahkan sapaan suara otomatis khusus Absen Datang (Masuk) yang mendeteksi agama siswa (Islam: Assalamualaikum, Kristen/Katolik: Salam sejahtera, Hindu: Om Swastiastu, Buddha: Namo Buddhaya, Konghucu: Salam kebajikan, atau sapaan umum) serta waktu otomatis (Selamat pagi/siang/sore).',
-      'Membedakan ucapan suara otomatis untuk status hadir tepat waktu, terlambat (> 07.00 WIB), maupun siswa yang sudah tercatat hari ini, serta menonaktifkan suara sepenuhnya pada mode Absen Pulang.',
-      'Menambahkan tombol kontrol Suara Aktif / Senyap (Mute/Unmute), tampilan teks sapaan di kartu hasil scan, dan jeda anti-ulang minimal 4 detik per siswa.',
-      'Mengoptimalkan penggunaan satu instance AudioContext bersama, pembersihan cooldown otomatis, serta isolasi try/catch agar proses simpan ke Cloud Firestore tidak pernah terhambat.',
+      'Menyempurnakan suara sapaan otomatis Absen Datang agar terdengar lebih alami dengan prioritas voice id-ID Natural/Neural/Online/Enhanced, tempo ramah, variasi kalimat penyemangat, serta salam inklusif multi-agama (Assalamualaikum untuk Islam, Salam sejahtera, Om Swastiastu, Namo Buddhaya, Salam kebajikan) dan salam waktu otomatis.',
+      'Menonaktifkan suara sapaan dan chime secara otomatis apabila siswa sudah tercatat absen datang hari ini (hanya menampilkan notifikasi teks di layar), serta menjaga mode Absen Pulang tetap senyap.',
+      'Menambahkan pengaturan khusus Admin untuk Ambang Batas Scan Wajah (60%–95%, bawaan 80%) di menu Pengaturan dan panel Presensi Wajah yang tersinkron real-time ke Cloud Firestore, lengkap dengan peringatan saat skor kecocokan berada di bawah batas.',
+      'Mengoptimalkan satu instance AudioContext bersama, jeda anti-ulang minimal 4 detik per siswa, pembersihan memori otomatis, dan blok try/catch terisolasi dari penyimpanan Firestore.',
     ],
   },
   {

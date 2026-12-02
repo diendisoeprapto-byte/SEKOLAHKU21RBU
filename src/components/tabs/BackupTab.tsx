@@ -61,6 +61,7 @@ import {
 } from '../../utils/imageDropPaste';
 import { SchoolFullBackupCard } from '../SchoolFullBackupCard';
 import { DapodikImportModal } from '../modals/DapodikImportModal';
+import { FaceMatchThresholdPanel } from '../FaceMatchThresholdPanel';
 
 interface Props {
   profile: SchoolProfile;
@@ -1261,6 +1262,15 @@ export const BackupTab: React.FC<Props> = ({
               </div>
             </div>
           </div>
+        )}
+
+        {/* Pengaturan Presensi / Absen Wajah Khusus Admin */}
+        {propActiveUser?.role === 'admin' && (
+          <FaceMatchThresholdPanel
+            npsn={profile.npsn}
+            adminName={propActiveUser.name || activeUserName}
+            showToast={showToast}
+          />
         )}
 
         {/* Ubah & Reset Password Administrator */}

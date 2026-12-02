@@ -25,6 +25,9 @@ export interface DetectedFaceMatch {
   matchedStudent: Student | null;
   distance: number;
   confidence: number;
+  nearestStudent?: Student | null;
+  nearestConfidence?: number;
+  belowThreshold?: boolean;
 }
 
 let modelsLoaded = false;
@@ -333,11 +336,20 @@ export function cropFaceThumbnail(
   }
 }
 
-export function matchDescriptorAgainstStudents(
+export function evaluateDescriptorMatch(
   queryDescriptor: Float32Array | number[],
   candidates: Array<{ student: Student; descriptor: number[] }>,
-  maxDistance = 0.50
-): { student: Student; distance: number; confidence: number } | null {
+  options?: { maxDistance?: number; minMatchPercent?: number }
+): {
+  matched: { student: Student; distance: number; confidence: number } | null;
+  nearestStudent: Student | null;
+  nearestConfidence: number;
+  nearestDistance: number;
+  belowThreshold: boolean;
+} {
+  const maxDistance = options?.maxDistance ?? 0.50;
+  const minMatchPercent = options?.minMatchPercent ?? 80;
+
   let bestStudent: Student | null = null;
   let bestDistance = Infinity;
 
@@ -350,23 +362,63 @@ export function matchDescriptorAgainstStudents(
     }
   }
 
-  if (!bestStudent || bestDistance > maxDistance) {
-    return null;
+  if (!bestStudent || !Number.isFinite(bestDistance)) {
+    return {
+      matched: null,
+      nearestStudent: null,
+      nearestConfidence: 0,
+      nearestDistance: Infinity,
+      belowThreshold: false,
+    };
   }
 
-  // Dist 0.0 -> 99%, dist 0.25 -> 93% (>90% strong match), dist 0.35 -> 89%, dist 0.50 -> 85%
-  const confidence = Math.max(55, Math.min(99, Math.round((1 - bestDistance * 0.30) * 100)));
+  // Dist 0.0 -> 99%, dist 0.25 -> 93%, dist 0.35 -> 89%, dist 0.50 -> 85%, dist 0.67 -> 80%
+  const confidence = Math.max(10, Math.min(99, Math.round((1 - bestDistance * 0.30) * 100)));
+  const thresholdMaxDistance = Math.max(
+    maxDistance,
+    (1 - minMatchPercent / 100) / 0.30 + 0.015
+  );
+
+  if (confidence >= minMatchPercent && bestDistance <= thresholdMaxDistance) {
+    return {
+      matched: {
+        student: bestStudent,
+        distance: bestDistance,
+        confidence,
+      },
+      nearestStudent: bestStudent,
+      nearestConfidence: confidence,
+      nearestDistance: bestDistance,
+      belowThreshold: false,
+    };
+  }
+
   return {
-    student: bestStudent,
-    distance: bestDistance,
-    confidence,
+    matched: null,
+    nearestStudent: bestStudent,
+    nearestConfidence: confidence,
+    nearestDistance: bestDistance,
+    belowThreshold: confidence >= 35,
   };
+}
+
+export function matchDescriptorAgainstStudents(
+  queryDescriptor: Float32Array | number[],
+  candidates: Array<{ student: Student; descriptor: number[] }>,
+  maxDistance = 0.50,
+  minMatchPercent = 80
+): { student: Student; distance: number; confidence: number } | null {
+  return evaluateDescriptorMatch(queryDescriptor, candidates, {
+    maxDistance,
+    minMatchPercent,
+  }).matched;
 }
 
 export async function detectAndMatchFacesOnVideo(
   video: HTMLVideoElement,
   candidates: Array<{ student: Student; descriptor: number[] }>,
-  maxDistance = 0.50
+  maxDistance = 0.50,
+  minMatchPercent = 80
 ): Promise<DetectedFaceMatch[]> {
   await loadFaceRecognitionModels();
   if (video.readyState < 2 || video.videoWidth === 0 || video.videoHeight === 0) {
@@ -385,15 +437,21 @@ export async function detectAndMatchFacesOnVideo(
 
   return detections.map((det) => {
     const descArr = roundDescriptor(det.descriptor);
-    const match = matchDescriptorAgainstStudents(det.descriptor, candidates, maxDistance);
+    const evalRes = evaluateDescriptorMatch(det.descriptor, candidates, {
+      maxDistance,
+      minMatchPercent,
+    });
     const { x, y, width, height } = det.detection.box;
     return {
       box: { x, y, width, height },
       descriptor: descArr,
       score: det.detection.score,
-      matchedStudent: match ? match.student : null,
-      distance: match ? match.distance : 1,
-      confidence: match ? match.confidence : 0,
+      matchedStudent: evalRes.matched ? evalRes.matched.student : null,
+      distance: evalRes.matched ? evalRes.matched.distance : evalRes.nearestDistance,
+      confidence: evalRes.matched ? evalRes.matched.confidence : 0,
+      nearestStudent: evalRes.nearestStudent,
+      nearestConfidence: evalRes.nearestConfidence,
+      belowThreshold: evalRes.belowThreshold,
     };
   });
 }

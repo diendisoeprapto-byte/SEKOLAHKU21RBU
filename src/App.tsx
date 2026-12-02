@@ -1884,6 +1884,8 @@ export default function App() {
                   onNavigateTab={setActiveTab}
                   showToast={showToast}
                   onOpenZoom={(url, title) => setZoomModal({ isOpen: true, url, title })}
+                  activeUser={activeUser}
+                  schoolNpsn={profile.npsn}
                 />
               )}
 

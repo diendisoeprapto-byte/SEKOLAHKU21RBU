@@ -1,0 +1,169 @@
+import { doc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
+import { db, guardReadOnlyFirestore } from './firebase';
+import { safeSetLocalStorage } from './storage';
+
+export const DEFAULT_NPSN = '20100673';
+export const DEFAULT_MIN_FACE_MATCH_PERCENT = 80;
+export const MIN_FACE_MATCH_PERCENT = 60;
+export const MAX_FACE_MATCH_PERCENT = 95;
+
+export const ATTENDANCE_SETTINGS_STORAGE_KEY = 'sekolahku_attendance_settings_v1';
+export const ATTENDANCE_SETTINGS_EVENT = 'sekolahku-attendance-settings-updated';
+
+export interface AttendanceFaceSettings {
+  minFaceMatchPercent: number;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export function clampFaceMatchPercent(value: unknown): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return DEFAULT_MIN_FACE_MATCH_PERCENT;
+  return Math.max(MIN_FACE_MATCH_PERCENT, Math.min(MAX_FACE_MATCH_PERCENT, Math.round(num)));
+}
+
+export function getFaceMatchSensitivityMeta(percent: number): {
+  label: string;
+  description: string;
+  badgeCls: string;
+} {
+  const p = clampFaceMatchPercent(percent);
+  if (p <= 74) {
+    return {
+      label: 'Longgar',
+      description: 'Cocok di kondisi cahaya kurang ideal, namun peluang kemiripan antar-siswa lebih tinggi.',
+      badgeCls: 'bg-amber-100 text-amber-900 border-amber-300',
+    };
+  }
+  if (p <= 84) {
+    return {
+      label: 'Seimbang / Direkomendasikan',
+      description: 'Keseimbangan terbaik antara kecepatan deteksi dan ketepatan identitas siswa.',
+      badgeCls: 'bg-emerald-100 text-emerald-900 border-emerald-300',
+    };
+  }
+  return {
+    label: 'Ketat',
+    description: 'Validasi sangat selektif; memerlukan pencahayaan baik dan posisi wajah menghadap kamera.',
+    badgeCls: 'bg-indigo-100 text-indigo-900 border-indigo-300',
+  };
+}
+
+export function getStoredAttendanceSettings(): AttendanceFaceSettings {
+  try {
+    const raw = localStorage.getItem(ATTENDANCE_SETTINGS_STORAGE_KEY);
+    if (!raw) {
+      return { minFaceMatchPercent: DEFAULT_MIN_FACE_MATCH_PERCENT };
+    }
+    const parsed = JSON.parse(raw) as Partial<AttendanceFaceSettings>;
+    return {
+      minFaceMatchPercent: clampFaceMatchPercent(parsed?.minFaceMatchPercent),
+      updatedAt: typeof parsed?.updatedAt === 'string' ? parsed.updatedAt : undefined,
+      updatedBy: typeof parsed?.updatedBy === 'string' ? parsed.updatedBy : undefined,
+    };
+  } catch {
+    return { minFaceMatchPercent: DEFAULT_MIN_FACE_MATCH_PERCENT };
+  }
+}
+
+export function saveLocalAttendanceSettings(settings: AttendanceFaceSettings): AttendanceFaceSettings {
+  const normalized: AttendanceFaceSettings = {
+    minFaceMatchPercent: clampFaceMatchPercent(settings.minFaceMatchPercent),
+    updatedAt: settings.updatedAt || new Date().toISOString(),
+    updatedBy: settings.updatedBy,
+  };
+  try {
+    safeSetLocalStorage(ATTENDANCE_SETTINGS_STORAGE_KEY, JSON.stringify(normalized));
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent(ATTENDANCE_SETTINGS_EVENT, { detail: normalized })
+      );
+    }
+  } catch {
+    // Ignore storage dispatch error
+  }
+  return normalized;
+}
+
+export async function saveAttendanceSettingsToCloud(
+  settings: AttendanceFaceSettings,
+  npsn?: string
+): Promise<AttendanceFaceSettings> {
+  guardReadOnlyFirestore('Simpan Pengaturan Presensi Wajah');
+  const safeNpsn = String(npsn || DEFAULT_NPSN).trim() || DEFAULT_NPSN;
+  const normalized = saveLocalAttendanceSettings({
+    ...settings,
+    updatedAt: new Date().toISOString(),
+  });
+
+  await setDoc(
+    doc(db, 'schools', safeNpsn, 'settings', 'attendance'),
+    {
+      minFaceMatchPercent: normalized.minFaceMatchPercent,
+      updatedAt: normalized.updatedAt,
+      updatedBy: normalized.updatedBy || 'admin',
+      serverUpdatedAt: serverTimestamp(),
+    },
+    { merge: true }
+  );
+
+  return normalized;
+}
+
+export function subscribeAttendanceSettingsFromCloud(
+  npsn: string | undefined,
+  onSync: (settings: AttendanceFaceSettings) => void
+): () => void {
+  const safeNpsn = String(npsn || DEFAULT_NPSN).trim() || DEFAULT_NPSN;
+  const handleLocalEvent = (e: Event) => {
+    const custom = e as CustomEvent<AttendanceFaceSettings>;
+    if (custom?.detail) {
+      onSync({
+        minFaceMatchPercent: clampFaceMatchPercent(custom.detail.minFaceMatchPercent),
+        updatedAt: custom.detail.updatedAt,
+        updatedBy: custom.detail.updatedBy,
+      });
+    } else {
+      onSync(getStoredAttendanceSettings());
+    }
+  };
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener(ATTENDANCE_SETTINGS_EVENT, handleLocalEvent);
+  }
+
+  let unsubFirestore = () => {};
+  try {
+    unsubFirestore = onSnapshot(
+      doc(db, 'schools', safeNpsn, 'settings', 'attendance'),
+      (snap) => {
+        if (!snap.exists()) return;
+        const data = snap.data() as Partial<AttendanceFaceSettings> | undefined;
+        if (!data || data.minFaceMatchPercent === undefined) return;
+        const normalized: AttendanceFaceSettings = {
+          minFaceMatchPercent: clampFaceMatchPercent(data.minFaceMatchPercent),
+          updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : undefined,
+          updatedBy: typeof data.updatedBy === 'string' ? data.updatedBy : undefined,
+        };
+        try {
+          safeSetLocalStorage(ATTENDANCE_SETTINGS_STORAGE_KEY, JSON.stringify(normalized));
+        } catch {
+          // Ignore storage error
+        }
+        onSync(normalized);
+      },
+      (err) => {
+        console.warn('Attendance settings snapshot warning:', err);
+      }
+    );
+  } catch {
+    // Ignore listener setup failure
+  }
+
+  return () => {
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(ATTENDANCE_SETTINGS_EVENT, handleLocalEvent);
+    }
+    unsubFirestore();
+  };
+}

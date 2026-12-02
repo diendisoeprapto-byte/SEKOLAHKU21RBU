@@ -52,7 +52,7 @@ import {
   extractDescriptorFromImageUrl,
   extractDescriptorFromFile,
   averageFaceDescriptors,
-  matchDescriptorAgainstStudents,
+  evaluateDescriptorMatch,
   detectAndMatchFacesOnVideo,
   startFaceCameraStream,
   stopFaceCameraStream,
@@ -76,7 +76,7 @@ import {
   subscribeNotificationConfigFromCloud,
   subscribeNotificationLogsFromCloud,
 } from '../../utils/attendanceNotifier';
-import { Student, KaldikDay } from '../../types';
+import { ActiveUser, Student, KaldikDay } from '../../types';
 import { AttendanceRecordItem } from '../../utils/storage';
 import { formatTanggalIndo, getLocalTimeStr, parseLocalDate } from '../../utils/dateUtils';
 import { TabId } from '../Sidebar';
@@ -92,6 +92,11 @@ import {
   playAttendanceTone,
   triggerCheckInVoiceGreeting,
 } from '../../utils/attendanceVoice';
+import {
+  getStoredAttendanceSettings,
+  subscribeAttendanceSettingsFromCloud,
+} from '../../utils/attendanceSettings';
+import { FaceMatchThresholdPanel } from '../FaceMatchThresholdPanel';
 
 interface Props {
   students: Student[];
@@ -108,6 +113,8 @@ interface Props {
   onNavigateTab: (tab: TabId) => void;
   showToast: (msg: string, type?: 'success' | 'error') => void;
   onOpenZoom: (url: string, title: string) => void;
+  activeUser?: ActiveUser;
+  schoolNpsn?: string;
 }
 
 type CameraDevice = DeviceCameraInfo;
@@ -143,6 +150,8 @@ export const AbsensiTab: React.FC<Props> = ({
   onNavigateTab,
   showToast,
   onOpenZoom,
+  activeUser,
+  schoolNpsn,
 }) => {
   const activeDate = selectedDate || liveTodayStr;
   const setActiveDate = onChangeDate;
@@ -173,6 +182,13 @@ export const AbsensiTab: React.FC<Props> = ({
   const [attendanceSession, setAttendanceSession] = useState<AttendanceEventType>('datang');
   const attendanceSessionRef = useRef<AttendanceEventType>(attendanceSession);
   attendanceSessionRef.current = attendanceSession;
+
+  const [minFaceMatchPercent, setMinFaceMatchPercent] = useState<number>(
+    () => getStoredAttendanceSettings().minFaceMatchPercent
+  );
+  const minFaceMatchPercentRef = useRef<number>(minFaceMatchPercent);
+  minFaceMatchPercentRef.current = minFaceMatchPercent;
+  const [isAdminThresholdPanelOpen, setIsAdminThresholdPanelOpen] = useState<boolean>(false);
 
   const [manualCode, setManualCode] = useState('');
   const [selectedStudentDropdown, setSelectedStudentDropdown] = useState('');
@@ -553,6 +569,14 @@ export const AbsensiTab: React.FC<Props> = ({
     };
   }, []);
 
+  // Sync Admin-configured Face Match Threshold (%) in real-time from Firestore & localStorage
+  useEffect(() => {
+    const unsub = subscribeAttendanceSettingsFromCloud(schoolNpsn, (settings) => {
+      setMinFaceMatchPercent(settings.minFaceMatchPercent);
+    });
+    return () => unsub();
+  }, [schoolNpsn]);
+
   // Play auditory tone using single reused AudioContext instance
   const playBeep = (type: 'success' | 'error' | 'duplicate' = 'success') => {
     playAttendanceTone(type, soundEnabledRef.current);
@@ -631,39 +655,11 @@ export const AbsensiTab: React.FC<Props> = ({
           : 'ALPA';
       const existingTime = existingRec.time || '--:--';
 
-      // Trigger inclusive Check-In voice greeting in isolated try/catch block
-      let voiceMessage = '';
-      let voiceNotice = '';
-      try {
-        playBeep('duplicate');
-        const voiceRes = triggerCheckInVoiceGreeting({
-          student,
-          eventType: 'datang',
-          outcome: 'already_recorded',
-          soundEnabled: soundEnabledRef.current,
-          now: new Date(),
-          onFallbackNotice: (msg, reason) => {
-            const prefix =
-              reason === 'muted'
-                ? '🔇 Sapaan (Mode Senyap): '
-                : reason === 'no_id_voice'
-                ? '🔊 Sapaan (Suara ID tidak tersedia): '
-                : '💬 Sapaan Kehadiran: ';
-            window.setTimeout(() => {
-              showToast(`${prefix}${msg}`, 'success');
-            }, 35);
-          },
-        });
-        voiceMessage = voiceRes.message;
-        if (!voiceRes.spoken && voiceRes.reason !== 'cooldown') {
-          voiceNotice =
-            voiceRes.reason === 'muted'
-              ? 'Mode senyap aktif'
-              : 'Teks sapaan ditampilkan di layar';
-        }
-      } catch {
-        // Voice synthesis errors never affect attendance flow
-      }
+      // alreadyRecorded === true -> mute ALL voice & chime; show on-screen text notice only
+      const alreadyMessage =
+        existingRec.status === 'H'
+          ? `Siswa sudah absen datang hari ini — ${student.nama}`
+          : `Siswa sudah tercatat ${existingLabel} hari ini — ${student.nama}`;
 
       setLastScannedStudent(
         `${student.nama} (${student.barcodeId}) - SUDAH ${existingLabel}`
@@ -676,8 +672,8 @@ export const AbsensiTab: React.FC<Props> = ({
         status: existingRec.status,
         alreadyPresent: true,
         methodLabel: options?.methodLabel,
-        voiceMessage,
-        voiceNotice,
+        voiceMessage: alreadyMessage,
+        voiceNotice: 'Suara dinonaktifkan otomatis (sudah absen datang)',
       });
 
       if (options?.isFaceAttendance || (options?.methodLabel || '').toLowerCase().includes('wajah')) {
@@ -692,8 +688,8 @@ export const AbsensiTab: React.FC<Props> = ({
       }
       showToast(
         existingRec.status === 'H'
-          ? `Anak ini sudah hadir! ${student.nama} telah absen pukul ${existingTime} (waktu tidak ditimpa).`
-          : `Anak ini sudah absen (${existingLabel}) pukul ${existingTime} — data tidak ditimpa.`,
+          ? `Siswa sudah absen datang hari ini — ${student.nama} (pukul ${existingTime}, waktu tidak ditimpa).`
+          : `Siswa sudah tercatat ${existingLabel} hari ini — ${student.nama} (pukul ${existingTime}).`,
         'error'
       );
       return;
@@ -713,7 +709,7 @@ export const AbsensiTab: React.FC<Props> = ({
     const statusLabel =
       status === 'H' ? 'HADIR' : status === 'S' ? 'SAKIT' : status === 'I' ? 'IZIN' : 'ALPA';
 
-    // Play auditory chime & inclusive Check-In voice greeting in isolated try/catch (only for status 'H')
+    // Play auditory chime & natural inclusive Check-In voice greeting ONLY when alreadyRecorded === false and status === 'H'
     let voiceMessage = '';
     let voiceNotice = '';
     try {
@@ -724,6 +720,7 @@ export const AbsensiTab: React.FC<Props> = ({
           student,
           eventType: 'datang',
           outcome,
+          alreadyRecorded: false,
           soundEnabled: soundEnabledRef.current,
           now: nowDate,
           onFallbackNotice: (msg, reason) => {
@@ -1184,10 +1181,12 @@ export const AbsensiTab: React.FC<Props> = ({
 
       if (video && canvas && video.readyState >= 2 && video.videoWidth > 0) {
         try {
+          const currentMinPercent = minFaceMatchPercentRef.current;
           const matches = await detectAndMatchFacesOnVideo(
             video,
             faceCandidatesRef.current,
-            faceThreshold
+            faceThreshold,
+            currentMinPercent
           );
 
           if (cancelled) return;
@@ -1222,9 +1221,12 @@ export const AbsensiTab: React.FC<Props> = ({
                 ctx.lineWidth = 3;
                 ctx.strokeRect(x, y, width, height);
 
-                const labelText = isMatched && m.matchedStudent
-                  ? `${m.matchedStudent.nama} (${m.confidence}%)`
-                  : 'Wajah Belum Terdaftar';
+                const labelText =
+                  isMatched && m.matchedStudent
+                    ? `${m.matchedStudent.nama} (${m.confidence}%)`
+                    : m.belowThreshold && m.nearestConfidence
+                    ? `Kecocokan ${m.nearestConfidence}% (< ${currentMinPercent}%)`
+                    : 'Wajah Belum Terdaftar';
                 ctx.font = 'bold 14px sans-serif';
                 const textW = ctx.measureText(labelText).width;
                 const pillW = textW + 16;
@@ -1275,7 +1277,7 @@ export const AbsensiTab: React.FC<Props> = ({
                   streak.count = 1;
                 }
 
-                const meetsConfidenceThreshold = bestMatched.confidence >= 85;
+                const meetsConfidenceThreshold = bestMatched.confidence >= currentMinPercent;
 
                 if (scanMode === 'dual' && dualVerifyRule === 'verify_barcode' && !autoSubmitFaceAttendance) {
                   setFaceStatusText(
@@ -1284,8 +1286,8 @@ export const AbsensiTab: React.FC<Props> = ({
                 } else if (autoSubmitFaceAttendance) {
                   setFaceStatusText(
                     meetsConfidenceThreshold
-                      ? `Terdeteksi: ${student.nama} (${bestMatched.confidence}% ≥ 85% • Auto-Submit Hadir)`
-                      : `Terdeteksi: ${student.nama} (${bestMatched.confidence}% • butuh ≥ 85% untuk Auto-Submit)`
+                      ? `Terdeteksi: ${student.nama} (${bestMatched.confidence}% ≥ ${currentMinPercent}% • Auto-Submit Hadir)`
+                      : `Kecocokan ${bestMatched.confidence}% di bawah batas ${currentMinPercent}%`
                   );
                 } else {
                   setFaceStatusText(
@@ -1293,7 +1295,7 @@ export const AbsensiTab: React.FC<Props> = ({
                   );
                 }
 
-                // Auto-submit attendance only when switch is ON, confidence >= 85%, and cooldown elapsed
+                // Auto-submit attendance only when switch is ON, confidence >= minFaceMatchPercent, and cooldown elapsed
                 const canTriggerFaceMode =
                   scanMode === 'face' ||
                   (scanMode === 'dual' && (dualVerifyRule === 'parallel' || meetsConfidenceThreshold));
@@ -1321,6 +1323,9 @@ export const AbsensiTab: React.FC<Props> = ({
                   });
                 }
               } else {
+                const belowMatch = matches.find(
+                  (m) => m.belowThreshold && (m.nearestConfidence || 0) > 0
+                );
                 liveFaceDetectionRef.current = {
                   student: null,
                   confidence: 0,
@@ -1339,6 +1344,8 @@ export const AbsensiTab: React.FC<Props> = ({
                 setFaceStatusText(
                   faceCandidatesRef.current.length === 0
                     ? 'Wajah terdeteksi, tetapi belum ada data wajah siswa yang terdaftar'
+                    : belowMatch && belowMatch.nearestConfidence
+                    ? `Kecocokan ${belowMatch.nearestConfidence}% di bawah batas ${currentMinPercent}%`
                     : 'Wajah terdeteksi tetapi belum cocok dengan data wajah terdaftar'
                 );
               }
@@ -1375,12 +1382,13 @@ export const AbsensiTab: React.FC<Props> = ({
         showToast('Tidak ada wajah yang terdeteksi jelas pada foto ini.', 'error');
         return;
       }
-      const match = matchDescriptorAgainstStudents(
-        extracted.descriptor,
-        faceCandidatesRef.current,
-        faceThreshold
-      );
-      if (match) {
+      const currentMinPercent = minFaceMatchPercentRef.current;
+      const evalRes = evaluateDescriptorMatch(extracted.descriptor, faceCandidatesRef.current, {
+        maxDistance: faceThreshold,
+        minMatchPercent: currentMinPercent,
+      });
+      if (evalRes.matched) {
+        const match = evalRes.matched;
         await recordAttendance(match.student, 'H', {
           skipIfAlreadyRecorded: true,
           methodLabel: `Foto Wajah (${match.confidence}%)`,
@@ -1393,7 +1401,14 @@ export const AbsensiTab: React.FC<Props> = ({
         );
       } else {
         playBeep('error');
-        showToast('Wajah pada foto tidak cocok dengan data wajah siswa yang terdaftar.', 'error');
+        if (evalRes.belowThreshold && evalRes.nearestConfidence > 0) {
+          showToast(
+            `Kecocokan ${evalRes.nearestConfidence}% di bawah batas ${currentMinPercent}% — wajah tidak dicatat.`,
+            'error'
+          );
+        } else {
+          showToast('Wajah pada foto tidak cocok dengan data wajah siswa yang terdaftar.', 'error');
+        }
       }
     } catch {
       playBeep('error');
@@ -2178,38 +2193,59 @@ export const AbsensiTab: React.FC<Props> = ({
             )}
           </div>
 
-          {/* Pengaturan Auto-Submit Absen Wajah (≥ 85%) — selalu terlihat di pengaturan AbsensiTab */}
-          <div className="p-3 rounded-2xl bg-indigo-50/70 border border-indigo-200 flex items-center justify-between gap-3">
-            <div className="min-w-0">
-              <div className="text-xs font-extrabold text-indigo-950 flex items-center gap-1.5">
-                <ScanFace className="w-3.5 h-3.5 text-indigo-700 shrink-0" />
-                <span>Auto-Submit Absen Wajah</span>
-                <span className="px-1.5 py-0.5 rounded-md bg-indigo-100 text-indigo-800 text-[10px] font-black">
-                  ≥ 85%
-                </span>
+          {/* Pengaturan Auto-Submit Absen Wajah & Ambang Kecocokan — selalu terlihat di pengaturan AbsensiTab */}
+          <div className="space-y-2.5">
+            <div className="p-3 rounded-2xl bg-indigo-50/70 border border-indigo-200 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-xs font-extrabold text-indigo-950 flex flex-wrap items-center gap-1.5">
+                  <ScanFace className="w-3.5 h-3.5 text-indigo-700 shrink-0" />
+                  <span>Auto-Submit Absen Wajah</span>
+                  <span className="px-1.5 py-0.5 rounded-md bg-indigo-100 text-indigo-800 text-[10px] font-black">
+                    ≥ {minFaceMatchPercent}%
+                  </span>
+                  {activeUser?.role === 'admin' && (
+                    <button
+                      type="button"
+                      onClick={() => setIsAdminThresholdPanelOpen((prev) => !prev)}
+                      className="px-2 py-0.5 rounded-md bg-white hover:bg-indigo-100 text-indigo-800 border border-indigo-300 text-[10px] font-extrabold cursor-pointer transition"
+                      title="Atur batas persentase kecocokan scan wajah (Khusus Admin)"
+                    >
+                      {isAdminThresholdPanelOpen ? 'Tutup Pengaturan' : 'Atur Batas'}
+                    </button>
+                  )}
+                </div>
+                <p className="text-[11px] text-indigo-800/80 mt-0.5 leading-snug">
+                  {autoSubmitFaceAttendance
+                    ? `Aktif — kehadiran otomatis disimpan saat kesamaan wajah mencapai ${minFaceMatchPercent}% atau lebih.`
+                    : 'Nonaktif — tampilkan tombol konfirmasi manual saat wajah siswa terdeteksi.'}
+                </p>
               </div>
-              <p className="text-[11px] text-indigo-800/80 mt-0.5 leading-snug">
-                {autoSubmitFaceAttendance
-                  ? 'Aktif — kehadiran otomatis disimpan saat kesamaan wajah mencapai 85% atau lebih.'
-                  : 'Nonaktif — tampilkan tombol konfirmasi manual saat wajah siswa terdeteksi.'}
-              </p>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={autoSubmitFaceAttendance}
-              aria-label="Auto-Submit Absen Wajah"
-              onClick={() => handleToggleAutoSubmitFace(!autoSubmitFaceAttendance)}
-              className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                autoSubmitFaceAttendance ? 'bg-indigo-600' : 'bg-slate-300'
-              }`}
-            >
-              <span
-                className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm transition duration-200 ease-in-out ${
-                  autoSubmitFaceAttendance ? 'translate-x-5' : 'translate-x-0'
+              <button
+                type="button"
+                role="switch"
+                aria-checked={autoSubmitFaceAttendance}
+                aria-label="Auto-Submit Absen Wajah"
+                onClick={() => handleToggleAutoSubmitFace(!autoSubmitFaceAttendance)}
+                className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                  autoSubmitFaceAttendance ? 'bg-indigo-600' : 'bg-slate-300'
                 }`}
+              >
+                <span
+                  className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm transition duration-200 ease-in-out ${
+                    autoSubmitFaceAttendance ? 'translate-x-5' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </div>
+
+            {activeUser?.role === 'admin' && isAdminThresholdPanelOpen && (
+              <FaceMatchThresholdPanel
+                compact
+                npsn={schoolNpsn}
+                adminName={activeUser.name}
+                showToast={showToast}
               />
-            </button>
+            )}
           </div>
 
           {/* Pengaturan Notifikasi & Log Otomatis Telegram / WhatsApp (Absen Wajah) */}
@@ -2613,10 +2649,10 @@ export const AbsensiTab: React.FC<Props> = ({
                     </div>
                   </div>
 
-                  {/* Manual Confirm Action when face is detected & auto-submit is OFF or < 85% */}
+                  {/* Manual Confirm Action when face is detected & auto-submit is OFF or < minFaceMatchPercent */}
                   {faceCameraActive &&
                     liveDetectedFace?.studentId &&
-                    (!autoSubmitFaceAttendance || liveDetectedFace.confidence < 85) && (() => {
+                    (!autoSubmitFaceAttendance || liveDetectedFace.confidence < minFaceMatchPercent) && (() => {
                       const detectedStudent = students.find((s) => s.id === liveDetectedFace.studentId);
                       if (!detectedStudent) return null;
                       return (
@@ -2944,14 +2980,20 @@ export const AbsensiTab: React.FC<Props> = ({
                   <div
                     className={`mt-2.5 px-3 py-2 rounded-2xl border text-[11px] font-semibold flex items-start gap-2 ${theme.dupBoxCls}`}
                   >
-                    {soundEnabled ? (
+                    {soundEnabled && !isDuplicate ? (
                       <Volume2 className="w-3.5 h-3.5 shrink-0 mt-0.5" />
                     ) : (
                       <VolumeX className="w-3.5 h-3.5 shrink-0 mt-0.5" />
                     )}
                     <div className="min-w-0">
-                      <span className="font-extrabold">Sapaan Absen Datang: </span>
-                      <span>“{scannedSuccessItem.voiceMessage}”</span>
+                      <span className="font-extrabold">
+                        {isDuplicate ? 'Info Kehadiran: ' : 'Sapaan Absen Datang: '}
+                      </span>
+                      <span>
+                        {isDuplicate
+                          ? scannedSuccessItem.voiceMessage
+                          : `“${scannedSuccessItem.voiceMessage}”`}
+                      </span>
                       {scannedSuccessItem.voiceNotice && (
                         <span className="ml-1.5 opacity-80 italic">
                           ({scannedSuccessItem.voiceNotice})
