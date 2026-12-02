@@ -18,11 +18,15 @@ import {
   KaldikDay,
   ActiveUser,
   ActiveExamHeaderStatus,
+  canAccessSarahAssistant,
   canAccessStudentIncidents,
+  canAccessWorkPerformance,
+  canAccessBehaviorAssessment,
   hasAdminMenuAccess,
   isReadOnlyRole,
 } from './types';
 import { InputNilaiAkhirTab } from './components/tabs/InputNilaiAkhirTab';
+import { InputAktivitasKinerjaTab } from './components/tabs/InputAktivitasKinerjaTab';
 import {
   getStoredProfile,
   saveStoredProfile,
@@ -1079,6 +1083,18 @@ export default function App() {
             resolvedTab = WALI_ALLOWED_TABS.includes(storedTab) ? storedTab : 'rapor';
           } else if (storedTab === 'laporan_catatan_siswa' && !canAccessStudentIncidents(user)) {
             resolvedTab = 'dashboard';
+          } else if (storedTab === 'asisten-sarah' && !canAccessSarahAssistant(user)) {
+            resolvedTab = 'dashboard';
+          } else if (storedTab === 'input-aktivitas-kinerja' && !canAccessWorkPerformance(user)) {
+            resolvedTab = 'dashboard';
+          } else if (
+            (storedTab === 'penilaian-perilaku' ||
+              storedTab === 'validasi-kinerja-kepsek' ||
+              storedTab === 'validasi-realisasi-renkin' ||
+              storedTab === 'rekap-capaian-tahunan') &&
+            !canAccessBehaviorAssessment(user)
+          ) {
+            resolvedTab = 'dashboard';
           }
           return { user, tab: resolvedTab };
         }
@@ -1155,6 +1171,18 @@ export default function App() {
     } else if (currentRole === 'wali_murid' && !WALI_ALLOWED_TABS.includes(tab)) {
       safeTab = 'rapor';
     } else if (tab === 'laporan_catatan_siswa' && !canAccessStudentIncidents(currentUser)) {
+      safeTab = 'dashboard';
+    } else if (tab === 'asisten-sarah' && !canAccessSarahAssistant(currentUser)) {
+      safeTab = 'dashboard';
+    } else if (tab === 'input-aktivitas-kinerja' && !canAccessWorkPerformance(currentUser)) {
+      safeTab = 'dashboard';
+    } else if (
+      (tab === 'penilaian-perilaku' ||
+        tab === 'validasi-kinerja-kepsek' ||
+        tab === 'validasi-realisasi-renkin' ||
+        tab === 'rekap-capaian-tahunan') &&
+      !canAccessBehaviorAssessment(currentUser)
+    ) {
       safeTab = 'dashboard';
     }
     setActiveTabState(safeTab);
@@ -2213,8 +2241,11 @@ export default function App() {
                 />
               )}
 
-              {/* Tab Asisten AI SARAH (Khusus Guru & Admin - Dinonaktifkan Penuh untuk Tamu & Wali Murid) */}
-              {activeUser.role !== 'siswa' && !isReadOnlyRole(activeUser.role) && activeTab === 'asisten-sarah' && (
+              {/* Tab Asisten AI SARAH (Khusus Guru & Admin - Dinonaktifkan Penuh untuk Tamu, Wali Murid, Asesor, & Pengawas) */}
+              {activeUser.role !== 'siswa' &&
+                !isReadOnlyRole(activeUser.role) &&
+                canAccessSarahAssistant(activeUser) &&
+                activeTab === 'asisten-sarah' && (
                 <SarahAssistantTab
                   activeUser={activeUser}
                   profile={profile}
@@ -2222,6 +2253,34 @@ export default function App() {
                   subjects={subjects}
                   showToast={showToast}
                   onNavigateTab={setActiveTab}
+                />
+              )}
+
+              {/* Tab Input Aktivitas & Kinerja + Menu Kepala Sekolah */}
+              {((activeTab === 'input-aktivitas-kinerja' && canAccessWorkPerformance(activeUser)) ||
+                ((activeTab === 'penilaian-perilaku' ||
+                  activeTab === 'validasi-kinerja-kepsek' ||
+                  activeTab === 'validasi-realisasi-renkin' ||
+                  activeTab === 'rekap-capaian-tahunan') &&
+                  canAccessBehaviorAssessment(activeUser))) && (
+                <InputAktivitasKinerjaTab
+                  key={activeTab}
+                  activeUser={activeUser}
+                  profile={profile}
+                  teachers={teachers}
+                  kaldikDays={kaldikDays}
+                  showToast={showToast}
+                  initialSubTab={
+                    activeTab === 'penilaian-perilaku'
+                      ? 'penilaian_perilaku'
+                      : activeTab === 'validasi-kinerja-kepsek'
+                      ? 'validasi_kinerja'
+                      : activeTab === 'validasi-realisasi-renkin'
+                      ? 'validasi_realisasi_renkin'
+                      : activeTab === 'rekap-capaian-tahunan'
+                      ? 'rekap_tahunan'
+                      : 'aktivitas'
+                  }
                 />
               )}
 

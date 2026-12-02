@@ -53,6 +53,7 @@ import {
   SchoolProfile,
   Subject,
   TUJUH_KEBIASAAN_LIST,
+  canAccessSarahAssistant,
 } from '../../types';
 import {
   CLASSES_LIST,
@@ -2087,6 +2088,18 @@ export const SarahAssistantTab: React.FC<Props> = ({
       .sort((a, b) => b[1] - a[1])
       .slice(0, 5);
   }, [filteredStudentLogs]);
+
+  if (!canAccessSarahAssistant(activeUser)) {
+    return (
+      <section className="p-8 rounded-3xl border-2 border-rose-200 bg-rose-50 text-rose-950 text-center space-y-2">
+        <Lock className="w-8 h-8 mx-auto text-rose-600" />
+        <h2 className="font-display font-black text-lg">Akses Asisten AI SARAH Dibatasi</h2>
+        <p className="text-sm text-rose-800">
+          Fitur Asisten AI SARAH tidak tersedia untuk peran Tamu, Wali Murid, Asesor, atau Pengawas.
+        </p>
+      </section>
+    );
+  }
 
   return (
     <section className="space-y-6">

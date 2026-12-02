@@ -146,8 +146,8 @@ export const FaceMatchThresholdPanel: React.FC<Props> = ({
             className="w-full accent-indigo-600 cursor-pointer"
           />
           <div className="flex items-center justify-between text-[10px] font-bold text-slate-500">
-            <span>88% (Minimum / Bawaan)</span>
-            <span>93% (Sangat Ketat)</span>
+            <span>70% (Longgar)</span>
+            <span>88% (Default Ketat / Aman Tinggi)</span>
             <span>98% (Maksimal)</span>
           </div>
         </div>
@@ -156,7 +156,7 @@ export const FaceMatchThresholdPanel: React.FC<Props> = ({
           <strong className="text-slate-800">Sensitivitas ({draftPercent}%):</strong>{' '}
           {sensitivity.description}{' '}
           <span className="text-slate-500">
-            (Panduan: 88–89% Ketat / Aman • 90–93% Sangat Ketat • ≥ 94% Ekstra Ketat)
+            (Panduan: 70–84% Longgar • 85–87% Seimbang • ≥ 88% Ketat / Aman Tinggi)
           </span>
         </p>
       </div>

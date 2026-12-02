@@ -5,7 +5,7 @@ import { safeSetLocalStorage } from './storage';
 export const DEFAULT_NPSN = '20100673';
 export const DEFAULT_FACE_MATCH_PERCENT = 88;
 export const DEFAULT_MIN_FACE_MATCH_PERCENT = DEFAULT_FACE_MATCH_PERCENT;
-export const MIN_FACE_MATCH_PERCENT = 88;
+export const MIN_FACE_MATCH_PERCENT = 70;
 export const MAX_FACE_MATCH_PERCENT = 98;
 export const ATTENDANCE_SETTINGS_POLICY_VERSION = 3;
 
@@ -31,24 +31,24 @@ export function getFaceMatchSensitivityMeta(percent: number): {
   badgeCls: string;
 } {
   const p = clampFaceMatchPercent(percent);
-  if (p < 90) {
+  if (p < 85) {
     return {
-      label: 'Ketat / Aman (88–89%)',
-      description: 'Standar minimum aman (≥ 88%) yang responsif sekaligus menjaga ketepatan identitas siswa.',
-      badgeCls: 'bg-emerald-100 text-emerald-900 border-emerald-300',
+      label: 'Longgar',
+      description: 'Lebih toleran terhadap pencahayaan redup, namun berisiko mencocokkan wajah mirip.',
+      badgeCls: 'bg-amber-100 text-amber-900 border-amber-300',
     };
   }
-  if (p < 94) {
+  if (p < 88) {
     return {
-      label: 'Sangat Ketat',
-      description: 'Validasi ketat (90–93%) untuk meminimalkan risiko salah cocok ke nama siswa lain.',
+      label: 'Seimbang',
+      description: 'Validasi cukup ketat, namun tetap disarankan memakai standar minimal 88% untuk keamanan optimal.',
       badgeCls: 'bg-sky-100 text-sky-900 border-sky-300',
     };
   }
   return {
-    label: 'Ekstra Ketat',
-    description: 'Validasi maksimal (≥ 94%) untuk pencahayaan optimal dan pendaftaran wajah beresolusi jernih.',
-    badgeCls: 'bg-indigo-100 text-indigo-900 border-indigo-300',
+    label: 'Ketat / Aman Tinggi',
+    description: 'Standar aman tinggi (≥ 88%) untuk mencegah salah cocok ke nama siswa lain.',
+    badgeCls: 'bg-emerald-100 text-emerald-900 border-emerald-300',
   };
 }
 

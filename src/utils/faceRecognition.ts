@@ -457,7 +457,7 @@ export function evaluateDescriptorMatch(
   belowThreshold: boolean;
 } {
   const maxDistance = options?.maxDistance ?? 0.50;
-  const minMatchPercent = Math.max(88, options?.minMatchPercent ?? 88);
+  const minMatchPercent = options?.minMatchPercent ?? 88;
 
   let bestStudent: Student | null = null;
   let bestDistance = Infinity;

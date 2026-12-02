@@ -65,6 +65,10 @@ export const TENANT_SUBCOLLECTIONS = [
   'exams',
   'exam_answer_keys',
   'inventory_items',
+  'work_activities',
+  'renkin_indicators',
+  'behavior_assessments',
+  'indicator_realizations',
 ] as const;
 
 // Koleksi yang dokumen usangnya aman dibersihkan saat mode Replace Full

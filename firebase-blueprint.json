@@ -532,6 +532,148 @@
         "recordedBy",
         "updatedAt"
       ]
+    },
+    "WorkActivityRecord": {
+      "title": "WorkActivityRecord",
+      "description": "Catatan aktivitas harian dan kinerja pegawai (E-Kinerja) per NPSN sekolah",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 160 },
+        "npsn": { "type": "string", "maxLength": 40 },
+        "date": { "type": "string", "maxLength": 30 },
+        "jenis": { "type": "string", "enum": ["Utama", "Umum"] },
+        "jamMulai": { "type": "string", "maxLength": 20 },
+        "jamSelesai": { "type": "string", "maxLength": 20 },
+        "waktuEfektif": { "type": "number" },
+        "indikatorId": { "type": "string", "maxLength": 160 },
+        "indikatorKinerja": { "type": "string", "maxLength": 500 },
+        "aktivitas": { "type": "string", "maxLength": 500 },
+        "keterangan": { "type": "string", "maxLength": 2000 },
+        "volume": { "type": "number" },
+        "satuanVolume": { "type": "string", "maxLength": 60 },
+        "statusValidasi": {
+          "type": "string",
+          "enum": ["Belum validasi", "Disetujui", "Ditolak"]
+        },
+        "kode": { "type": "string", "maxLength": 160 },
+        "pegawaiNama": { "type": "string", "maxLength": 200 },
+        "pegawaiNip": { "type": "string", "maxLength": 80 },
+        "createdBy": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "maxLength": 60 },
+        "updatedAt": { "type": "string", "maxLength": 60 }
+      },
+      "required": [
+        "id",
+        "npsn",
+        "date",
+        "jenis",
+        "jamMulai",
+        "jamSelesai",
+        "waktuEfektif",
+        "indikatorKinerja",
+        "aktivitas",
+        "volume",
+        "statusValidasi",
+        "kode",
+        "updatedAt"
+      ]
+    },
+    "RenkinYearConfigDoc": {
+      "title": "RenkinYearConfigDoc",
+      "description": "Konfigurasi indikator Rencana Kinerja (Renkin) tahunan per NPSN sekolah",
+      "type": "object",
+      "properties": {
+        "year": { "type": "number" },
+        "npsn": { "type": "string", "maxLength": 40 },
+        "indicators": { "type": "array" },
+        "item1213Mode": {
+          "type": "string",
+          "enum": ["both", "item12_only", "item13_only"]
+        },
+        "updatedAt": { "type": "string", "maxLength": 60 },
+        "updatedBy": { "type": "string", "maxLength": 200 }
+      },
+      "required": ["year", "npsn", "indicators", "item1213Mode", "updatedAt", "updatedBy"]
+    },
+    "BehaviorAssessmentRecord": {
+      "title": "BehaviorAssessmentRecord",
+      "description": "Penilaian perilaku kerja ASN BerAKHLAK bulanan oleh Kepala Sekolah per NPSN sekolah",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 160 },
+        "npsn": { "type": "string", "maxLength": 40 },
+        "year": { "type": "number" },
+        "month": { "type": "number" },
+        "teacherId": { "type": "string", "maxLength": 160 },
+        "nrk": { "type": "string", "maxLength": 80 },
+        "teacherName": { "type": "string", "maxLength": 200 },
+        "jabatan": { "type": "string", "maxLength": 160 },
+        "unitKerja": { "type": "string", "maxLength": 200 },
+        "ratings": { "type": "array" },
+        "totalNilai": { "type": "number" },
+        "rataRataNilai": { "type": "number" },
+        "predikatPerilaku": {
+          "type": "string",
+          "enum": ["Di bawah ekspektasi", "Sesuai ekspektasi", "Di atas ekspektasi"]
+        },
+        "catatanPenilai": { "type": "string", "maxLength": 2000 },
+        "penilaiNama": { "type": "string", "maxLength": 200 },
+        "penilaiNip": { "type": "string", "maxLength": 80 },
+        "updatedAt": { "type": "string", "maxLength": 60 },
+        "updatedBy": { "type": "string", "maxLength": 200 }
+      },
+      "required": [
+        "id",
+        "npsn",
+        "year",
+        "month",
+        "teacherId",
+        "teacherName",
+        "ratings",
+        "totalNilai",
+        "rataRataNilai",
+        "predikatPerilaku",
+        "penilaiNama",
+        "updatedAt",
+        "updatedBy"
+      ]
+    },
+    "IndicatorRealizationRecord": {
+      "title": "IndicatorRealizationRecord",
+      "description": "Realisasi bulanan indikator rencana kinerja pegawai per NPSN sekolah",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 160 },
+        "npsn": { "type": "string", "maxLength": 40 },
+        "year": { "type": "number" },
+        "month": { "type": "number" },
+        "teacherId": { "type": "string", "maxLength": 160 },
+        "teacherName": { "type": "string", "maxLength": 200 },
+        "indicatorId": { "type": "string", "maxLength": 160 },
+        "indicatorTitle": { "type": "string", "maxLength": 500 },
+        "targetBulan": { "type": "number" },
+        "realisasi": { "type": "number" },
+        "keterangan": { "type": "string", "maxLength": 2000 },
+        "kepsekVerified": { "type": "boolean" },
+        "kepsekRealisasi": { "type": "number" },
+        "kepsekVerifiedAt": { "type": "string", "maxLength": 60 },
+        "kepsekVerifiedBy": { "type": "string", "maxLength": 200 },
+        "kepsekNote": { "type": "string", "maxLength": 2000 },
+        "updatedAt": { "type": "string", "maxLength": 60 },
+        "updatedBy": { "type": "string", "maxLength": 200 }
+      },
+      "required": [
+        "id",
+        "npsn",
+        "year",
+        "month",
+        "indicatorId",
+        "indicatorTitle",
+        "targetBulan",
+        "realisasi",
+        "updatedAt",
+        "updatedBy"
+      ]
     }
   },
   "firestore": {
@@ -654,6 +796,22 @@
     "/schools/{npsn}/student_incidents/{incidentId}": {
       "schema": "StudentIncident",
       "description": "Catatan masalah dan bimbingan siswa terisolasi per NPSN sekolah dengan filter visibilitas wali murid"
+    },
+    "/schools/{npsn}/work_activities/{activityId}": {
+      "schema": "WorkActivityRecord",
+      "description": "Catatan aktivitas harian dan kinerja pegawai (E-Kinerja) per NPSN sekolah"
+    },
+    "/schools/{npsn}/renkin_indicators/{yearId}": {
+      "schema": "RenkinYearConfigDoc",
+      "description": "Konfigurasi indikator Rencana Kinerja (Renkin) tahunan per NPSN sekolah"
+    },
+    "/schools/{npsn}/behavior_assessments/{assessmentId}": {
+      "schema": "BehaviorAssessmentRecord",
+      "description": "Penilaian perilaku ASN BerAKHLAK bulanan oleh Kepala Sekolah per NPSN sekolah"
+    },
+    "/schools/{npsn}/indicator_realizations/{realizationId}": {
+      "schema": "IndicatorRealizationRecord",
+      "description": "Realisasi bulanan indikator rencana kinerja pegawai per NPSN sekolah"
     },
     "/shared_kkg_items/{itemId}": {
       "schema": "SharedKkgItem",

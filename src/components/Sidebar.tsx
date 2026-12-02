@@ -41,15 +41,21 @@ import {
   Palette,
   Info,
   ClipboardCheck,
+  Briefcase,
+  CheckCircle2,
 } from 'lucide-react';
 import {
   ActiveExamHeaderStatus,
   ActiveUser,
   SchoolProfile,
   Student,
+  canAccessSarahAssistant,
   canAccessStudentIncidents,
+  canAccessWorkPerformance,
+  canAccessBehaviorAssessment,
   hasAdminMenuAccess,
   isAbkExcludedFromTka,
+  isKepalaSekolahUser,
 } from '../types';
 import { isEndiSoepraptoUser } from '../utils/sarahAttachments';
 import { APP_VERSION_FOOTER_TEXT } from '../utils/appVersion';
@@ -105,6 +111,11 @@ export type TabId =
   | 'asisten-sarah'
   | 'administrasi-pembelajaran'
   | 'input-nilai-akhir'
+  | 'input-aktivitas-kinerja'
+  | 'validasi-kinerja-kepsek'
+  | 'validasi-realisasi-renkin'
+  | 'penilaian-perilaku'
+  | 'rekap-capaian-tahunan'
   | 'tema-dinamis'
   | 'super-access-endi';
 
@@ -147,12 +158,17 @@ export const Sidebar: React.FC<Props> = ({
     group3: false,
     group4: false,
     groupTka: false,
+    groupKepsek: isKepalaSekolahUser(activeUser),
     group5: false,
   });
 
   useEffect(() => {
-    setOpenGroups((prev) => ({ ...prev, group5: false }));
-  }, [activeUser.role, activeUser.username]);
+    setOpenGroups((prev) => ({
+      ...prev,
+      groupKepsek: isKepalaSekolahUser(activeUser) ? true : prev.groupKepsek,
+      group5: false,
+    }));
+  }, [activeUser.role, activeUser.username, activeUser.detail, activeUser.name]);
 
   const toggleGroup = (grp: string) => {
     setOpenGroups((prev) => ({ ...prev, [grp]: !prev[grp] }));
@@ -286,7 +302,7 @@ export const Sidebar: React.FC<Props> = ({
             </button>
           )
         ) : (
-          activeUser.role !== 'guest' && activeUser.role !== 'wali_murid' && (
+          canAccessSarahAssistant(activeUser) && (
             <button
               type="button"
               onClick={() => onSelectTab('asisten-sarah')}
@@ -1175,6 +1191,119 @@ export const Sidebar: React.FC<Props> = ({
                   <ChevronRight className={`w-4 h-4 ${activeTab === 'inventaris-sarpras' ? 'text-white/90' : 'text-indigo-600/70'}`} />
                 </button>
               )}
+
+            {/* MENU KHUSUS: INPUT AKTIVITAS & KINERJA (ADMIN & ENDI SOEPRAPTO) */}
+            {canAccessWorkPerformance(activeUser) &&
+              (!searchQuery || 'input aktivitas kinerja ekinerja renkin capaian impor'.includes(searchQuery)) && (
+                <button
+                  type="button"
+                  onClick={() => onSelectTab('input-aktivitas-kinerja')}
+                  className={`w-full px-4 py-3 rounded-2xl font-display font-black text-xs uppercase tracking-wider flex items-center justify-between text-left transition border shadow-2xs cursor-pointer ${
+                    activeTab === 'input-aktivitas-kinerja'
+                      ? 'bg-gradient-to-r from-emerald-600 to-teal-700 text-white border-transparent shadow-md'
+                      : 'border-emerald-200/80 bg-emerald-50/70 text-emerald-950 hover:bg-emerald-100/70'
+                  }`}
+                >
+                  <span className="flex items-center gap-2">
+                    <Briefcase className={`w-4 h-4 ${activeTab === 'input-aktivitas-kinerja' ? 'text-white' : 'text-emerald-700'}`} />
+                    <span>INPUT AKTIVITAS &amp; KINERJA</span>
+                  </span>
+                  <ChevronRight className={`w-4 h-4 ${activeTab === 'input-aktivitas-kinerja' ? 'text-white/90' : 'text-emerald-700/70'}`} />
+                </button>
+              )}
+
+            {/* MENU KEPALA SEKOLAH: VALIDASI KINERJA & AKTIVITAS, PENILAIAN PERILAKU & REKAP CAPAIAN */}
+            {canAccessBehaviorAssessment(activeUser) && (
+              <div className="rounded-2xl border border-sky-200/90 bg-sky-50/70 overflow-hidden shadow-2xs">
+                <button
+                  type="button"
+                  onClick={() => toggleGroup('groupKepsek')}
+                  className="w-full px-4 py-3 bg-sky-100/80 hover:bg-sky-100 flex items-center justify-between text-left transition cursor-pointer"
+                >
+                  <span className="font-display font-black text-xs uppercase tracking-wider text-sky-950 flex items-center gap-2">
+                    <HeartHandshake className="w-4 h-4 text-sky-700" />
+                    <span>MENU KEPALA SEKOLAH</span>
+                  </span>
+                  {openGroups.groupKepsek || Boolean(searchQuery) ? (
+                    <ChevronDown className="w-4 h-4 text-sky-700" />
+                  ) : (
+                    <ChevronRight className="w-4 h-4 text-sky-700" />
+                  )}
+                </button>
+                {(openGroups.groupKepsek || Boolean(searchQuery)) && (
+                  <div className="p-2 space-y-1 bg-white/90 border-t border-sky-100">
+                    {(!searchQuery ||
+                      'validasi kinerja aktivitas harian renkin kepala sekolah kepsek setujui tolak'.includes(
+                        searchQuery
+                      )) && (
+                      <button
+                        type="button"
+                        onClick={() => onSelectTab('validasi-kinerja-kepsek')}
+                        className={`w-full px-3 py-2.5 rounded-xl font-display font-extrabold text-xs flex items-center gap-2.5 text-left transition cursor-pointer ${
+                          activeTab === 'validasi-kinerja-kepsek'
+                            ? 'bg-sky-700 text-white shadow-xs'
+                            : 'text-slate-700 hover:bg-sky-50'
+                        }`}
+                      >
+                        <ClipboardCheck className="w-4 h-4 shrink-0" />
+                        <span>Validasi Kinerja &amp; Aktivitas</span>
+                      </button>
+                    )}
+                    {(!searchQuery ||
+                      'validasi realisasi rencana kinerja pppk target capaian kepala sekolah kepsek'.includes(
+                        searchQuery
+                      )) && (
+                      <button
+                        type="button"
+                        onClick={() => onSelectTab('validasi-realisasi-renkin')}
+                        className={`w-full px-3 py-2.5 rounded-xl font-display font-extrabold text-xs flex items-center gap-2.5 text-left transition cursor-pointer ${
+                          activeTab === 'validasi-realisasi-renkin'
+                            ? 'bg-sky-600 text-white shadow-xs'
+                            : 'text-slate-700 hover:bg-sky-50'
+                        }`}
+                      >
+                        <CheckCircle2 className="w-4 h-4 shrink-0" />
+                        <span>Validasi Realisasi Renkin</span>
+                      </button>
+                    )}
+                    {(!searchQuery ||
+                      'penilaian perilaku kepala sekolah kepsek berakhlak ekspektasi'.includes(
+                        searchQuery
+                      )) && (
+                      <button
+                        type="button"
+                        onClick={() => onSelectTab('penilaian-perilaku')}
+                        className={`w-full px-3 py-2.5 rounded-xl font-display font-extrabold text-xs flex items-center gap-2.5 text-left transition cursor-pointer ${
+                          activeTab === 'penilaian-perilaku'
+                            ? 'bg-indigo-700 text-white shadow-xs'
+                            : 'text-slate-700 hover:bg-indigo-50'
+                        }`}
+                      >
+                        <HeartHandshake className="w-4 h-4 shrink-0" />
+                        <span>Penilaian Perilaku (BerAKHLAK)</span>
+                      </button>
+                    )}
+                    {(!searchQuery ||
+                      'rekapitulasi capaian kinerja tahunan bulanan kepala sekolah kepsek'.includes(
+                        searchQuery
+                      )) && (
+                      <button
+                        type="button"
+                        onClick={() => onSelectTab('rekap-capaian-tahunan')}
+                        className={`w-full px-3 py-2.5 rounded-xl font-display font-extrabold text-xs flex items-center gap-2.5 text-left transition cursor-pointer ${
+                          activeTab === 'rekap-capaian-tahunan'
+                            ? 'bg-emerald-700 text-white shadow-xs'
+                            : 'text-slate-700 hover:bg-emerald-50'
+                        }`}
+                      >
+                        <BarChart3 className="w-4 h-4 shrink-0" />
+                        <span>Rekap Capaian Tahunan</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* GRUP 8: 8. PENGATURAN & SISTEM */}
             <div className="rounded-2xl border border-slate-200 bg-slate-100/80 overflow-hidden shadow-2xs">

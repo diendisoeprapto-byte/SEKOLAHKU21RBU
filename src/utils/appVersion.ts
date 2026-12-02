@@ -31,13 +31,13 @@ export const CHANGELOG_DATA: ChangelogVersionItem[] = [
   {
     version: 'v5.8.1',
     date: '1 Desember 2026',
-    title: 'Pembaruan Rilis v5.8.1: Sapaan Suara Alami Inklusif & Pengaturan Ambang Scan Wajah Admin',
+    title: 'Pembaruan Rilis v5.8.1: Sapaan Suara Inklusif, Scan Wajah 88%, E-Kinerja & Penilaian Perilaku Kepala Sekolah',
     highlights: [
-      'Menyempurnakan suara sapaan otomatis Absen Datang agar terdengar lebih alami dengan prioritas voice id-ID Natural/Neural/Online/Enhanced, tempo ramah, variasi kalimat penyemangat, serta salam inklusif multi-agama (Assalamualaikum untuk Islam, Salam sejahtera, Om Swastiastu, Namo Buddhaya, Salam kebajikan) dan salam waktu otomatis.',
-      'Menonaktifkan suara sapaan dan chime secara otomatis apabila siswa sudah tercatat absen datang hari ini (hanya menampilkan notifikasi teks di layar), serta menjaga mode Absen Pulang tetap senyap.',
-      'Menetapkan ambang batas bawaan scan wajah mulai dari 88% ke atas (rentang kontrol Admin 88%–98%, label Ketat / Aman ≥ 88%) yang tersinkron real-time ke Cloud Firestore, serta membatalkan pencocokan otomatis tanpa menampilkan nama siswa bila skor di bawah batas.',
-      'Menambahkan panel dan modal Panduan Teknis Pendaftaran Wajah & Pencahayaan Kamera (Target Skor ≥ 88%) pada modul pendaftaran wajah maupun pemindai absensi wajah.',
-      'Mengoptimalkan satu instance AudioContext bersama, jeda anti-ulang minimal 4 detik per siswa, pembersihan memori otomatis, dan blok try/catch terisolasi dari penyimpanan Firestore.',
+      'Menyempurnakan suara sapaan otomatis Absen Datang yang lebih alami (prioritas voice id-ID Natural/Neural/Online/Enhanced, tempo ramah, salam waktu & salam inklusif multi-agama termasuk Assalamualaikum), serta me-mute otomatis jika siswa sudah tercatat absen datang hari ini dan menjaga Absen Pulang tetap senyap.',
+      'Menetapkan ambang batas bawaan scan wajah 88% (rentang kontrol Admin 70%–98% dengan label Ketat / Aman Tinggi ≥ 88%), membatalkan pencocokan otomatis tanpa menampilkan nama siswa bila skor di bawah batas, serta menyediakan Panduan Teknis Pendaftaran Wajah & Pencahayaan.',
+      'Menambahkan modul eksklusif Input Aktivitas & Kinerja (khusus Admin & Endi Soeprapto) dengan kalender bulanan interaktif, target menit efektif berbasis Kaldik & hari libur nasional, indikator Renkin + menu Penyesuaian Bulan Pengerjaan Indikator (Jan–Des), penyesuaian otomatis indikator dan pemetaan aktivitas khusus Kepala Sekolah dan Tata Usaha saat impor Excel (.xls/.xlsx) maupun via preset cepat, Capaian Kinerja Bulanan dengan Matriks Realisasi khusus indikator bulan berjalan, Sub-Menu Rekapitulasi Capaian Kinerja Tahunan (Jan–Des), serta Impor Excel anti-duplikat.',
+      'Menambahkan Menu Kepala Sekolah khusus untuk Validasi Kinerja & Aktivitas harian pegawai (Setujui / Tolak satuan maupun massal), Penilaian Perilaku Pegawai (7 Aspek BerAKHLAK skala 1–3: Di bawah / Sesuai / Di atas ekspektasi), dan Rekapitulasi Capaian Kinerja Tahunan yang terhubung ke Cloud Firestore.',
+      'Memastikan akses Asisten AI SARAH tetap tertutup bagi akun Tamu, Wali Murid, Asesor, dan Pengawas, serta mengoptimalkan satu instance AudioContext bersama yang hemat memori dan terisolasi dalam blok try/catch.',
     ],
   },
   {

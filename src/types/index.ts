@@ -845,17 +845,21 @@ export interface StudentIncidentRecord {
 }
 
 export const isKepalaSekolahUser = (
-  user?: { role?: string; detail?: string; username?: string } | null
+  user?: { role?: string; detail?: string; username?: string; name?: string } | null
 ): boolean => {
   if (!user) return false;
   const roleLower = (user.role || '').trim().toLowerCase();
   if (roleLower === 'kepala_sekolah') return true;
   const detailLower = (user.detail || '').trim().toLowerCase();
   const usernameLower = (user.username || '').trim().toLowerCase();
+  const nameLower = (user.name || '').trim().toLowerCase();
   return (
     detailLower.includes('kepala sekolah') ||
     detailLower.includes('kepsek') ||
-    usernameLower.includes('kepsek')
+    usernameLower.includes('kepsek') ||
+    nameLower.includes('kepala sekolah') ||
+    nameLower.includes('kepsek') ||
+    nameLower.includes('darti isyanti')
   );
 };
 
@@ -909,4 +913,237 @@ export const canManageStudentIncidents = (
   if (roleLower === 'wali_murid') return false;
   return roleLower === 'admin' || roleLower === 'kepala_sekolah' || roleLower === 'guru';
 };
+
+export const canAccessSarahAssistant = (
+  user?: {
+    role?: string;
+    detail?: string;
+    username?: string;
+    canUseSarahAI?: boolean;
+  } | null
+): boolean => {
+  if (!user) return false;
+  if (user.canUseSarahAI === false) return false;
+  const roleLower = (user.role || '').trim().toLowerCase();
+  const detailLower = (user.detail || '').trim().toLowerCase();
+  const usernameLower = (user.username || '').trim().toLowerCase();
+
+  if (
+    roleLower === 'guest' ||
+    roleLower === 'wali_murid' ||
+    roleLower === 'asesor' ||
+    roleLower === 'pengawas'
+  ) {
+    return false;
+  }
+
+  if (
+    /\basesor\b/.test(detailLower) ||
+    /\bpengawas\b/.test(detailLower) ||
+    /\basesor\b/.test(usernameLower) ||
+    /\bpengawas\b/.test(usernameLower)
+  ) {
+    return false;
+  }
+
+  return true;
+};
+
+export const canAccessWorkPerformance = (
+  user?: { role?: string; username?: string; name?: string } | null
+): boolean => {
+  if (!user) return false;
+  const roleLower = (user.role || '').trim().toLowerCase();
+  if (roleLower === 'admin') return true;
+  if (
+    roleLower === 'siswa' ||
+    roleLower === 'guest' ||
+    roleLower === 'wali_murid' ||
+    roleLower === 'asesor' ||
+    roleLower === 'pengawas'
+  ) {
+    return false;
+  }
+
+  const normName = String(user.name || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const normUsername = String(user.username || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
+
+  return (
+    normName.includes('endi soeprapto') ||
+    normUsername === 'endisoeprapto' ||
+    (normUsername.includes('endi') && normUsername.includes('soeprapto'))
+  );
+};
+
+export type WorkActivityKind = 'Utama' | 'Umum';
+export type WorkActivityValidationStatus = 'Belum validasi' | 'Disetujui' | 'Ditolak';
+export type RenkinRealizationMode = 'ABSOLUT' | 'AKUMULASI';
+export type RenkinItem1213Mode = 'both' | 'item12_only' | 'item13_only';
+
+export interface WorkActivityRecord {
+  id: string;
+  npsn: string;
+  userId?: string;
+  date: string; // YYYY-MM-DD
+  jenis: WorkActivityKind;
+  sectionType?: 'utama' | 'umum';
+  jamMulai: string; // HH:MM
+  jamSelesai: string; // HH:MM
+  waktuEfektif: number; // minutes
+  indikatorId?: string;
+  indikatorKinerja: string;
+  rawIndicator?: string;
+  aktivitas: string;
+  keterangan: string;
+  volume: number;
+  satuanVolume?: string;
+  statusValidasi: WorkActivityValidationStatus;
+  rawStatus?: string;
+  normalizedStatus?: 'belum_validasi' | 'disetujui' | 'ditolak';
+  kode: string;
+  sourceCode?: string;
+  pegawaiNama?: string;
+  pegawaiNip?: string;
+  createdBy?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RenkinIndicatorItem {
+  id: string;
+  itemNumber: number;
+  title: string;
+  targetTahunan: number;
+  targetBulanan: number[]; // 12 items (Jan..Dec)
+  realizationMode: RenkinRealizationMode;
+  satuan: string;
+  selectableGroup?: 'item12' | 'item13';
+  active: boolean;
+  isDefault?: boolean;
+  source?: 'default' | 'import_renkin' | 'import_activity' | 'manual';
+  updatedAt?: string;
+}
+
+export interface RenkinYearConfigDoc {
+  year: number;
+  npsn: string;
+  indicators: RenkinIndicatorItem[];
+  item1213Mode: RenkinItem1213Mode;
+  schemaVersion?: string;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export interface WorkPerformanceCustomHoliday {
+  date: string; // YYYY-MM-DD
+  keterangan: string;
+  isHoliday: boolean;
+}
+
+export interface WorkPerformanceProfileSettings {
+  pegawaiNama: string;
+  pegawaiNip: string;
+  pegawaiJabatan: string;
+  pegawaiStatus: string;
+  pegawaiGolongan: string;
+  unitKerja: string;
+  penilaiNama: string;
+  penilaiNip: string;
+  penilaiJabatan: string;
+  dailyEffectiveMinutes: number;
+  includeSaturday: boolean;
+  item1213Mode: RenkinItem1213Mode;
+  customHolidays: WorkPerformanceCustomHoliday[];
+  behaviorIndicatorPointsByPeriod?: Record<string, number>;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export const canAccessBehaviorAssessment = (
+  user?: { role?: string; detail?: string; username?: string; name?: string } | null
+): boolean => {
+  if (!user) return false;
+  if (isBlockedStudentIncidentRole(user)) return false;
+  if (canAccessWorkPerformance(user)) return true;
+  return isKepalaSekolahUser(user);
+};
+
+export const canEditBehaviorAssessment = (
+  user?: { role?: string; detail?: string; username?: string; name?: string } | null
+): boolean => canAccessBehaviorAssessment(user);
+
+export type BehaviorScoreValue = 1 | 2 | 3;
+
+export type BehaviorCategoryLabel =
+  | 'Di bawah ekspektasi'
+  | 'Sesuai ekspektasi'
+  | 'Di atas ekspektasi';
+
+export type BehaviorAspectKey =
+  | 'berorientasi_pelayanan'
+  | 'akuntabel'
+  | 'kompeten'
+  | 'harmonis'
+  | 'loyal'
+  | 'adaptif'
+  | 'kolaboratif';
+
+export interface BehaviorAspectRating {
+  aspectKey: BehaviorAspectKey;
+  aspectName: string;
+  uraian: string;
+  nilai: BehaviorScoreValue;
+  keterangan: string;
+  pengkategorian: BehaviorCategoryLabel;
+}
+
+export interface BehaviorAssessmentRecord {
+  id: string;
+  npsn: string;
+  year: number;
+  month: number; // 1..12
+  teacherId: string;
+  nrk: string;
+  teacherName: string;
+  jabatan: string;
+  unitKerja: string;
+  ratings: BehaviorAspectRating[];
+  totalNilai: number; // 7..21
+  rataRataNilai: number; // 1..3
+  predikatPerilaku: BehaviorCategoryLabel;
+  catatanPenilai?: string;
+  penilaiNama: string;
+  penilaiNip?: string;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export interface IndicatorRealizationRecord {
+  id: string;
+  npsn: string;
+  year: number;
+  month: number; // 1..12
+  teacherId?: string;
+  teacherName?: string;
+  indicatorId: string;
+  indicatorTitle: string;
+  targetBulan: number;
+  realisasi: number;
+  keterangan?: string;
+  kepsekVerified?: boolean;
+  kepsekRealisasi?: number;
+  kepsekVerifiedAt?: string;
+  kepsekVerifiedBy?: string;
+  kepsekNote?: string;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+
 

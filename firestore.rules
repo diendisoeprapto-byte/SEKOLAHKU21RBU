@@ -449,6 +449,84 @@ service cloud.firestore {
           (!('createdAt' in d) || (d.createdAt is string && d.createdAt.size() <= 60));
       }
 
+      function isValidWorkActivity(d) {
+        return
+          d.id is string && d.id.size() > 0 && d.id.size() <= 160 &&
+          d.npsn is string && d.npsn == npsn &&
+          d.date is string && d.date.size() > 0 && d.date.size() <= 30 &&
+          d.jenis in ['Utama', 'Umum'] &&
+          d.jamMulai is string && d.jamMulai.size() > 0 && d.jamMulai.size() <= 20 &&
+          d.jamSelesai is string && d.jamSelesai.size() > 0 && d.jamSelesai.size() <= 20 &&
+          d.waktuEfektif is number && d.waktuEfektif >= 0 && d.waktuEfektif <= 1440 &&
+          d.indikatorKinerja is string && d.indikatorKinerja.size() <= 500 &&
+          d.aktivitas is string && d.aktivitas.size() > 0 && d.aktivitas.size() <= 500 &&
+          (!('keterangan' in d) || (d.keterangan is string && d.keterangan.size() <= 2000)) &&
+          d.volume is number && d.volume >= 0 &&
+          d.statusValidasi in ['Belum validasi', 'Disetujui', 'Ditolak'] &&
+          d.kode is string && d.kode.size() > 0 && d.kode.size() <= 160 &&
+          (!('indikatorId' in d) || (d.indikatorId is string && d.indikatorId.size() <= 160)) &&
+          (!('satuanVolume' in d) || (d.satuanVolume is string && d.satuanVolume.size() <= 60)) &&
+          (!('pegawaiNama' in d) || (d.pegawaiNama is string && d.pegawaiNama.size() <= 200)) &&
+          (!('pegawaiNip' in d) || (d.pegawaiNip is string && d.pegawaiNip.size() <= 80)) &&
+          (!('createdBy' in d) || (d.createdBy is string && d.createdBy.size() <= 200)) &&
+          (!('createdAt' in d) || (d.createdAt is string && d.createdAt.size() <= 60)) &&
+          d.updatedAt is string && d.updatedAt.size() > 0 && d.updatedAt.size() <= 60;
+      }
+
+      function isValidRenkinYearConfig(d) {
+        return
+          d.year is number && d.year >= 2020 && d.year <= 2100 &&
+          d.npsn is string && d.npsn == npsn &&
+          d.indicators is list && d.indicators.size() <= 150 &&
+          d.item1213Mode in ['both', 'item12_only', 'item13_only'] &&
+          d.updatedAt is string && d.updatedAt.size() > 0 && d.updatedAt.size() <= 60 &&
+          d.updatedBy is string && d.updatedBy.size() > 0 && d.updatedBy.size() <= 200;
+      }
+
+      function isValidBehaviorAssessment(d) {
+        return
+          d.id is string && d.id.size() > 0 && d.id.size() <= 160 &&
+          d.npsn is string && d.npsn == npsn &&
+          d.year is number && d.year >= 2020 && d.year <= 2100 &&
+          d.month is number && d.month >= 1 && d.month <= 12 &&
+          d.teacherId is string && d.teacherId.size() > 0 && d.teacherId.size() <= 160 &&
+          d.teacherName is string && d.teacherName.size() > 0 && d.teacherName.size() <= 200 &&
+          d.ratings is list && d.ratings.size() <= 7 &&
+          d.totalNilai is number && d.totalNilai >= 0 && d.totalNilai <= 21 &&
+          d.rataRataNilai is number && d.rataRataNilai >= 0 && d.rataRataNilai <= 3 &&
+          d.predikatPerilaku in ['Di bawah ekspektasi', 'Sesuai ekspektasi', 'Di atas ekspektasi'] &&
+          d.penilaiNama is string && d.penilaiNama.size() > 0 && d.penilaiNama.size() <= 200 &&
+          d.updatedAt is string && d.updatedAt.size() > 0 && d.updatedAt.size() <= 60 &&
+          d.updatedBy is string && d.updatedBy.size() > 0 && d.updatedBy.size() <= 200 &&
+          (!('nrk' in d) || (d.nrk is string && d.nrk.size() <= 80)) &&
+          (!('jabatan' in d) || (d.jabatan is string && d.jabatan.size() <= 160)) &&
+          (!('unitKerja' in d) || (d.unitKerja is string && d.unitKerja.size() <= 200)) &&
+          (!('catatanPenilai' in d) || (d.catatanPenilai is string && d.catatanPenilai.size() <= 2000)) &&
+          (!('penilaiNip' in d) || (d.penilaiNip is string && d.penilaiNip.size() <= 80));
+      }
+
+      function isValidIndicatorRealization(d) {
+        return
+          d.id is string && d.id.size() > 0 && d.id.size() <= 160 &&
+          d.npsn is string && d.npsn == npsn &&
+          d.year is number && d.year >= 2020 && d.year <= 2100 &&
+          d.month is number && d.month >= 1 && d.month <= 12 &&
+          (!('teacherId' in d) || (d.teacherId is string && d.teacherId.size() <= 160)) &&
+          (!('teacherName' in d) || (d.teacherName is string && d.teacherName.size() <= 200)) &&
+          d.indicatorId is string && d.indicatorId.size() > 0 && d.indicatorId.size() <= 160 &&
+          d.indicatorTitle is string && d.indicatorTitle.size() > 0 && d.indicatorTitle.size() <= 500 &&
+          d.targetBulan is number && d.targetBulan >= 0 &&
+          d.realisasi is number && d.realisasi >= 0 &&
+          (!('keterangan' in d) || (d.keterangan is string && d.keterangan.size() <= 2000)) &&
+          (!('kepsekVerified' in d) || d.kepsekVerified is bool) &&
+          (!('kepsekRealisasi' in d) || (d.kepsekRealisasi is number && d.kepsekRealisasi >= 0)) &&
+          (!('kepsekVerifiedAt' in d) || (d.kepsekVerifiedAt is string && d.kepsekVerifiedAt.size() <= 60)) &&
+          (!('kepsekVerifiedBy' in d) || (d.kepsekVerifiedBy is string && d.kepsekVerifiedBy.size() <= 200)) &&
+          (!('kepsekNote' in d) || (d.kepsekNote is string && d.kepsekNote.size() <= 2000)) &&
+          d.updatedAt is string && d.updatedAt.size() > 0 && d.updatedAt.size() <= 60 &&
+          d.updatedBy is string && d.updatedBy.size() > 0 && d.updatedBy.size() <= 200;
+      }
+
       allow read: if isValidTenantId(npsn);
       allow create, update: if isValidTenantId(npsn);
       allow delete: if false;
@@ -522,6 +600,38 @@ service cloud.firestore {
       match /settings/{settingId} {
         allow get, create, update, delete: if isValidTenantId(npsn) && isValidTenantId(settingId);
         allow list: if isValidTenantId(npsn);
+      }
+
+      // Input Aktivitas Harian & Kinerja Pegawai (E-Kinerja) per NPSN sekolah
+      match /work_activities/{activityId} {
+        allow get: if isValidTenantId(npsn) && isValidTenantId(activityId);
+        allow list: if isValidTenantId(npsn);
+        allow create, update: if isValidTenantId(npsn) && isValidTenantId(activityId) && isValidWorkActivity(request.resource.data);
+        allow delete: if isValidTenantId(npsn) && isValidTenantId(activityId);
+      }
+
+      // Indikator Rencana Kinerja (Renkin) Tahunan per NPSN sekolah
+      match /renkin_indicators/{yearId} {
+        allow get: if isValidTenantId(npsn) && isValidTenantId(yearId);
+        allow list: if isValidTenantId(npsn);
+        allow create, update: if isValidTenantId(npsn) && isValidTenantId(yearId) && isValidRenkinYearConfig(request.resource.data);
+        allow delete: if isValidTenantId(npsn) && isValidTenantId(yearId);
+      }
+
+      // Penilaian Perilaku Pegawai oleh Kepala Sekolah per NPSN sekolah
+      match /behavior_assessments/{assessmentId} {
+        allow get: if isValidTenantId(npsn) && isValidTenantId(assessmentId);
+        allow list: if isValidTenantId(npsn);
+        allow create, update: if isValidTenantId(npsn) && isValidTenantId(assessmentId) && isValidBehaviorAssessment(request.resource.data);
+        allow delete: if isValidTenantId(npsn) && isValidTenantId(assessmentId);
+      }
+
+      // Realisasi Bulanan Indikator Rencana Kinerja per NPSN sekolah
+      match /indicator_realizations/{realizationId} {
+        allow get: if isValidTenantId(npsn) && isValidTenantId(realizationId);
+        allow list: if isValidTenantId(npsn);
+        allow create, update: if isValidTenantId(npsn) && isValidTenantId(realizationId) && isValidIndicatorRealization(request.resource.data);
+        allow delete: if isValidTenantId(npsn) && isValidTenantId(realizationId);
       }
     }
 
