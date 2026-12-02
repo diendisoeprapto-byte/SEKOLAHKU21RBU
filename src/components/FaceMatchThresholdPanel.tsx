@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { RotateCcw, Save, ScanFace, SlidersHorizontal } from 'lucide-react';
 import {
-  DEFAULT_MIN_FACE_MATCH_PERCENT,
+  DEFAULT_FACE_MATCH_PERCENT,
   DEFAULT_NPSN,
   MAX_FACE_MATCH_PERCENT,
   MIN_FACE_MATCH_PERCENT,
@@ -50,7 +50,7 @@ export const FaceMatchThresholdPanel: React.FC<Props> = ({
   };
 
   const handleResetDefault = () => {
-    setDraftPercent(DEFAULT_MIN_FACE_MATCH_PERCENT);
+    setDraftPercent(DEFAULT_FACE_MATCH_PERCENT);
   };
 
   const handleSave = async () => {
@@ -99,7 +99,7 @@ export const FaceMatchThresholdPanel: React.FC<Props> = ({
               </span>
             </div>
             <p className="text-xs text-slate-600 mt-0.5">
-              Atur <strong>Ambang Batas Scan Wajah (%)</strong> sebagai syarat minimum skor kecocokan wajah saat absen datang.
+              Atur <strong>Ambang Batas Scan Wajah (%)</strong> sebagai syarat sah kecocokan wajah agar tidak tertukar ke nama siswa lain (bawaan ketat: <strong>90%</strong>).
             </p>
           </div>
         </div>
@@ -146,9 +146,9 @@ export const FaceMatchThresholdPanel: React.FC<Props> = ({
             className="w-full accent-indigo-600 cursor-pointer"
           />
           <div className="flex items-center justify-between text-[10px] font-bold text-slate-500">
-            <span>60% (Longgar)</span>
-            <span>80% (Default Seimbang)</span>
-            <span>95% (Ketat)</span>
+            <span>70% (Longgar)</span>
+            <span>90% (Default Ketat / Aman Tinggi)</span>
+            <span>98% (Maksimal)</span>
           </div>
         </div>
 
@@ -156,7 +156,7 @@ export const FaceMatchThresholdPanel: React.FC<Props> = ({
           <strong className="text-slate-800">Sensitivitas ({draftPercent}%):</strong>{' '}
           {sensitivity.description}{' '}
           <span className="text-slate-500">
-            (Panduan: 60–74% Longgar • 75–84% Seimbang / Direkomendasikan • 85–95% Ketat)
+            (Panduan: 70–84% Longgar • 85–89% Seimbang • ≥ 90% Ketat / Aman Tinggi)
           </span>
         </p>
       </div>
@@ -165,11 +165,11 @@ export const FaceMatchThresholdPanel: React.FC<Props> = ({
         <button
           type="button"
           onClick={handleResetDefault}
-          disabled={draftPercent === DEFAULT_MIN_FACE_MATCH_PERCENT}
+          disabled={draftPercent === DEFAULT_FACE_MATCH_PERCENT}
           className="px-3.5 py-2 rounded-xl bg-white hover:bg-slate-100 disabled:opacity-50 text-slate-700 border border-slate-300 font-display font-extrabold text-xs flex items-center gap-1.5 cursor-pointer transition"
         >
           <RotateCcw className="w-3.5 h-3.5" />
-          <span>Reset ke 80%</span>
+          <span>Reset ke 90%</span>
         </button>
 
         <div className="flex items-center gap-2">

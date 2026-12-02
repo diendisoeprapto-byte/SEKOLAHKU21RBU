@@ -35,7 +35,8 @@ export const CHANGELOG_DATA: ChangelogVersionItem[] = [
     highlights: [
       'Menyempurnakan suara sapaan otomatis Absen Datang agar terdengar lebih alami dengan prioritas voice id-ID Natural/Neural/Online/Enhanced, tempo ramah, variasi kalimat penyemangat, serta salam inklusif multi-agama (Assalamualaikum untuk Islam, Salam sejahtera, Om Swastiastu, Namo Buddhaya, Salam kebajikan) dan salam waktu otomatis.',
       'Menonaktifkan suara sapaan dan chime secara otomatis apabila siswa sudah tercatat absen datang hari ini (hanya menampilkan notifikasi teks di layar), serta menjaga mode Absen Pulang tetap senyap.',
-      'Menambahkan pengaturan khusus Admin untuk Ambang Batas Scan Wajah (60%–95%, bawaan 80%) di menu Pengaturan dan panel Presensi Wajah yang tersinkron real-time ke Cloud Firestore, lengkap dengan peringatan saat skor kecocokan berada di bawah batas.',
+      'Mengetatkan ambang batas bawaan scan wajah menjadi 90% (rentang kontrol Admin 70%–98%, label Ketat / Aman Tinggi ≥ 90%) yang tersinkron real-time ke Cloud Firestore, serta membatalkan pencocokan otomatis tanpa menampilkan nama siswa bila skor di bawah 90%.',
+      'Menambahkan panel dan modal Panduan Teknis Pendaftaran Wajah & Pencahayaan Kamera (Target Skor ≥ 90%) pada modul pendaftaran wajah maupun pemindai absensi wajah.',
       'Mengoptimalkan satu instance AudioContext bersama, jeda anti-ulang minimal 4 detik per siswa, pembersihan memori otomatis, dan blok try/catch terisolasi dari penyimpanan Firestore.',
     ],
   },

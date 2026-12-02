@@ -3,22 +3,25 @@ import { db, guardReadOnlyFirestore } from './firebase';
 import { safeSetLocalStorage } from './storage';
 
 export const DEFAULT_NPSN = '20100673';
-export const DEFAULT_MIN_FACE_MATCH_PERCENT = 80;
-export const MIN_FACE_MATCH_PERCENT = 60;
-export const MAX_FACE_MATCH_PERCENT = 95;
+export const DEFAULT_FACE_MATCH_PERCENT = 90;
+export const DEFAULT_MIN_FACE_MATCH_PERCENT = DEFAULT_FACE_MATCH_PERCENT;
+export const MIN_FACE_MATCH_PERCENT = 70;
+export const MAX_FACE_MATCH_PERCENT = 98;
+export const ATTENDANCE_SETTINGS_POLICY_VERSION = 2;
 
-export const ATTENDANCE_SETTINGS_STORAGE_KEY = 'sekolahku_attendance_settings_v1';
+export const ATTENDANCE_SETTINGS_STORAGE_KEY = 'sekolahku_attendance_settings_v2';
 export const ATTENDANCE_SETTINGS_EVENT = 'sekolahku-attendance-settings-updated';
 
 export interface AttendanceFaceSettings {
   minFaceMatchPercent: number;
+  policyVersion?: number;
   updatedAt?: string;
   updatedBy?: string;
 }
 
 export function clampFaceMatchPercent(value: unknown): number {
   const num = Number(value);
-  if (!Number.isFinite(num)) return DEFAULT_MIN_FACE_MATCH_PERCENT;
+  if (!Number.isFinite(num)) return DEFAULT_FACE_MATCH_PERCENT;
   return Math.max(MIN_FACE_MATCH_PERCENT, Math.min(MAX_FACE_MATCH_PERCENT, Math.round(num)));
 }
 
@@ -28,24 +31,24 @@ export function getFaceMatchSensitivityMeta(percent: number): {
   badgeCls: string;
 } {
   const p = clampFaceMatchPercent(percent);
-  if (p <= 74) {
+  if (p < 85) {
     return {
       label: 'Longgar',
-      description: 'Cocok di kondisi cahaya kurang ideal, namun peluang kemiripan antar-siswa lebih tinggi.',
+      description: 'Lebih toleran terhadap pencahayaan redup, namun berisiko mencocokkan wajah mirip.',
       badgeCls: 'bg-amber-100 text-amber-900 border-amber-300',
     };
   }
-  if (p <= 84) {
+  if (p < 90) {
     return {
-      label: 'Seimbang / Direkomendasikan',
-      description: 'Keseimbangan terbaik antara kecepatan deteksi dan ketepatan identitas siswa.',
-      badgeCls: 'bg-emerald-100 text-emerald-900 border-emerald-300',
+      label: 'Seimbang',
+      description: 'Validasi cukup ketat, namun tetap disarankan menaikkan ke 90% untuk keamanan maksimal.',
+      badgeCls: 'bg-sky-100 text-sky-900 border-sky-300',
     };
   }
   return {
-    label: 'Ketat',
-    description: 'Validasi sangat selektif; memerlukan pencahayaan baik dan posisi wajah menghadap kamera.',
-    badgeCls: 'bg-indigo-100 text-indigo-900 border-indigo-300',
+    label: 'Ketat / Aman Tinggi',
+    description: 'Standar aman tinggi (≥ 90%) untuk mencegah salah cocok ke nama siswa lain.',
+    badgeCls: 'bg-emerald-100 text-emerald-900 border-emerald-300',
   };
 }
 
@@ -53,22 +56,36 @@ export function getStoredAttendanceSettings(): AttendanceFaceSettings {
   try {
     const raw = localStorage.getItem(ATTENDANCE_SETTINGS_STORAGE_KEY);
     if (!raw) {
-      return { minFaceMatchPercent: DEFAULT_MIN_FACE_MATCH_PERCENT };
+      return {
+        minFaceMatchPercent: DEFAULT_FACE_MATCH_PERCENT,
+        policyVersion: ATTENDANCE_SETTINGS_POLICY_VERSION,
+      };
     }
     const parsed = JSON.parse(raw) as Partial<AttendanceFaceSettings>;
+    if ((parsed?.policyVersion ?? 0) < ATTENDANCE_SETTINGS_POLICY_VERSION) {
+      return {
+        minFaceMatchPercent: DEFAULT_FACE_MATCH_PERCENT,
+        policyVersion: ATTENDANCE_SETTINGS_POLICY_VERSION,
+      };
+    }
     return {
       minFaceMatchPercent: clampFaceMatchPercent(parsed?.minFaceMatchPercent),
+      policyVersion: parsed?.policyVersion ?? ATTENDANCE_SETTINGS_POLICY_VERSION,
       updatedAt: typeof parsed?.updatedAt === 'string' ? parsed.updatedAt : undefined,
       updatedBy: typeof parsed?.updatedBy === 'string' ? parsed.updatedBy : undefined,
     };
   } catch {
-    return { minFaceMatchPercent: DEFAULT_MIN_FACE_MATCH_PERCENT };
+    return {
+      minFaceMatchPercent: DEFAULT_FACE_MATCH_PERCENT,
+      policyVersion: ATTENDANCE_SETTINGS_POLICY_VERSION,
+    };
   }
 }
 
 export function saveLocalAttendanceSettings(settings: AttendanceFaceSettings): AttendanceFaceSettings {
   const normalized: AttendanceFaceSettings = {
     minFaceMatchPercent: clampFaceMatchPercent(settings.minFaceMatchPercent),
+    policyVersion: ATTENDANCE_SETTINGS_POLICY_VERSION,
     updatedAt: settings.updatedAt || new Date().toISOString(),
     updatedBy: settings.updatedBy,
   };
@@ -93,6 +110,7 @@ export async function saveAttendanceSettingsToCloud(
   const safeNpsn = String(npsn || DEFAULT_NPSN).trim() || DEFAULT_NPSN;
   const normalized = saveLocalAttendanceSettings({
     ...settings,
+    policyVersion: ATTENDANCE_SETTINGS_POLICY_VERSION,
     updatedAt: new Date().toISOString(),
   });
 
@@ -100,6 +118,7 @@ export async function saveAttendanceSettingsToCloud(
     doc(db, 'schools', safeNpsn, 'settings', 'attendance'),
     {
       minFaceMatchPercent: normalized.minFaceMatchPercent,
+      policyVersion: ATTENDANCE_SETTINGS_POLICY_VERSION,
       updatedAt: normalized.updatedAt,
       updatedBy: normalized.updatedBy || 'admin',
       serverUpdatedAt: serverTimestamp(),
@@ -120,6 +139,7 @@ export function subscribeAttendanceSettingsFromCloud(
     if (custom?.detail) {
       onSync({
         minFaceMatchPercent: clampFaceMatchPercent(custom.detail.minFaceMatchPercent),
+        policyVersion: custom.detail.policyVersion ?? ATTENDANCE_SETTINGS_POLICY_VERSION,
         updatedAt: custom.detail.updatedAt,
         updatedBy: custom.detail.updatedBy,
       });
@@ -140,8 +160,14 @@ export function subscribeAttendanceSettingsFromCloud(
         if (!snap.exists()) return;
         const data = snap.data() as Partial<AttendanceFaceSettings> | undefined;
         if (!data || data.minFaceMatchPercent === undefined) return;
+        // If migrating from legacy v1 settings (e.g., 80%), enforce new default 90% until Admin explicitly saves v2 setting
+        const effectivePercent =
+          (data.policyVersion ?? 0) < ATTENDANCE_SETTINGS_POLICY_VERSION
+            ? DEFAULT_FACE_MATCH_PERCENT
+            : clampFaceMatchPercent(data.minFaceMatchPercent);
         const normalized: AttendanceFaceSettings = {
-          minFaceMatchPercent: clampFaceMatchPercent(data.minFaceMatchPercent),
+          minFaceMatchPercent: effectivePercent,
+          policyVersion: ATTENDANCE_SETTINGS_POLICY_VERSION,
           updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : undefined,
           updatedBy: typeof data.updatedBy === 'string' ? data.updatedBy : undefined,
         };

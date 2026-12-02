@@ -31,6 +31,9 @@ import {
   Settings2,
   History,
   Phone,
+  Lightbulb,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import { Html5Qrcode } from 'html5-qrcode';
 import {
@@ -97,6 +100,7 @@ import {
   subscribeAttendanceSettingsFromCloud,
 } from '../../utils/attendanceSettings';
 import { FaceMatchThresholdPanel } from '../FaceMatchThresholdPanel';
+import { FaceGuidancePanel, FaceGuidanceModal } from '../FaceGuidancePanel';
 
 interface Props {
   students: Student[];
@@ -189,6 +193,8 @@ export const AbsensiTab: React.FC<Props> = ({
   const minFaceMatchPercentRef = useRef<number>(minFaceMatchPercent);
   minFaceMatchPercentRef.current = minFaceMatchPercent;
   const [isAdminThresholdPanelOpen, setIsAdminThresholdPanelOpen] = useState<boolean>(false);
+  const [isFaceGuidanceOpen, setIsFaceGuidanceOpen] = useState<boolean>(false);
+  const [showEnrollGuidance, setShowEnrollGuidance] = useState<boolean>(true);
 
   const [manualCode, setManualCode] = useState('');
   const [selectedStudentDropdown, setSelectedStudentDropdown] = useState('');
@@ -349,7 +355,7 @@ export const AbsensiTab: React.FC<Props> = ({
     }
     showToast(
       nextVal
-        ? 'Auto-Submit Absen Wajah AKTIF: kehadiran otomatis disimpan saat kepercayaan > 90%.'
+        ? `Auto-Submit Absen Wajah AKTIF: kehadiran otomatis disimpan saat kesamaan wajah ≥ ${minFaceMatchPercent}%.`
         : 'Auto-Submit Absen Wajah NONAKTIF: guru konfirmasi manual saat wajah terdeteksi.',
       'success'
     );
@@ -1225,7 +1231,7 @@ export const AbsensiTab: React.FC<Props> = ({
                   isMatched && m.matchedStudent
                     ? `${m.matchedStudent.nama} (${m.confidence}%)`
                     : m.belowThreshold && m.nearestConfidence
-                    ? `Kecocokan ${m.nearestConfidence}% (< ${currentMinPercent}%)`
+                    ? `Skor ${m.nearestConfidence}% (< ${currentMinPercent}%)`
                     : 'Wajah Belum Terdaftar';
                 ctx.font = 'bold 14px sans-serif';
                 const textW = ctx.measureText(labelText).width;
@@ -1345,8 +1351,8 @@ export const AbsensiTab: React.FC<Props> = ({
                   faceCandidatesRef.current.length === 0
                     ? 'Wajah terdeteksi, tetapi belum ada data wajah siswa yang terdaftar'
                     : belowMatch && belowMatch.nearestConfidence
-                    ? `Kecocokan ${belowMatch.nearestConfidence}% di bawah batas ${currentMinPercent}%`
-                    : 'Wajah terdeteksi tetapi belum cocok dengan data wajah terdaftar'
+                    ? `Kecocokan ${belowMatch.nearestConfidence}% masih di bawah batas ${currentMinPercent}% — hadapkan wajah lurus ke kamera dengan cahaya cukup atau gunakan Barcode / presensi pendamping.`
+                    : `Kecocokan wajah masih di bawah batas ${currentMinPercent}% — hadapkan wajah lurus ke kamera dengan cahaya cukup atau gunakan Barcode / presensi pendamping.`
                 );
               }
             }
@@ -1403,11 +1409,14 @@ export const AbsensiTab: React.FC<Props> = ({
         playBeep('error');
         if (evalRes.belowThreshold && evalRes.nearestConfidence > 0) {
           showToast(
-            `Kecocokan ${evalRes.nearestConfidence}% di bawah batas ${currentMinPercent}% — wajah tidak dicatat.`,
+            `Kecocokan ${evalRes.nearestConfidence}% masih di bawah batas ${currentMinPercent}% — wajah tidak dicatat otomatis. Posisikan wajah lurus menghadap kamera dengan cahaya cukup atau gunakan Barcode / presensi pendamping.`,
             'error'
           );
         } else {
-          showToast('Wajah pada foto tidak cocok dengan data wajah siswa yang terdaftar.', 'error');
+          showToast(
+            `Wajah pada foto belum mencapai batas kecocokan ${currentMinPercent}% atau belum terdaftar. Gunakan pencahayaan merata atau Barcode / presensi pendamping.`,
+            'error'
+          );
         }
       }
     } catch {
@@ -2419,7 +2428,7 @@ export const AbsensiTab: React.FC<Props> = ({
                       )}
                     </div>
                     <div className="laser-line" />
-                    <div className="text-center text-[11px] font-bold text-white/95 bg-black/60 backdrop-blur-xs py-1.5 px-3 rounded-xl mx-auto max-w-full truncate">
+                    <div className="text-center text-[11px] font-bold text-white/95 bg-black/65 backdrop-blur-xs py-1.5 px-3 rounded-xl mx-auto max-w-full leading-snug line-clamp-2">
                       {scanMode === 'dual'
                         ? faceStatusText
                         : 'Arahkan garis barcode (CODE-128) atau QR ke kotak pemindai'}
@@ -2573,7 +2582,7 @@ export const AbsensiTab: React.FC<Props> = ({
                             </span>
                           )}
                         </div>
-                        <div className="text-center text-[11px] font-bold text-white/95 bg-black/60 backdrop-blur-xs py-1.5 px-3 rounded-xl mx-auto max-w-full truncate">
+                        <div className="text-center text-[11px] font-bold text-white/95 bg-black/65 backdrop-blur-xs py-1.5 px-3 rounded-xl mx-auto max-w-full leading-snug line-clamp-2">
                           {faceStatusText}
                         </div>
                       </div>
@@ -2706,6 +2715,15 @@ export const AbsensiTab: React.FC<Props> = ({
                     >
                       <FileImage className="w-3 h-3" />
                       <span>Scan File</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsFaceGuidanceOpen(true)}
+                      className="bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-[11px] font-extrabold px-2.5 py-1.5 rounded-lg transition flex items-center gap-1 cursor-pointer"
+                      title={`Panduan teknis pendaftaran wajah & pencahayaan kamera (Target Skor ≥ ${minFaceMatchPercent}%)`}
+                    >
+                      <Lightbulb className="w-3.5 h-3.5 text-amber-600" />
+                      <span>Panduan Skor ≥ {minFaceMatchPercent}%</span>
                     </button>
                   </div>
                 </div>
@@ -3884,6 +3902,38 @@ export const AbsensiTab: React.FC<Props> = ({
                     })}
                   </div>
                 </div>
+
+                {/* Bottom Full-Width: Panduan Teknis Pendaftaran Wajah & Pencahayaan Kamera */}
+                <div className="md:col-span-12 space-y-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setShowEnrollGuidance((prev) => !prev)}
+                    className="w-full px-3.5 py-2 rounded-xl bg-amber-50 hover:bg-amber-100/80 border border-amber-200 flex items-center justify-between gap-2 text-left transition cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2">
+                      <Lightbulb className="w-4 h-4 text-amber-600 shrink-0" />
+                      <span className="font-display font-black text-xs text-amber-950">
+                        Panduan Teknis Pendaftaran Wajah &amp; Pencahayaan Kamera (Target Skor ≥ {minFaceMatchPercent}%)
+                      </span>
+                    </div>
+                    <span className="text-[11px] font-bold text-amber-800 flex items-center gap-1 shrink-0">
+                      {showEnrollGuidance ? (
+                        <>
+                          <span>Sembunyikan</span>
+                          <ChevronUp className="w-3.5 h-3.5" />
+                        </>
+                      ) : (
+                        <>
+                          <span>Tampilkan</span>
+                          <ChevronDown className="w-3.5 h-3.5" />
+                        </>
+                      )}
+                    </span>
+                  </button>
+                  {showEnrollGuidance && (
+                    <FaceGuidancePanel compact minFaceMatchPercent={minFaceMatchPercent} />
+                  )}
+                </div>
               </div>
             </div>
           </div>
@@ -4123,6 +4173,12 @@ export const AbsensiTab: React.FC<Props> = ({
           </div>
         </div>
       )}
+
+      <FaceGuidanceModal
+        isOpen={isFaceGuidanceOpen}
+        onClose={() => setIsFaceGuidanceOpen(false)}
+        minFaceMatchPercent={minFaceMatchPercent}
+      />
     </section>
   );
 };
