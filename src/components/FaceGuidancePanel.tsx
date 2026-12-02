@@ -53,7 +53,7 @@ const LIGHTING_PLACEMENT_STEPS = [
 ];
 
 export const FaceGuidancePanel: React.FC<PanelProps> = ({
-  minFaceMatchPercent = 90,
+  minFaceMatchPercent = 88,
   compact = false,
 }) => {
   return (
@@ -146,7 +146,7 @@ interface ModalProps {
 export const FaceGuidanceModal: React.FC<ModalProps> = ({
   isOpen,
   onClose,
-  minFaceMatchPercent = 90,
+  minFaceMatchPercent = 88,
 }) => {
   if (!isOpen) return null;
   return (

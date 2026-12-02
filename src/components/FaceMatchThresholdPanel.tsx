@@ -99,7 +99,7 @@ export const FaceMatchThresholdPanel: React.FC<Props> = ({
               </span>
             </div>
             <p className="text-xs text-slate-600 mt-0.5">
-              Atur <strong>Ambang Batas Scan Wajah (%)</strong> sebagai syarat sah kecocokan wajah agar tidak tertukar ke nama siswa lain (bawaan ketat: <strong>90%</strong>).
+              Atur <strong>Ambang Batas Scan Wajah (%)</strong> dari <strong>88% ke atas</strong> sebagai syarat sah kecocokan wajah agar tidak tertukar ke nama siswa lain (bawaan: <strong>88%</strong>).
             </p>
           </div>
         </div>
@@ -146,8 +146,8 @@ export const FaceMatchThresholdPanel: React.FC<Props> = ({
             className="w-full accent-indigo-600 cursor-pointer"
           />
           <div className="flex items-center justify-between text-[10px] font-bold text-slate-500">
-            <span>70% (Longgar)</span>
-            <span>90% (Default Ketat / Aman Tinggi)</span>
+            <span>88% (Minimum / Bawaan)</span>
+            <span>93% (Sangat Ketat)</span>
             <span>98% (Maksimal)</span>
           </div>
         </div>
@@ -156,7 +156,7 @@ export const FaceMatchThresholdPanel: React.FC<Props> = ({
           <strong className="text-slate-800">Sensitivitas ({draftPercent}%):</strong>{' '}
           {sensitivity.description}{' '}
           <span className="text-slate-500">
-            (Panduan: 70–84% Longgar • 85–89% Seimbang • ≥ 90% Ketat / Aman Tinggi)
+            (Panduan: 88–89% Ketat / Aman • 90–93% Sangat Ketat • ≥ 94% Ekstra Ketat)
           </span>
         </p>
       </div>
@@ -169,7 +169,7 @@ export const FaceMatchThresholdPanel: React.FC<Props> = ({
           className="px-3.5 py-2 rounded-xl bg-white hover:bg-slate-100 disabled:opacity-50 text-slate-700 border border-slate-300 font-display font-extrabold text-xs flex items-center gap-1.5 cursor-pointer transition"
         >
           <RotateCcw className="w-3.5 h-3.5" />
-          <span>Reset ke 90%</span>
+          <span>Reset ke 88%</span>
         </button>
 
         <div className="flex items-center gap-2">

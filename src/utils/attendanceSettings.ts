@@ -3,11 +3,11 @@ import { db, guardReadOnlyFirestore } from './firebase';
 import { safeSetLocalStorage } from './storage';
 
 export const DEFAULT_NPSN = '20100673';
-export const DEFAULT_FACE_MATCH_PERCENT = 90;
+export const DEFAULT_FACE_MATCH_PERCENT = 88;
 export const DEFAULT_MIN_FACE_MATCH_PERCENT = DEFAULT_FACE_MATCH_PERCENT;
-export const MIN_FACE_MATCH_PERCENT = 70;
+export const MIN_FACE_MATCH_PERCENT = 88;
 export const MAX_FACE_MATCH_PERCENT = 98;
-export const ATTENDANCE_SETTINGS_POLICY_VERSION = 2;
+export const ATTENDANCE_SETTINGS_POLICY_VERSION = 3;
 
 export const ATTENDANCE_SETTINGS_STORAGE_KEY = 'sekolahku_attendance_settings_v2';
 export const ATTENDANCE_SETTINGS_EVENT = 'sekolahku-attendance-settings-updated';
@@ -31,24 +31,24 @@ export function getFaceMatchSensitivityMeta(percent: number): {
   badgeCls: string;
 } {
   const p = clampFaceMatchPercent(percent);
-  if (p < 85) {
-    return {
-      label: 'Longgar',
-      description: 'Lebih toleran terhadap pencahayaan redup, namun berisiko mencocokkan wajah mirip.',
-      badgeCls: 'bg-amber-100 text-amber-900 border-amber-300',
-    };
-  }
   if (p < 90) {
     return {
-      label: 'Seimbang',
-      description: 'Validasi cukup ketat, namun tetap disarankan menaikkan ke 90% untuk keamanan maksimal.',
+      label: 'Ketat / Aman (88–89%)',
+      description: 'Standar minimum aman (≥ 88%) yang responsif sekaligus menjaga ketepatan identitas siswa.',
+      badgeCls: 'bg-emerald-100 text-emerald-900 border-emerald-300',
+    };
+  }
+  if (p < 94) {
+    return {
+      label: 'Sangat Ketat',
+      description: 'Validasi ketat (90–93%) untuk meminimalkan risiko salah cocok ke nama siswa lain.',
       badgeCls: 'bg-sky-100 text-sky-900 border-sky-300',
     };
   }
   return {
-    label: 'Ketat / Aman Tinggi',
-    description: 'Standar aman tinggi (≥ 90%) untuk mencegah salah cocok ke nama siswa lain.',
-    badgeCls: 'bg-emerald-100 text-emerald-900 border-emerald-300',
+    label: 'Ekstra Ketat',
+    description: 'Validasi maksimal (≥ 94%) untuk pencahayaan optimal dan pendaftaran wajah beresolusi jernih.',
+    badgeCls: 'bg-indigo-100 text-indigo-900 border-indigo-300',
   };
 }
 
@@ -160,7 +160,7 @@ export function subscribeAttendanceSettingsFromCloud(
         if (!snap.exists()) return;
         const data = snap.data() as Partial<AttendanceFaceSettings> | undefined;
         if (!data || data.minFaceMatchPercent === undefined) return;
-        // If migrating from legacy v1 settings (e.g., 80%), enforce new default 90% until Admin explicitly saves v2 setting
+        // If migrating from legacy v1/v2 settings, enforce new minimum default 88% until Admin explicitly saves v3 setting
         const effectivePercent =
           (data.policyVersion ?? 0) < ATTENDANCE_SETTINGS_POLICY_VERSION
             ? DEFAULT_FACE_MATCH_PERCENT
