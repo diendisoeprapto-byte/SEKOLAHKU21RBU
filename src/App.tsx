@@ -1886,6 +1886,7 @@ export default function App() {
                   onOpenZoom={(url, title) => setZoomModal({ isOpen: true, url, title })}
                   activeUser={activeUser}
                   schoolNpsn={profile.npsn}
+                  onSaveStudents={handleSaveStudents}
                 />
               )}
 

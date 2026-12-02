@@ -19,11 +19,29 @@ export const BARCODE_FORMATS_TO_SUPPORT: Html5QrcodeSupportedFormats[] = [
   Html5QrcodeSupportedFormats.UPC_E,
 ];
 
-const BACK_CAMERA_REGEX = /back|rear|belakang|environment|main|macro|wide/i;
-const FRONT_CAMERA_REGEX = /front|depan|user|selfie|facetime/i;
+const BACK_CAMERA_REGEX =
+  /back|rear|belakang|environment|main|macro|wide|telephoto|dual|triple|kamera belakang/i;
+const FRONT_CAMERA_REGEX =
+  /front|depan|user|selfie|facetime|truedepth|kamera depan/i;
 
-export function pickPreferredCameraId(cameras: DeviceCameraInfo[]): string {
+export function isIOSDevice(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  const platform = navigator.platform || '';
+  const isClassicIOS = /iPad|iPhone|iPod/i.test(ua);
+  const isIPadOS = platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1;
+  return isClassicIOS || isIPadOS;
+}
+
+export function pickPreferredCameraId(
+  cameras: DeviceCameraInfo[],
+  preferredFacing: 'environment' | 'user' = 'environment'
+): string {
   if (!cameras.length) return '';
+  if (preferredFacing === 'user') {
+    const frontCam = cameras.find((c) => !c.isBack);
+    return frontCam ? frontCam.id : cameras[0].id;
+  }
   const backCam = cameras.find((c) => c.isBack);
   return backCam ? backCam.id : cameras[0].id;
 }
@@ -43,6 +61,8 @@ export async function enumerateDeviceCameras(): Promise<DeviceCameraInfo[]> {
         label = `Kamera ${idx + 1}`;
       } else if (isBack && !label.toLowerCase().includes('belakang')) {
         label = `${label} (Belakang)`;
+      } else if (!isBack && FRONT_CAMERA_REGEX.test(rawLabel) && !label.toLowerCase().includes('depan')) {
+        label = `${label} (Depan)`;
       }
       return {
         id: d.id,
@@ -73,18 +93,23 @@ export function formatCameraErrorIndonesian(err: unknown): string {
         : String(err || '');
 
   const combined = `${rawName} ${rawMsg}`.toLowerCase();
+  const ios = isIOSDevice();
 
   if (combined.includes('notallowed') || combined.includes('permissiondenied') || combined.includes('permission dismissed')) {
-    return 'Izin kamera ditolak. Buka ikon gembok/kamera di address bar browser lalu pilih Izinkan (Allow).';
+    return ios
+      ? 'Izin kamera iPhone/iPad ditolak. Ketuk ikon "AA" / gembok di bilah alamat Safari (atau Pengaturan iOS → Safari → Kamera), pilih Izinkan (Allow), lalu muat ulang halaman.'
+      : 'Izin kamera ditolak. Buka ikon gembok/kamera di address bar browser lalu pilih Izinkan (Allow).';
   }
   if (combined.includes('notfound') || combined.includes('devicesnotfound') || combined.includes('no camera')) {
     return 'Kamera tidak terdeteksi di perangkat ini. Pastikan kamera terpasang atau tidak dinonaktifkan.';
   }
   if (combined.includes('notreadable') || combined.includes('trackstart') || combined.includes('could not start video source')) {
-    return 'Kamera sedang digunakan aplikasi/tab lain. Tutup aplikasi kamera lain lalu klik coba lagi.';
+    return ios
+      ? 'Kamera iOS sedang digunakan tab/aplikasi lain atau masih terkunci. Tutup aplikasi kamera lain, tunggu 1 detik, lalu ketuk Aktifkan Kamera lagi.'
+      : 'Kamera sedang digunakan aplikasi/tab lain. Tutup aplikasi kamera lain lalu klik coba lagi.';
   }
   if (combined.includes('overconstrained')) {
-    return 'Mode/resolusi kamera tidak sesuai dengan perangkat ini.';
+    return 'Mode/resolusi kamera tidak sesuai. Coba tekan tombol Balik Kamera atau pilih kamera lain.';
   }
 
   return rawMsg || 'Pastikan izin kamera diaktifkan di browser dan perangkat mendukung kamera.';
@@ -109,6 +134,7 @@ export async function stopHtml5QrScanner(scanner: Html5Qrcode | null): Promise<v
 export interface StartScannerOptions {
   elementId: string;
   preferredCameraId?: string;
+  preferredFacingMode?: 'environment' | 'user';
   existingScanner?: Html5Qrcode | null;
   onSuccess: (decodedText: string) => void;
   fps?: number;
@@ -121,9 +147,25 @@ export interface StartScannerResult {
   activeCameraId: string;
 }
 
+function enforceInlineVideoAttributes(elementId: string): void {
+  if (typeof document === 'undefined') return;
+  const videos = document.querySelectorAll(`#${elementId} video`);
+  videos.forEach((node) => {
+    const v = node as HTMLVideoElement;
+    v.setAttribute('playsinline', 'true');
+    v.setAttribute('webkit-playsinline', 'true');
+    v.setAttribute('muted', 'true');
+    v.setAttribute('autoplay', 'true');
+    v.playsInline = true;
+    v.muted = true;
+    v.autoplay = true;
+    v.play().catch(() => {});
+  });
+}
+
 /**
- * Starts Html5Qrcode robustly across desktop webcams, Android/iOS mobile rear & front cameras,
- * handles post-permission camera enumeration, responsive CODE_128 qrbox sizing, and fallback targets.
+ * Starts Html5Qrcode robustly across desktop webcams, Android, and iOS/iPadOS Safari/WebKit
+ * without breaking user-gesture activation or locking camera tracks via dummy warmup streams.
  */
 export async function startHtml5QrScanner(
   options: StartScannerOptions
@@ -131,6 +173,7 @@ export async function startHtml5QrScanner(
   const {
     elementId,
     preferredCameraId,
+    preferredFacingMode = 'environment',
     existingScanner,
     onSuccess,
     fps = 16,
@@ -144,62 +187,54 @@ export async function startHtml5QrScanner(
     throw new Error('Browser ini tidak mendukung API kamera perangkat (getUserMedia).');
   }
 
+  const ios = isIOSDevice();
+  const hadActiveScanner = Boolean(existingScanner);
   await stopHtml5QrScanner(existingScanner || null);
 
-  // Wait one animation frame so container layout dimensions settle if toggled visible
-  await new Promise<void>((resolve) => {
-    if (typeof requestAnimationFrame === 'function') {
-      requestAnimationFrame(() => resolve());
-    } else {
-      setTimeout(resolve, 16);
-    }
-  });
-
-  // Pre-warm camera permission if no labeled cameras are visible yet
-  let preCameras = await enumerateDeviceCameras();
-  const hasLabeledCamera = preCameras.some(
-    (c) => c.label && !/^Kamera \d+$/i.test(c.label)
-  );
-  if (preCameras.length === 0 || !hasLabeledCamera) {
-    try {
-      const warmupStream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'environment' },
-        audio: false,
-      });
-      warmupStream.getTracks().forEach((track) => track.stop());
-      preCameras = await enumerateDeviceCameras();
-    } catch {
-      try {
-        const fallbackStream = await navigator.mediaDevices.getUserMedia({
-          video: true,
-          audio: false,
-        });
-        fallbackStream.getTracks().forEach((track) => track.stop());
-        preCameras = await enumerateDeviceCameras();
-      } catch (permErr) {
-        throw permErr;
+  if (hadActiveScanner) {
+    // Give iOS WebKit hardware time to release the previous camera session cleanly
+    await new Promise((resolve) => setTimeout(resolve, ios ? 240 : 40));
+  } else {
+    // Wait one animation frame so container layout dimensions settle if toggled visible
+    await new Promise<void>((resolve) => {
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => resolve());
+      } else {
+        setTimeout(resolve, 16);
       }
-    }
+    });
   }
+
+  // Non-blocking enumeration (never triggers extra getUserMedia warmup that breaks iOS gesture)
+  const preCameras = await enumerateDeviceCameras();
 
   const scanner = new Html5Qrcode(elementId, {
     formatsToSupport: BARCODE_FORMATS_TO_SUPPORT,
-    useBarCodeDetectorIfSupported: true,
+    useBarCodeDetectorIfSupported: !ios,
     verbose: false,
   });
+
+  const oppositeFacingMode: 'environment' | 'user' =
+    preferredFacingMode === 'environment' ? 'user' : 'environment';
 
   const targets: Array<string | MediaTrackConstraints> = [];
   if (preferredCameraId && preCameras.some((c) => c.id === preferredCameraId)) {
     targets.push(preferredCameraId);
   }
-  const backCam = preCameras.find((c) => c.isBack);
-  if (backCam && backCam.id !== preferredCameraId) {
-    targets.push(backCam.id);
+
+  // On iOS/mobile, facingMode constraints work most reliably straight from a tap gesture
+  targets.push({ facingMode: preferredFacingMode });
+  targets.push({ facingMode: { ideal: preferredFacingMode } });
+  targets.push({ facingMode: oppositeFacingMode });
+
+  const preferredCamBySide = preCameras.find((c) =>
+    preferredFacingMode === 'environment' ? c.isBack : !c.isBack
+  );
+  if (preferredCamBySide && preferredCamBySide.id !== preferredCameraId) {
+    targets.push(preferredCamBySide.id);
   }
-  targets.push({ facingMode: 'environment' });
-  targets.push({ facingMode: 'user' });
   for (const cam of preCameras) {
-    if (cam.id !== preferredCameraId && cam.id !== backCam?.id) {
+    if (cam.id !== preferredCameraId && cam.id !== preferredCamBySide?.id) {
       targets.push(cam.id);
     }
   }
@@ -232,6 +267,7 @@ export async function startHtml5QrScanner(
           // Per-frame non-match ignored silently
         }
       );
+      enforceInlineVideoAttributes(elementId);
       started = true;
       break;
     } catch (err) {
@@ -244,6 +280,9 @@ export async function startHtml5QrScanner(
       } catch {
         // Ignore cleanup between fallbacks
       }
+      if (ios) {
+        await new Promise((r) => setTimeout(r, 120));
+      }
     }
   }
 
@@ -251,7 +290,7 @@ export async function startHtml5QrScanner(
     throw lastError || new Error('Gagal memulai kamera perangkat.');
   }
 
-  // Request continuous autofocus if hardware supports it
+  // Request continuous autofocus if hardware supports it (skipped gently if unsupported on iOS)
   try {
     await scanner.applyVideoConstraints({
       advanced: [{ focusMode: 'continuous' } as MediaTrackConstraintSet],
@@ -260,7 +299,7 @@ export async function startHtml5QrScanner(
     // Browser/device doesn't support continuous focusMode constraint - safe to ignore
   }
 
-  // Re-enumerate after active stream so browser guarantees full camera labels
+  // Re-enumerate after active stream so iOS & desktop browsers expose full camera labels
   const updatedCameras = await enumerateDeviceCameras();
   let activeCameraId = preferredCameraId || '';
   try {
@@ -272,7 +311,7 @@ export async function startHtml5QrScanner(
     // Safe fallback
   }
   if (!activeCameraId && updatedCameras.length > 0) {
-    activeCameraId = pickPreferredCameraId(updatedCameras);
+    activeCameraId = pickPreferredCameraId(updatedCameras, preferredFacingMode);
   }
 
   return {

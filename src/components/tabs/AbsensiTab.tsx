@@ -40,6 +40,7 @@ import {
   DeviceCameraInfo,
   enumerateDeviceCameras,
   formatCameraErrorIndonesian,
+  isIOSDevice,
   pickPreferredCameraId,
   scanBarcodeFromImageFile,
   startHtml5QrScanner,
@@ -52,16 +53,20 @@ import {
   saveStoredFaceProfiles,
   subscribeFaceProfilesFromCloud,
   extractSingleFaceDescriptor,
-  extractDescriptorFromImageUrl,
   extractDescriptorFromFile,
+  extractFaceFromPhotoUrlWithThumbnail,
   averageFaceDescriptors,
   evaluateDescriptorMatch,
   detectAndMatchFacesOnVideo,
   startFaceCameraStream,
   stopFaceCameraStream,
   cropFaceThumbnail,
+  captureStudentProfilePhoto,
+  resolveStudentDisplayPhoto,
+  getVideoWaitCooldownMs,
   isUsableRealPhotoUrl,
 } from '../../utils/faceRecognition';
+import { saveSingleStudentToFirestore } from '../../utils/studentFirestore';
 import {
   AttendanceNotificationConfig,
   AttendanceNotificationLog,
@@ -119,6 +124,7 @@ interface Props {
   onOpenZoom: (url: string, title: string) => void;
   activeUser?: ActiveUser;
   schoolNpsn?: string;
+  onSaveStudents?: (students: Student[], skipCloudWrite?: boolean) => void;
 }
 
 type CameraDevice = DeviceCameraInfo;
@@ -156,6 +162,7 @@ export const AbsensiTab: React.FC<Props> = ({
   onOpenZoom,
   activeUser,
   schoolNpsn,
+  onSaveStudents,
 }) => {
   const activeDate = selectedDate || liveTodayStr;
   const setActiveDate = onChangeDate;
@@ -451,6 +458,13 @@ export const AbsensiTab: React.FC<Props> = ({
   const [isEnrollingCamera, setIsEnrollingCamera] = useState(false);
   const [enrollProgressText, setEnrollProgressText] = useState<string>('');
   const [dragScanTarget, setDragScanTarget] = useState<'dual_or_barcode' | 'face_scan' | 'face_enroll' | null>(null);
+  const [preferredFacingMode, setPreferredFacingMode] = useState<'environment' | 'user'>('environment');
+  const [faceFacingMode, setFaceFacingMode] = useState<'user' | 'environment'>('user');
+  const [enrollFacingMode, setEnrollFacingMode] = useState<'user' | 'environment'>('user');
+  const [enrollCamReady, setEnrollCamReady] = useState<boolean>(false);
+  const [isInitializingEnrollCam, setIsInitializingEnrollCam] = useState<boolean>(false);
+  const [enrollCamError, setEnrollCamError] = useState<string>('');
+  const [syncFacePhotoToProfile, setSyncFacePhotoToProfile] = useState<boolean>(true);
 
   const faceVideoRef = useRef<HTMLVideoElement | null>(null);
   const faceCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -931,16 +945,18 @@ export const AbsensiTab: React.FC<Props> = ({
   const barcodeDetectedRef = useRef(handleBarcodeDetected);
   barcodeDetectedRef.current = handleBarcodeDetected;
 
-  // Start Camera scanning using synced device camera helper
+  // Start Camera scanning using synced device camera helper (iOS & desktop friendly)
   const startCameraScanner = async (
     cameraId?: string,
-    options?: { silentToast?: boolean }
+    options?: { silentToast?: boolean; facingMode?: 'environment' | 'user' }
   ): Promise<boolean> => {
     setIsInitializingCamera(true);
     try {
+      const targetFacing = options?.facingMode || preferredFacingMode;
       const result = await startHtml5QrScanner({
         elementId: 'html5qr-code-full-region',
-        preferredCameraId: cameraId || selectedCameraId || undefined,
+        preferredCameraId: cameraId !== undefined ? cameraId : selectedCameraId || undefined,
+        preferredFacingMode: targetFacing,
         existingScanner: html5QrCodeRef.current,
         fps: 18,
         onSuccess: (decodedText: string) => {
@@ -996,10 +1012,60 @@ export const AbsensiTab: React.FC<Props> = ({
   // Switch camera device smoothly while active (works seamlessly for Unified, Barcode, and Face modes)
   const handleCameraChange = async (cameraId: string) => {
     setSelectedCameraId(cameraId);
+    const chosen = availableCameras.find((c) => c.id === cameraId);
+    if (chosen) {
+      setPreferredFacingMode(chosen.isBack ? 'environment' : 'user');
+      setFaceFacingMode(chosen.isBack ? 'environment' : 'user');
+    }
     if ((scanMode === 'barcode' || scanMode === 'dual') && cameraActive) {
-      await startCameraScanner(cameraId, { silentToast: scanMode === 'dual' });
+      await startCameraScanner(cameraId, {
+        silentToast: scanMode === 'dual',
+        facingMode: chosen ? (chosen.isBack ? 'environment' : 'user') : preferredFacingMode,
+      });
     } else if (scanMode === 'face' && faceCameraActive) {
-      startFaceScanner(cameraId);
+      startFaceScanner(cameraId, {
+        facingMode: chosen ? (chosen.isBack ? 'environment' : 'user') : faceFacingMode,
+      });
+    }
+  };
+
+  // Flip Front <-> Back camera directly (critical for iOS Safari / iPadOS where camera labels can be generic)
+  const handleFlipCamera = async () => {
+    if (scanMode === 'face') {
+      const nextFacing: 'user' | 'environment' = faceFacingMode === 'user' ? 'environment' : 'user';
+      setFaceFacingMode(nextFacing);
+      const matchingCam = availableCameras.find((c) =>
+        nextFacing === 'environment' ? c.isBack : !c.isBack
+      );
+      if (matchingCam) setSelectedCameraId(matchingCam.id);
+      if (faceCameraActive) {
+        await startFaceScanner(matchingCam?.id || '', { facingMode: nextFacing });
+      } else {
+        showToast(
+          nextFacing === 'user' ? 'Mode kamera diatur ke Kamera Depan.' : 'Mode kamera diatur ke Kamera Belakang.',
+          'success'
+        );
+      }
+      return;
+    }
+
+    const nextFacing: 'environment' | 'user' =
+      preferredFacingMode === 'environment' ? 'user' : 'environment';
+    setPreferredFacingMode(nextFacing);
+    const matchingCam = availableCameras.find((c) =>
+      nextFacing === 'environment' ? c.isBack : !c.isBack
+    );
+    if (matchingCam) setSelectedCameraId(matchingCam.id);
+    if (cameraActive) {
+      await startCameraScanner(matchingCam?.id || '', {
+        silentToast: scanMode === 'dual',
+        facingMode: nextFacing,
+      });
+    } else {
+      showToast(
+        nextFacing === 'user' ? 'Mode kamera diatur ke Kamera Depan.' : 'Mode kamera diatur ke Kamera Belakang.',
+        'success'
+      );
     }
   };
 
@@ -1041,38 +1107,56 @@ export const AbsensiTab: React.FC<Props> = ({
     }
   };
 
-  // Start live Face Recognition camera via browser MediaDevices API (used in Wajah Saja mode)
+  // Start live Face Recognition camera immediately on tap (preserves iOS Safari user-gesture window)
   const startFaceScanner = async (
     cameraId?: string,
-    options?: { keepBarcodeRunning?: boolean; silentToast?: boolean }
+    options?: {
+      keepBarcodeRunning?: boolean;
+      silentToast?: boolean;
+      facingMode?: 'user' | 'environment';
+    }
   ) => {
     if (!faceVideoRef.current) return;
     setIsInitializingFaceCam(true);
-    setFaceStatusText('Memuat model pengenalan wajah & MediaDevices...');
+    setFaceStatusText('Menghubungkan kamera perangkat...');
     try {
-      if (!options?.keepBarcodeRunning) {
+      const hadBarcode = Boolean(html5QrCodeRef.current);
+      const hadFaceStream = Boolean(faceStreamRef.current);
+      if (!options?.keepBarcodeRunning && hadBarcode) {
         await stopCameraScanner();
       }
-      stopFaceCameraStream(faceStreamRef.current, faceVideoRef.current);
-      faceStreamRef.current = null;
+      if (hadFaceStream) {
+        stopFaceCameraStream(faceStreamRef.current, faceVideoRef.current);
+        faceStreamRef.current = null;
+      }
       usingSharedFeedRef.current = false;
       setUsingSharedBarcodeFeed(false);
 
-      const modelsOk = await ensureFaceModels();
-      if (!modelsOk) {
-        setIsInitializingFaceCam(false);
-        return;
+      if ((!options?.keepBarcodeRunning && hadBarcode) || hadFaceStream) {
+        await new Promise((r) => setTimeout(r, getVideoWaitCooldownMs()));
       }
 
-      const preferredId = cameraId || selectedCameraId || undefined;
+      // Start model preload concurrently AFTER or WITHOUT delaying getUserMedia on iOS
+      const modelsPromise = ensureFaceModels();
+      const targetFacing = options?.facingMode || faceFacingMode;
+      const preferredId = cameraId !== undefined ? cameraId || undefined : selectedCameraId || undefined;
 
       const { stream, activeCameraId } = await startFaceCameraStream(
         faceVideoRef.current,
-        preferredId
+        preferredId,
+        targetFacing
       );
       faceStreamRef.current = stream;
-      await refreshAvailableCameras(activeCameraId);
       setFaceCameraActive(true);
+      await refreshAvailableCameras(activeCameraId);
+      setFaceStatusText('Kamera aktif — memuat model AI pengenalan wajah...');
+
+      const modelsOk = await modelsPromise;
+      if (!modelsOk) {
+        setFaceStatusText('Kamera aktif (gagal memuat model AI wajah)');
+        return;
+      }
+
       setFaceStatusText(
         faceCandidatesRef.current.length === 0
           ? 'Kamera wajah aktif! Daftarkan wajah siswa agar otomatis terverifikasi.'
@@ -1438,7 +1522,32 @@ export const AbsensiTab: React.FC<Props> = ({
     }
   };
 
-  // Auto-index face descriptors from existing student profile photos
+  // Helper to sync captured Face ID photo straight to Student Profile & ID Card (students.fotoUrl)
+  const syncCapturedPhotoToStudentProfile = async (
+    targetStudent: Student,
+    profilePhotoDataUrl: string
+  ): Promise<boolean> => {
+    if (!profilePhotoDataUrl) return false;
+    const updatedStudent: Student = {
+      ...targetStudent,
+      fotoUrl: profilePhotoDataUrl,
+    };
+    const updatedStudentsList = students.map((s) =>
+      s.id === targetStudent.id ? updatedStudent : s
+    );
+    try {
+      if (onSaveStudents) {
+        onSaveStudents(updatedStudentsList, true);
+      }
+      await saveSingleStudentToFirestore(updatedStudent, updatedStudentsList);
+      return true;
+    } catch (err) {
+      console.warn('Gagal menyinkronkan foto Face ID ke profil/ID card siswa:', err);
+      return false;
+    }
+  };
+
+  // Auto-index face descriptors from existing student profile photos (with thumbnail)
   const handleSyncFacesFromStudentPhotos = async () => {
     const candidatesToIndex = filteredStudents.filter(
       (s) => !faceProfiles[s.id] && isUsableRealPhotoUrl(s.fotoUrl)
@@ -1460,14 +1569,15 @@ export const AbsensiTab: React.FC<Props> = ({
       let addedCount = 0;
 
       for (const s of candidatesToIndex) {
-        const desc = await extractDescriptorFromImageUrl(s.fotoUrl);
-        if (desc) {
+        const extracted = await extractFaceFromPhotoUrlWithThumbnail(s.fotoUrl);
+        if (extracted) {
           updated[s.id] = {
             studentId: s.id,
-            descriptor: desc,
+            descriptor: extracted.descriptor,
             sampleCount: 1,
             source: 'photo',
             updatedAt: new Date().toISOString(),
+            thumbnailDataUrl: extracted.thumbnailDataUrl || undefined,
           };
           addedCount++;
         }
@@ -1477,7 +1587,7 @@ export const AbsensiTab: React.FC<Props> = ({
         setFaceProfiles(updated);
         saveStoredFaceProfiles(updated);
         showToast(
-          `Berhasil mendaftarkan wajah otomatis dari ${addedCount} foto profil siswa kelas ${activeClass}!`,
+          `Berhasil mendaftarkan & menghubungkan Face ID dari ${addedCount} foto profil siswa kelas ${activeClass}!`,
           'success'
         );
       } else {
@@ -1491,6 +1601,51 @@ export const AbsensiTab: React.FC<Props> = ({
     }
   };
 
+  // Start / restart Enrollment camera stream cleanly (works on both desktop & iOS Safari)
+  const startEnrollCamera = async (facingOverride?: 'user' | 'environment') => {
+    if (!enrollVideoRef.current) return;
+    setIsInitializingEnrollCam(true);
+    setEnrollCamError('');
+    try {
+      const hadMainScanner = Boolean(html5QrCodeRef.current || faceStreamRef.current);
+      if (html5QrCodeRef.current) {
+        await stopCameraScanner();
+      }
+      if (faceStreamRef.current) {
+        stopFaceScanner();
+      }
+      if (enrollStreamRef.current) {
+        stopFaceCameraStream(enrollStreamRef.current, enrollVideoRef.current);
+        enrollStreamRef.current = null;
+      }
+      if (hadMainScanner || isIOSDevice()) {
+        await new Promise((r) => setTimeout(r, getVideoWaitCooldownMs()));
+      }
+
+      void ensureFaceModels();
+      const targetFacing = facingOverride || enrollFacingMode;
+      const { stream } = await startFaceCameraStream(
+        enrollVideoRef.current,
+        undefined,
+        targetFacing
+      );
+      enrollStreamRef.current = stream;
+      setEnrollCamReady(true);
+      setEnrollCamError('');
+    } catch (err) {
+      setEnrollCamReady(false);
+      setEnrollCamError(formatCameraErrorIndonesian(err));
+    } finally {
+      setIsInitializingEnrollCam(false);
+    }
+  };
+
+  const handleFlipEnrollCamera = async () => {
+    const nextFacing: 'user' | 'environment' = enrollFacingMode === 'user' ? 'environment' : 'user';
+    setEnrollFacingMode(nextFacing);
+    await startEnrollCamera(nextFacing);
+  };
+
   // Start / Stop Enrollment Modal preview stream
   useEffect(() => {
     let active = true;
@@ -1498,28 +1653,40 @@ export const AbsensiTab: React.FC<Props> = ({
       if (!isFaceEnrollModalOpen) {
         stopFaceCameraStream(enrollStreamRef.current, enrollVideoRef.current);
         enrollStreamRef.current = null;
+        setEnrollCamReady(false);
+        setEnrollCamError('');
         return;
       }
       if (!enrollStudentId && filteredStudents.length > 0) {
         setEnrollStudentId(filteredStudents[0].id);
       }
-      // Pause main camera scanners while modal preview uses webcam
+      const hadMainScanner = Boolean(html5QrCodeRef.current || faceStreamRef.current);
       await stopCameraScanner();
       stopFaceScanner();
-      await ensureFaceModels();
+      if (hadMainScanner) {
+        await new Promise((r) => setTimeout(r, getVideoWaitCooldownMs()));
+      }
+      void ensureFaceModels();
       if (!active || !enrollVideoRef.current) return;
+      setIsInitializingEnrollCam(true);
+      setEnrollCamError('');
       try {
         const { stream } = await startFaceCameraStream(
           enrollVideoRef.current,
-          selectedCameraId || undefined
+          undefined,
+          enrollFacingMode
         );
         if (!active) {
           stopFaceCameraStream(stream);
           return;
         }
         enrollStreamRef.current = stream;
-      } catch {
-        // User can still enroll via photo file upload if camera is unavailable
+        setEnrollCamReady(true);
+      } catch (err) {
+        setEnrollCamReady(false);
+        setEnrollCamError(formatCameraErrorIndonesian(err));
+      } finally {
+        if (active) setIsInitializingEnrollCam(false);
       }
     };
     setupEnrollCam();
@@ -1527,10 +1694,11 @@ export const AbsensiTab: React.FC<Props> = ({
       active = false;
       stopFaceCameraStream(enrollStreamRef.current, enrollVideoRef.current);
       enrollStreamRef.current = null;
+      setEnrollCamReady(false);
     };
   }, [isFaceEnrollModalOpen]);
 
-  // Capture 3 face samples from camera in Enrollment Modal and save averaged descriptor
+  // Capture 3 face samples from camera in Enrollment Modal and save averaged descriptor + sync to Student Profile & ID Card
   const handleEnrollFaceFromCamera = async () => {
     const target = students.find((s) => s.id === enrollStudentId);
     if (!target) {
@@ -1539,7 +1707,10 @@ export const AbsensiTab: React.FC<Props> = ({
     }
     const videoEl = enrollVideoRef.current;
     if (!videoEl || videoEl.readyState < 2 || videoEl.videoWidth === 0) {
-      showToast('Kamera pendaftaran belum siap. Gunakan unggah foto jika perangkat tanpa kamera.', 'error');
+      showToast(
+        'Kamera pendaftaran belum siap. Ketuk "Hubungkan Kamera" atau gunakan unggah foto.',
+        'error'
+      );
       return;
     }
 
@@ -1550,6 +1721,7 @@ export const AbsensiTab: React.FC<Props> = ({
 
       const samples: number[][] = [];
       let thumbnailDataUrl = '';
+      let profilePhotoDataUrl = '';
       for (let i = 1; i <= 3; i++) {
         setEnrollProgressText(`Mengambil sampel wajah ${i}/3... Hadapkan wajah ke kamera`);
         const detected = await extractSingleFaceDescriptor(videoEl, {
@@ -1560,6 +1732,9 @@ export const AbsensiTab: React.FC<Props> = ({
           samples.push(detected.descriptor);
           if (!thumbnailDataUrl) {
             thumbnailDataUrl = cropFaceThumbnail(videoEl, detected.box);
+          }
+          if (!profilePhotoDataUrl) {
+            profilePhotoDataUrl = captureStudentProfilePhoto(videoEl, detected.box);
           }
         }
         if (i < 3) {
@@ -1587,9 +1762,20 @@ export const AbsensiTab: React.FC<Props> = ({
       };
       setFaceProfiles(nextMap);
       saveStoredFaceProfiles(nextMap);
+
+      let profileSynced = false;
+      if (syncFacePhotoToProfile && (profilePhotoDataUrl || thumbnailDataUrl)) {
+        profileSynced = await syncCapturedPhotoToStudentProfile(
+          target,
+          profilePhotoDataUrl || thumbnailDataUrl
+        );
+      }
+
       playBeep('success');
       showToast(
-        `Wajah ${target.nama} berhasil direkam (${samples.length} sampel) & tersinkron ke Cloud!`,
+        profileSynced
+          ? `Wajah ${target.nama} berhasil direkam (${samples.length} sampel) & terhubung otomatis ke Foto Profil + ID Card!`
+          : `Wajah ${target.nama} berhasil direkam (${samples.length} sampel) & tersinkron ke Cloud!`,
         'success'
       );
     } finally {
@@ -1627,9 +1813,23 @@ export const AbsensiTab: React.FC<Props> = ({
       };
       setFaceProfiles(nextMap);
       saveStoredFaceProfiles(nextMap);
+
+      let profileSynced = false;
+      if (syncFacePhotoToProfile && (extracted.profilePhotoDataUrl || extracted.thumbnailDataUrl)) {
+        profileSynced = await syncCapturedPhotoToStudentProfile(
+          target,
+          extracted.profilePhotoDataUrl || extracted.thumbnailDataUrl
+        );
+      }
+
       playBeep('success');
       const kbSize = Math.max(1, Math.round(extracted.compressedBytes / 1024));
-      showToast(`Wajah ${target.nama} berhasil didaftarkan (foto dikompres ${kbSize} KB)!`, 'success');
+      showToast(
+        profileSynced
+          ? `Wajah ${target.nama} berhasil didaftarkan (${kbSize} KB) & terhubung ke Foto Profil + ID Card!`
+          : `Wajah ${target.nama} berhasil didaftarkan (foto dikompres ${kbSize} KB)!`,
+        'success'
+      );
     } catch {
       playBeep('error');
       showToast('Gagal memproses foto wajah siswa.', 'error');
@@ -2170,30 +2370,45 @@ export const AbsensiTab: React.FC<Props> = ({
               </div>
             )}
 
-            {/* Single Camera device selection & refresh control */}
-            {availableCameras.length > 0 && (
+            {/* Single Camera device selection, iOS front/back flip & refresh control */}
+            {(availableCameras.length > 0 || cameraActive || faceCameraActive || isIOSDevice()) && (
               <div className="px-1 text-xs">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <SwitchCamera className="w-3.5 h-3.5 text-slate-500 shrink-0" />
                   <span className="text-[11px] font-bold text-slate-600 shrink-0">
                     Kamera:
                   </span>
-                  <select
-                    value={selectedCameraId}
-                    onChange={(e) => handleCameraChange(e.target.value)}
-                    className="flex-1 min-w-0 text-[11px] py-1 px-2 rounded-lg border border-slate-300 bg-white font-medium text-slate-700"
+                  {availableCameras.length > 0 && (
+                    <select
+                      value={selectedCameraId}
+                      onChange={(e) => handleCameraChange(e.target.value)}
+                      className="flex-1 min-w-[130px] text-[11px] py-1 px-2 rounded-lg border border-slate-300 bg-white font-medium text-slate-700"
+                    >
+                      {availableCameras.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.label}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleFlipCamera}
+                    className="px-2.5 py-1 rounded-lg border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-[11px] font-extrabold cursor-pointer flex items-center gap-1 shrink-0"
+                    title="Balik Kamera Depan / Belakang (Cocok untuk iPhone, iPad & HP)"
                   >
-                    {availableCameras.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.label}
-                      </option>
-                    ))}
-                  </select>
+                    <SwitchCamera className="w-3.5 h-3.5" />
+                    <span>
+                      {(scanMode === 'face' ? faceFacingMode : preferredFacingMode) === 'user'
+                        ? 'Depan → Belakang'
+                        : 'Belakang → Depan'}
+                    </span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => refreshAvailableCameras(selectedCameraId)}
                     className="p-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-600 cursor-pointer shrink-0"
-                    title="Sinkronkan ulang daftar kamera perangkat"
+                    title="Muat ulang daftar kamera"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
                   </button>
@@ -3756,6 +3971,43 @@ export const AbsensiTab: React.FC<Props> = ({
                       muted
                       className="w-full h-full object-cover"
                     />
+                    <div className="absolute top-2.5 right-2.5 z-10 flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={handleFlipEnrollCamera}
+                        disabled={isInitializingEnrollCam}
+                        className="px-2.5 py-1 rounded-lg bg-black/65 hover:bg-black/80 text-white text-[10px] font-extrabold border border-white/20 flex items-center gap-1 cursor-pointer backdrop-blur-xs"
+                        title="Balik kamera depan/belakang (iPhone/iPad/HP)"
+                      >
+                        <SwitchCamera className="w-3 h-3" />
+                        <span>{enrollFacingMode === 'user' ? 'Depan' : 'Belakang'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => startEnrollCamera()}
+                        disabled={isInitializingEnrollCam}
+                        className="px-2.5 py-1 rounded-lg bg-indigo-600/90 hover:bg-indigo-600 text-white text-[10px] font-extrabold border border-indigo-300/40 flex items-center gap-1 cursor-pointer backdrop-blur-xs"
+                        title="Hubungkan ulang kamera (iOS / Desktop)"
+                      >
+                        <RefreshCw className={`w-3 h-3 ${isInitializingEnrollCam ? 'animate-spin' : ''}`} />
+                        <span>{enrollCamReady ? 'Segarkan' : 'Hubungkan Kamera'}</span>
+                      </button>
+                    </div>
+                    {!enrollCamReady && !isInitializingEnrollCam && (
+                      <div className="absolute inset-0 bg-slate-950/80 flex flex-col items-center justify-center p-4 text-center space-y-2">
+                        <p className="text-xs font-bold text-white">
+                          {enrollCamError || 'Ketuk tombol di bawah untuk mengaktifkan kamera iOS / perangkat'}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => startEnrollCamera()}
+                          className="px-3.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer shadow-xs"
+                        >
+                          <Camera className="w-3.5 h-3.5" />
+                          <span>Aktifkan Kamera</span>
+                        </button>
+                      </div>
+                    )}
                     {enrollProgressText && (
                       <div className="absolute inset-x-3 bottom-3 bg-indigo-900/90 text-white text-xs font-extrabold px-3 py-2 rounded-xl text-center shadow-lg">
                         {enrollProgressText}
@@ -3763,34 +4015,80 @@ export const AbsensiTab: React.FC<Props> = ({
                     )}
                   </div>
 
-                  {selectedTarget && (
-                    <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-3">
-                      <div className="flex items-center gap-3 min-w-0">
-                        <img
-                          src={selectedProf?.thumbnailDataUrl || selectedTarget.fotoUrl}
-                          alt={selectedTarget.nama}
-                          className="w-11 h-11 rounded-xl object-cover border border-slate-300 shrink-0"
-                        />
-                        <div className="min-w-0">
-                          <div className="font-display font-black text-sm text-slate-900 truncate">
-                            {selectedTarget.nama}
-                          </div>
-                          <div className="text-[11px] text-slate-500 font-mono">
-                            {selectedTarget.kelas} • NISN {selectedTarget.nisn}
+                  {selectedTarget && (() => {
+                    const previewPhoto = resolveStudentDisplayPhoto(selectedTarget, faceProfiles);
+                    const hasConnectedProfilePhoto = isUsableRealPhotoUrl(selectedTarget.fotoUrl);
+                    return (
+                      <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <img
+                            src={previewPhoto}
+                            alt={selectedTarget.nama}
+                            className="w-11 h-11 rounded-xl object-cover border border-slate-300 shrink-0"
+                          />
+                          <div className="min-w-0">
+                            <div className="font-display font-black text-sm text-slate-900 truncate">
+                              {selectedTarget.nama}
+                            </div>
+                            <div className="text-[11px] text-slate-500 font-mono">
+                              {selectedTarget.kelas} • NISN {selectedTarget.nisn}
+                            </div>
+                            <div className="text-[10px] font-bold text-indigo-700 mt-0.5">
+                              {hasConnectedProfilePhoto
+                                ? 'Foto Profil & ID Card terhubung ✓'
+                                : selectedProf?.thumbnailDataUrl
+                                ? 'Menggunakan foto Face ID untuk ID Card'
+                                : 'Belum ada foto asli profil/ID card'}
+                            </div>
                           </div>
                         </div>
+                        <div className="flex flex-col items-end gap-1 shrink-0">
+                          <span
+                            className={`px-2.5 py-1 rounded-full text-[10px] font-black uppercase ${
+                              selectedProf
+                                ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                                : 'bg-amber-100 text-amber-800 border border-amber-300'
+                            }`}
+                          >
+                            {selectedProf ? 'Terdaftar ✓' : 'Belum Ada Data'}
+                          </span>
+                          {selectedProf?.thumbnailDataUrl &&
+                            selectedTarget.fotoUrl !== selectedProf.thumbnailDataUrl && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const ok = await syncCapturedPhotoToStudentProfile(
+                                    selectedTarget,
+                                    selectedProf.thumbnailDataUrl || ''
+                                  );
+                                  if (ok) {
+                                    showToast(
+                                      `Foto Face ID ${selectedTarget.nama} diterapkan ke Foto Profil & ID Card!`,
+                                      'success'
+                                    );
+                                  }
+                                }}
+                                className="text-[10px] font-extrabold text-indigo-700 hover:underline cursor-pointer"
+                              >
+                                Terapkan ke ID Card
+                              </button>
+                            )}
+                        </div>
                       </div>
-                      <span
-                        className={`px-2.5 py-1 rounded-full text-[10px] font-black uppercase shrink-0 ${
-                          selectedProf
-                            ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
-                            : 'bg-amber-100 text-amber-800 border border-amber-300'
-                        }`}
-                      >
-                        {selectedProf ? 'Terdaftar ✓' : 'Belum Ada Data'}
-                      </span>
-                    </div>
-                  )}
+                    );
+                  })()}
+
+                  <label className="flex items-center gap-2 text-[11px] font-bold text-indigo-950 bg-indigo-50/70 border border-indigo-200 px-3 py-2 rounded-xl cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={syncFacePhotoToProfile}
+                      onChange={(e) => setSyncFacePhotoToProfile(e.target.checked)}
+                      className="w-4 h-4 accent-indigo-600 rounded shrink-0"
+                    />
+                    <span>
+                      Otomatis hubungkan &amp; perbarui <strong>Foto Profil + Kartu Pelajar (ID Card)</strong> siswa saat merekam atau mengunggah Face ID
+                    </span>
+                  </label>
 
                   <div className="flex flex-wrap items-center gap-2">
                     <button
@@ -3856,6 +4154,7 @@ export const AbsensiTab: React.FC<Props> = ({
                     {enrollList.map((s) => {
                       const prof = faceProfiles[s.id];
                       const isSelected = selectedTarget?.id === s.id;
+                      const listPhoto = resolveStudentDisplayPhoto(s, faceProfiles);
                       return (
                         <button
                           key={s.id}
@@ -3869,7 +4168,7 @@ export const AbsensiTab: React.FC<Props> = ({
                         >
                           <div className="flex items-center gap-2 min-w-0">
                             <img
-                              src={prof?.thumbnailDataUrl || s.fotoUrl}
+                              src={listPhoto}
                               alt={s.nama}
                               className="w-7 h-7 rounded-lg object-cover shrink-0 border border-white/40"
                             />

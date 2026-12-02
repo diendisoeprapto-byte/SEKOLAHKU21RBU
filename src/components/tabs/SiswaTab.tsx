@@ -61,6 +61,15 @@ import {
   extractImageFilesFromDataTransfer,
   useWindowImagePaste,
 } from '../../utils/imageDropPaste';
+import {
+  StoredFaceProfile,
+  extractFaceFromPhotoUrlWithThumbnail,
+  getStoredFaceProfiles,
+  isUsableRealPhotoUrl,
+  resolveStudentDisplayPhoto,
+  saveStoredFaceProfiles,
+  subscribeFaceProfilesFromCloud,
+} from '../../utils/faceRecognition';
 
 export type StudentSortOption =
   | 'nama-asc'
@@ -183,6 +192,43 @@ export const SiswaTab: React.FC<Props> = ({
   // Edit modal state
   const [editingStudent, setEditingStudent] = useState<Student | null>(null);
   const [dragPhotoTarget, setDragPhotoTarget] = useState<'new' | 'edit' | null>(null);
+  const [faceProfiles, setFaceProfiles] = useState<Record<string, StoredFaceProfile>>(() =>
+    getStoredFaceProfiles()
+  );
+
+  useEffect(() => {
+    const syncFaces = () => setFaceProfiles(getStoredFaceProfiles());
+    window.addEventListener('sekolahku-face-profiles-updated', syncFaces);
+    const unsub = subscribeFaceProfilesFromCloud((merged) => setFaceProfiles(merged));
+    return () => {
+      window.removeEventListener('sekolahku-face-profiles-updated', syncFaces);
+      unsub();
+    };
+  }, []);
+
+  const syncProfilePhotoToFaceId = async (student: Student) => {
+    if (!isUsableRealPhotoUrl(student.fotoUrl)) return;
+    try {
+      const extracted = await extractFaceFromPhotoUrlWithThumbnail(student.fotoUrl);
+      if (!extracted) return;
+      const current = getStoredFaceProfiles();
+      const updated: Record<string, StoredFaceProfile> = {
+        ...current,
+        [student.id]: {
+          studentId: student.id,
+          descriptor: extracted.descriptor,
+          sampleCount: 1,
+          source: 'photo',
+          updatedAt: new Date().toISOString(),
+          thumbnailDataUrl: extracted.thumbnailDataUrl || current[student.id]?.thumbnailDataUrl,
+        },
+      };
+      setFaceProfiles(updated);
+      saveStoredFaceProfiles(updated);
+    } catch {
+      // Background Face ID indexing failure must never block student save
+    }
+  };
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const newPhotoInputRef = useRef<HTMLInputElement>(null);
@@ -698,6 +744,7 @@ export const SiswaTab: React.FC<Props> = ({
       const updatedList = [...students, newStudent];
       await saveSingleStudentToFirestore(newStudent, updatedList);
       onSaveStudents(updatedList, true);
+      void syncProfilePhotoToFaceId(newStudent);
       showToast(`Peserta didik ${newNama} berhasil disimpan ke database Firestore! Akun: ${finalUsername}`, 'success');
       setNewNama('');
       setNewNik('');
@@ -718,9 +765,14 @@ export const SiswaTab: React.FC<Props> = ({
     if (!editingStudent) return;
 
     try {
+      const previousStudent = students.find((s) => s.id === editingStudent.id);
+      const photoChanged = previousStudent?.fotoUrl !== editingStudent.fotoUrl;
       const updated = students.map((s) => (s.id === editingStudent.id ? editingStudent : s));
       await saveSingleStudentToFirestore(editingStudent, updated);
       onSaveStudents(updated, true);
+      if (photoChanged || !faceProfiles[editingStudent.id]) {
+        void syncProfilePhotoToFaceId(editingStudent);
+      }
       showToast(`Data peserta didik ${editingStudent.nama} berhasil diperbarui di database!`, 'success');
       setEditingStudent(null);
     } catch (err: any) {
@@ -1478,15 +1530,30 @@ export const SiswaTab: React.FC<Props> = ({
                   >
                     <td className="p-3">
                       <div className="flex items-center gap-2.5">
-                        <img
-                          src={s.fotoUrl}
-                          alt={s.nama}
-                          onClick={() => onOpenZoom(s.fotoUrl, s.nama)}
-                          className="w-10 h-10 rounded-xl object-cover border border-slate-200 cursor-zoom-in"
-                        />
+                        {(() => {
+                          const displayPhoto = resolveStudentDisplayPhoto(s, faceProfiles);
+                          const hasFaceId = Boolean(faceProfiles[s.id]);
+                          return (
+                            <img
+                              src={displayPhoto}
+                              alt={s.nama}
+                              onClick={() => onOpenZoom(displayPhoto, s.nama)}
+                              title={hasFaceId ? 'Terhubung dengan Face ID' : s.nama}
+                              className="w-10 h-10 rounded-xl object-cover border border-slate-200 cursor-zoom-in shrink-0"
+                            />
+                          );
+                        })()}
                         <div>
                           <div className="font-bold text-slate-800 flex flex-wrap items-center gap-1.5">
                             <span>{s.nama}</span>
+                            {faceProfiles[s.id] && (
+                              <span
+                                title="Foto terhubung dengan data Face ID Absensi"
+                                className="inline-flex items-center px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 border border-indigo-200 text-[9px] font-black uppercase"
+                              >
+                                Face ID ✓
+                              </span>
+                            )}
                             {studentFlag && (
                               <span
                                 title={studentFlag.reasons.join(' | ')}
@@ -1838,7 +1905,7 @@ export const SiswaTab: React.FC<Props> = ({
                             className="w-4 h-4 accent-emerald-600 rounded shrink-0"
                           />
                           <img
-                            src={s.fotoUrl}
+                            src={resolveStudentDisplayPhoto(s, faceProfiles)}
                             alt={s.nama}
                             className="w-8 h-8 rounded-lg object-cover border border-slate-200 shrink-0"
                           />
@@ -2196,7 +2263,7 @@ export const SiswaTab: React.FC<Props> = ({
                     }`}
                   >
                     <img
-                      src={editingStudent.fotoUrl}
+                      src={resolveStudentDisplayPhoto(editingStudent, faceProfiles)}
                       alt={editingStudent.nama}
                       className="w-12 h-12 rounded-xl object-cover border border-slate-200 shrink-0 bg-white"
                     />
@@ -2208,15 +2275,39 @@ export const SiswaTab: React.FC<Props> = ({
                         onChange={(e) => handlePhotoUpload(e, true)}
                         className="hidden"
                       />
-                      <button
-                        type="button"
-                        onClick={() => editPhotoInputRef.current?.click()}
-                        className="py-1.5 px-3 rounded-lg text-[11px] font-bold bg-sky-600 hover:bg-sky-700 text-white cursor-pointer inline-flex items-center gap-1.5"
-                      >
-                        <Upload className="w-3.5 h-3.5" /> Pilih Foto Baru
-                      </button>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => editPhotoInputRef.current?.click()}
+                          className="py-1.5 px-3 rounded-lg text-[11px] font-bold bg-sky-600 hover:bg-sky-700 text-white cursor-pointer inline-flex items-center gap-1.5"
+                        >
+                          <Upload className="w-3.5 h-3.5" /> Pilih Foto Baru
+                        </button>
+                        {faceProfiles[editingStudent.id]?.thumbnailDataUrl &&
+                          editingStudent.fotoUrl !== faceProfiles[editingStudent.id]?.thumbnailDataUrl && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setEditingStudent((prev) =>
+                                  prev
+                                    ? {
+                                        ...prev,
+                                        fotoUrl:
+                                          faceProfiles[editingStudent.id]?.thumbnailDataUrl ||
+                                          prev.fotoUrl,
+                                      }
+                                    : prev
+                                )
+                              }
+                              className="py-1.5 px-2.5 rounded-lg text-[11px] font-bold bg-indigo-100 hover:bg-indigo-200 text-indigo-800 cursor-pointer inline-flex items-center gap-1"
+                            >
+                              Pakai Foto Face ID
+                            </button>
+                          )}
+                      </div>
                       <p className="text-[11px] text-slate-500 font-semibold mt-1">
-                        Atau seret file gambar ke kotak ini / tekan <span className="font-mono font-bold text-slate-700">Ctrl+V</span> untuk tempel foto
+                        Terhubung otomatis dengan Face ID &amp; Kartu Pelajar. Seret gambar atau tekan{' '}
+                        <span className="font-mono font-bold text-slate-700">Ctrl+V</span>.
                       </p>
                     </div>
                   </div>
@@ -2318,12 +2409,17 @@ export const SiswaTab: React.FC<Props> = ({
 
               {/* Card Body */}
               <div className="flex items-center gap-4 my-4">
-                <img
-                  src={s.fotoUrl}
-                  alt={s.nama}
-                  onClick={() => onOpenZoom(s.fotoUrl, s.nama)}
-                  className="w-16 h-20 rounded-xl object-cover border-2 border-slate-300 shadow-xs cursor-zoom-in shrink-0"
-                />
+                {(() => {
+                  const cardPhoto = resolveStudentDisplayPhoto(s, faceProfiles);
+                  return (
+                    <img
+                      src={cardPhoto}
+                      alt={s.nama}
+                      onClick={() => onOpenZoom(cardPhoto, s.nama)}
+                      className="w-16 h-20 rounded-xl object-cover border-2 border-slate-300 shadow-xs cursor-zoom-in shrink-0"
+                    />
+                  );
+                })()}
                 <div className="min-w-0 flex-1 space-y-1">
                   <div className="font-display font-black text-sm text-slate-900 truncate">{s.nama}</div>
                   <div className="text-xs text-slate-600 font-bold">
@@ -2332,8 +2428,15 @@ export const SiswaTab: React.FC<Props> = ({
                   <div className="text-xs text-slate-600">
                     Kelas: <strong>{s.kelas}</strong>
                   </div>
-                  <div className="text-[11px] text-slate-500">
-                    Agama: <strong>{s.agama}</strong>
+                  <div className="text-[11px] text-slate-500 flex items-center gap-1.5 flex-wrap">
+                    <span>
+                      Agama: <strong>{s.agama}</strong>
+                    </span>
+                    {faceProfiles[s.id] && (
+                      <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[9px] font-black uppercase">
+                        Face ID ✓
+                      </span>
+                    )}
                   </div>
                 </div>
               </div>
@@ -2362,7 +2465,7 @@ export const SiswaTab: React.FC<Props> = ({
               <div className="pt-2 border-t border-slate-100 flex flex-col items-center justify-center bg-white rounded-2xl p-2">
                 <canvas id={`barcode_canvas_${s.id}`} className="max-w-full h-auto"></canvas>
                 <a
-                  href={`/kartu-pelajar.html?sekolah=${encodeURIComponent(profile.name)}&nama=${encodeURIComponent(s.nama)}&nisn=${encodeURIComponent(s.nisn || s.barcodeId)}&kelas=${encodeURIComponent(s.kelas)}&tahun=${encodeURIComponent(activeYear)}`}
+                  href={`/kartu-pelajar.html?studentId=${encodeURIComponent(s.id)}&sekolah=${encodeURIComponent(profile.name)}&nama=${encodeURIComponent(s.nama)}&nisn=${encodeURIComponent(s.nisn || s.barcodeId)}&kelas=${encodeURIComponent(s.kelas)}&tahun=${encodeURIComponent(activeYear)}`}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="print:hidden mt-1.5 text-[11px] font-bold text-sky-700 hover:text-sky-900 hover:underline flex items-center gap-1"

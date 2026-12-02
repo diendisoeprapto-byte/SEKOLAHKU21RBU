@@ -647,7 +647,7 @@
 
       previewFoto.src = DEFAULT_AVATAR_SVG;
 
-      // Baca parameter URL opsional jika halaman dibuka dari menu Data Siswa Sekolahku
+      // Baca parameter URL opsional & sinkronkan foto profil / Face ID siswa dari aplikasi SERBU 21
       function applyQueryParams() {
         const params = new URLSearchParams(window.location.search);
         if (params.get('sekolah')) inputSekolah.value = params.get('sekolah');
@@ -655,6 +655,34 @@
         if (params.get('nisn')) inputNisn.value = params.get('nisn');
         if (params.get('kelas')) inputKelas.value = params.get('kelas');
         if (params.get('tahun')) inputTahun.value = params.get('tahun');
+
+        try {
+          const targetId = params.get('studentId') || '';
+          const targetNisn = params.get('nisn') || '';
+          const rawStudents = localStorage.getItem('sekolahku_students');
+          const rawFaces = localStorage.getItem('sekolahku_face_profiles_v1');
+          const studentList = rawStudents ? JSON.parse(rawStudents) : [];
+          const faceMap = rawFaces ? JSON.parse(rawFaces) : {};
+          const matched = Array.isArray(studentList)
+            ? studentList.find(function (item) {
+                return (
+                  (targetId && item.id === targetId) ||
+                  (targetNisn && (item.nisn === targetNisn || item.barcodeId === targetNisn))
+                );
+              })
+            : null;
+          if (matched) {
+            const faceProf = faceMap && matched.id ? faceMap[matched.id] : null;
+            const foto = matched.fotoUrl || '';
+            const isUnsplash = foto.indexOf('images.unsplash.com') !== -1;
+            const chosen = (!isUnsplash && foto) || (faceProf && faceProf.thumbnailDataUrl) || foto;
+            if (chosen) {
+              previewFoto.src = chosen;
+            }
+          }
+        } catch (e) {
+          // Safe fallback to default SVG avatar
+        }
       }
 
       function renderBarcode(codeValue) {

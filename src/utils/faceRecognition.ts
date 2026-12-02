@@ -3,6 +3,7 @@ import { doc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
 import { Student } from '../types';
 import { db, guardReadOnlyFirestore } from './firebase';
 import { notifyStorageMutation, safeSetLocalStorage } from './storage';
+import { isIOSDevice } from './cameraScanner';
 
 export const FACE_MODELS_PATH = '/face-models';
 export const FACE_PROFILES_STORAGE_KEY = 'sekolahku_face_profiles_v1';
@@ -177,15 +178,43 @@ export const averageFaceDescriptors = (descriptors: Array<Float32Array | number[
   return roundDescriptor(sum.map((v) => v / norm));
 };
 
-export const isUsableRealPhotoUrl = (url?: string | null): boolean => {
-  if (!url) return false;
+export const isPlaceholderAvatarUrl = (url?: string | null): boolean => {
+  if (!url) return true;
   const clean = url.trim().toLowerCase();
-  if (!clean) return false;
-  if (clean.startsWith('data:image/svg+xml')) return false;
-  if (clean.includes('dicebear.com') || clean.includes('ui-avatars.com') || clean.endsWith('.svg')) {
-    return false;
+  if (!clean) return true;
+  if (clean.startsWith('data:image/svg+xml')) return true;
+  if (
+    clean.includes('dicebear.com') ||
+    clean.includes('ui-avatars.com') ||
+    clean.includes('images.unsplash.com') ||
+    clean.endsWith('.svg')
+  ) {
+    return true;
   }
-  return clean.startsWith('data:image/') || clean.startsWith('http://') || clean.startsWith('https://') || clean.startsWith('/');
+  return false;
+};
+
+export const isUsableRealPhotoUrl = (url?: string | null): boolean => {
+  if (!url || isPlaceholderAvatarUrl(url)) return false;
+  const clean = url.trim().toLowerCase();
+  return (
+    clean.startsWith('data:image/') ||
+    clean.startsWith('http://') ||
+    clean.startsWith('https://') ||
+    clean.startsWith('/')
+  );
+};
+
+export const resolveStudentDisplayPhoto = (
+  student: Pick<Student, 'id' | 'fotoUrl'> | null | undefined,
+  faceProfiles?: Record<string, StoredFaceProfile>
+): string => {
+  if (!student) return '';
+  const rawFoto = student.fotoUrl || '';
+  if (isUsableRealPhotoUrl(rawFoto)) return rawFoto;
+  const faceThumb = faceProfiles?.[student.id]?.thumbnailDataUrl;
+  if (faceThumb) return faceThumb;
+  return rawFoto;
 };
 
 export async function extractSingleFaceDescriptor(
@@ -216,25 +245,37 @@ export async function extractSingleFaceDescriptor(
   };
 }
 
-export async function extractDescriptorFromImageUrl(url: string): Promise<number[] | null> {
+export async function extractFaceFromPhotoUrlWithThumbnail(url: string): Promise<{
+  descriptor: number[];
+  thumbnailDataUrl: string;
+  profilePhotoDataUrl: string;
+} | null> {
   if (!isUsableRealPhotoUrl(url)) return null;
   await loadFaceRecognitionModels();
 
-  return new Promise<number[] | null>((resolve) => {
+  return new Promise((resolve) => {
     const img = new Image();
     if (!url.startsWith('data:') && !url.startsWith('/')) {
       img.crossOrigin = 'anonymous';
     }
     const timer = window.setTimeout(() => {
       resolve(null);
-    }, 6000);
+    }, 6500);
 
     img.onload = async () => {
       window.clearTimeout(timer);
       try {
         const resized = downscaleImageElementToCanvas(img, 480);
         const res = await extractSingleFaceDescriptor(resized, { inputSize: 320, scoreThreshold: 0.35 });
-        resolve(res ? res.descriptor : null);
+        if (!res) {
+          resolve(null);
+          return;
+        }
+        resolve({
+          descriptor: res.descriptor,
+          thumbnailDataUrl: cropFaceThumbnail(resized, res.box),
+          profilePhotoDataUrl: captureStudentProfilePhoto(resized, res.box),
+        });
       } catch {
         resolve(null);
       }
@@ -245,6 +286,11 @@ export async function extractDescriptorFromImageUrl(url: string): Promise<number
     };
     img.src = url;
   });
+}
+
+export async function extractDescriptorFromImageUrl(url: string): Promise<number[] | null> {
+  const res = await extractFaceFromPhotoUrlWithThumbnail(url);
+  return res ? res.descriptor : null;
 }
 
 function downscaleImageElementToCanvas(
@@ -274,6 +320,7 @@ function downscaleImageElementToCanvas(
 export async function extractDescriptorFromFile(file: File): Promise<{
   descriptor: number[];
   thumbnailDataUrl: string;
+  profilePhotoDataUrl: string;
   compressedBytes: number;
 } | null> {
   await loadFaceRecognitionModels();
@@ -299,9 +346,11 @@ export async function extractDescriptorFromFile(file: File): Promise<{
     if (!res) return null;
 
     const thumbnailDataUrl = cropFaceThumbnail(resizedCanvas, res.box);
+    const profilePhotoDataUrl = captureStudentProfilePhoto(resizedCanvas, res.box);
     return {
       descriptor: res.descriptor,
       thumbnailDataUrl,
+      profilePhotoDataUrl,
       compressedBytes,
     };
   } finally {
@@ -315,22 +364,81 @@ export function cropFaceThumbnail(
 ): string {
   try {
     const canvas = document.createElement('canvas');
-    canvas.width = 72;
-    canvas.height = 72;
+    canvas.width = 96;
+    canvas.height = 96;
     const ctx = canvas.getContext('2d');
     if (!ctx) return '';
 
     const srcW = source instanceof HTMLVideoElement ? source.videoWidth : source.width;
     const srcH = source instanceof HTMLVideoElement ? source.videoHeight : source.height;
-    const padX = box.width * 0.22;
-    const padY = box.height * 0.22;
+    const padX = box.width * 0.25;
+    const padY = box.height * 0.25;
     const sx = Math.max(0, box.x - padX);
     const sy = Math.max(0, box.y - padY);
     const sw = Math.min(srcW - sx, box.width + padX * 2);
     const sh = Math.min(srcH - sy, box.height + padY * 2);
 
-    ctx.drawImage(source, sx, sy, sw, sh, 0, 0, 72, 72);
-    return canvas.toDataURL('image/jpeg', 0.64);
+    ctx.drawImage(source, sx, sy, sw, sh, 0, 0, 96, 96);
+    return canvas.toDataURL('image/jpeg', 0.72);
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Generates a crisp portrait photo (240x288 JPEG) suitable for Student Profile & ID Card
+ * framed neatly around the student's face and shoulders.
+ */
+export function captureStudentProfilePhoto(
+  source: HTMLVideoElement | HTMLImageElement | HTMLCanvasElement,
+  box?: { x: number; y: number; width: number; height: number } | null
+): string {
+  try {
+    const srcW = source instanceof HTMLVideoElement ? source.videoWidth : source.width;
+    const srcH = source instanceof HTMLVideoElement ? source.videoHeight : source.height;
+    if (!srcW || !srcH) return '';
+
+    const targetW = 240;
+    const targetH = 288; // 5:6 portrait ratio matching Kartu Pelajar ID Card
+    const canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return '';
+
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, targetW, targetH);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+
+    let sx = 0;
+    let sy = 0;
+    let sw = srcW;
+    let sh = srcH;
+
+    if (box && box.width > 0 && box.height > 0) {
+      const centerX = box.x + box.width / 2;
+      const desiredW = Math.min(srcW, Math.max(box.width * 2.15, 120));
+      const desiredH = Math.min(srcH, desiredW * (targetH / targetW));
+      const finalW = Math.min(srcW, desiredH * (targetW / targetH));
+      sx = Math.max(0, Math.min(srcW - finalW, centerX - finalW / 2));
+      sy = Math.max(0, Math.min(srcH - desiredH, box.y - box.height * 0.45));
+      sw = finalW;
+      sh = desiredH;
+    } else {
+      const targetRatio = targetW / targetH;
+      const srcRatio = srcW / srcH;
+      if (srcRatio > targetRatio) {
+        sw = srcH * targetRatio;
+        sx = (srcW - sw) / 2;
+      } else {
+        sh = srcW / targetRatio;
+        sy = Math.max(0, (srcH - sh) * 0.25);
+      }
+    }
+
+    ctx.drawImage(source, sx, sy, sw, sh, 0, 0, targetW, targetH);
+    return canvas.toDataURL('image/jpeg', 0.82);
   } catch {
     return '';
   }
@@ -461,9 +569,14 @@ export async function detectAndMatchFacesOnVideo(
   });
 }
 
+export function getVideoWaitCooldownMs(): number {
+  return isIOSDevice() ? 250 : 40;
+}
+
 export async function startFaceCameraStream(
   videoEl: HTMLVideoElement,
-  preferredCameraId?: string
+  preferredCameraId?: string,
+  preferredFacingMode: 'user' | 'environment' = 'user'
 ): Promise<{ stream: MediaStream; activeCameraId: string }> {
   if (typeof window !== 'undefined' && !window.isSecureContext) {
     throw new Error('Akses kamera memerlukan koneksi HTTPS atau localhost.');
@@ -472,23 +585,42 @@ export async function startFaceCameraStream(
     throw new Error('Browser ini tidak mendukung akses kamera langsung (getUserMedia).');
   }
 
+  const ios = isIOSDevice();
+
+  // Enforce iOS Safari / WebKit inline muted autoplay attributes before attaching stream
+  videoEl.setAttribute('playsinline', 'true');
+  videoEl.setAttribute('webkit-playsinline', 'true');
+  videoEl.setAttribute('muted', 'true');
+  videoEl.setAttribute('autoplay', 'true');
+  videoEl.playsInline = true;
+  videoEl.muted = true;
+  videoEl.autoplay = true;
+
   const attempts: MediaStreamConstraints[] = [];
   if (preferredCameraId) {
     attempts.push({
-      video: { deviceId: { exact: preferredCameraId }, width: { ideal: 1280 }, height: { ideal: 720 } },
+      video: {
+        deviceId: ios ? { ideal: preferredCameraId } : { exact: preferredCameraId },
+        width: { ideal: 1280 },
+        height: { ideal: 720 },
+      },
       audio: false,
     });
     attempts.push({
-      video: { deviceId: { exact: preferredCameraId }, width: { ideal: 640 }, height: { ideal: 480 } },
+      video: { deviceId: ios ? { ideal: preferredCameraId } : { exact: preferredCameraId } },
       audio: false,
     });
   }
   attempts.push({
-    video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } },
+    video: { facingMode: preferredFacingMode, width: { ideal: 1280 }, height: { ideal: 720 } },
     audio: false,
   });
   attempts.push({
-    video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
+    video: { facingMode: preferredFacingMode, width: { ideal: 640 }, height: { ideal: 480 } },
+    audio: false,
+  });
+  attempts.push({
+    video: { facingMode: preferredFacingMode },
     audio: false,
   });
   attempts.push({
@@ -514,13 +646,27 @@ export async function startFaceCameraStream(
 
   videoEl.srcObject = stream;
   await new Promise<void>((resolve) => {
-    const onLoaded = () => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(safetyTimer);
       videoEl.play().catch(() => {}).finally(() => resolve());
     };
-    if (videoEl.readyState >= 1) {
-      onLoaded();
+    const safetyTimer = window.setTimeout(finish, 2400);
+
+    if (videoEl.readyState >= 1 && videoEl.videoWidth > 0) {
+      finish();
     } else {
-      videoEl.onloadedmetadata = onLoaded;
+      videoEl.onloadedmetadata = () => {
+        if (videoEl.videoWidth > 0) {
+          finish();
+        } else {
+          videoEl.play().catch(() => {});
+        }
+      };
+      videoEl.onloadeddata = finish;
+      videoEl.oncanplay = finish;
     }
   });
 

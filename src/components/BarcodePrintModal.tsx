@@ -13,6 +13,12 @@ import {
 } from 'lucide-react';
 import { SchoolProfile, Student } from '../types';
 import { CLASSES_LIST } from '../utils/storage';
+import {
+  StoredFaceProfile,
+  getStoredFaceProfiles,
+  resolveStudentDisplayPhoto,
+  subscribeFaceProfilesFromCloud,
+} from '../utils/faceRecognition';
 
 export type BatchPrintLayout =
   | 'one-sheet-class'
@@ -103,14 +109,29 @@ export const BarcodePrintModal: React.FC<Props> = ({
   const [showPhoto, setShowPhoto] = useState<boolean>(true);
   const [showCutLines, setShowCutLines] = useState<boolean>(true);
   const [excludedIds, setExcludedIds] = useState<Record<string, boolean>>({});
+  const [faceProfiles, setFaceProfiles] = useState<Record<string, StoredFaceProfile>>(() =>
+    getStoredFaceProfiles()
+  );
 
-  // Sync initialClass when modal opens
+  // Sync initialClass & live Face ID photos when modal opens
   useEffect(() => {
     if (isOpen) {
       setSelectedClass(initialClass || CLASSES_LIST[0]);
       setExcludedIds({});
+      setFaceProfiles(getStoredFaceProfiles());
     }
   }, [isOpen, initialClass]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleSync = () => setFaceProfiles(getStoredFaceProfiles());
+    window.addEventListener('sekolahku-face-profiles-updated', handleSync);
+    const unsub = subscribeFaceProfilesFromCloud((merged) => setFaceProfiles(merged));
+    return () => {
+      window.removeEventListener('sekolahku-face-profiles-updated', handleSync);
+      unsub();
+    };
+  }, [isOpen]);
 
   const classCounts = useMemo(() => {
     const map: Record<string, number> = {};
@@ -598,7 +619,7 @@ export const BarcodePrintModal: React.FC<Props> = ({
                               >
                                 {showPhoto && (
                                   <img
-                                    src={s.fotoUrl}
+                                    src={resolveStudentDisplayPhoto(s, faceProfiles)}
                                     alt={s.nama}
                                     className="rounded object-cover border border-slate-300 shrink-0"
                                     style={{
@@ -715,7 +736,7 @@ export const BarcodePrintModal: React.FC<Props> = ({
                               >
                                 {showPhoto && (
                                   <img
-                                    src={s.fotoUrl}
+                                    src={resolveStudentDisplayPhoto(s, faceProfiles)}
                                     alt={s.nama}
                                     className="object-cover border border-slate-300 shrink-0"
                                     style={{
