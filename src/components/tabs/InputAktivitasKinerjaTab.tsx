@@ -63,6 +63,7 @@ import {
   isKepalaSekolahUser,
 } from '../../types';
 import { DEFAULT_NPSN } from '../../utils/attendanceSettings';
+import { APP_VERSION } from '../../utils/appVersion';
 import { getLocalTodayStr } from '../../utils/dateUtils';
 import {
   BEHAVIOR_SCORE_CRITERIA,
@@ -2302,7 +2303,7 @@ export const InputAktivitasKinerjaTab: React.FC<Props> = ({
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-2">
               <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-[10px] font-black uppercase tracking-wider">
-                Modul Kinerja Pegawai • v5.8.1
+                Modul Kinerja Pegawai • {APP_VERSION}
               </span>
               <span className="px-2.5 py-0.5 rounded-full bg-amber-400/20 border border-amber-300/40 text-amber-200 text-[10px] font-black uppercase">
                 {isKepsekOnly ? 'Kepala Sekolah • Penilai Kinerja' : 'Admin, Kepsek & Endi Soeprapto'}

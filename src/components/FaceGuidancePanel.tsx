@@ -53,7 +53,7 @@ const LIGHTING_PLACEMENT_STEPS = [
 ];
 
 export const FaceGuidancePanel: React.FC<PanelProps> = ({
-  minFaceMatchPercent = 88,
+  minFaceMatchPercent = 90,
   compact = false,
 }) => {
   return (

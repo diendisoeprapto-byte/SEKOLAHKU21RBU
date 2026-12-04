@@ -94,8 +94,8 @@ export function buildManifestSnippet(themeColor = '#0F2352'): string {
 
 export const PWA_MANIFEST_SNIPPET = buildManifestSnippet('#0F2352');
 
-export const PWA_HTML_LINKS_SNIPPET = `<link rel="manifest" href="/manifest.json?v=5.7.1" />
-<link rel="icon" href="/favicon.ico?v=5.7.1" sizes="any" />
+export const PWA_HTML_LINKS_SNIPPET = `<link rel="manifest" href="/manifest.json?v=6.0" />
+<link rel="icon" href="/favicon.ico?v=6.0" sizes="any" />
 <link rel="icon" type="image/svg+xml" href="/serbu21-icon-v571.svg" />
 <link rel="icon" type="image/png" sizes="192x192" href="/serbu21-icon-192-v571.png" />
 <link rel="apple-touch-icon" sizes="180x180" href="/serbu21-apple-180-v571.png" />
@@ -553,7 +553,7 @@ export function applyCustomPwaIconsToDocument(
         activeDynamicManifestBlobUrl = URL.createObjectURL(blob);
         manifestLink.setAttribute('href', activeDynamicManifestBlobUrl);
       } else {
-        manifestLink.setAttribute('href', '/manifest.json?v=5.7.1');
+        manifestLink.setAttribute('href', '/manifest.json?v=6.0');
       }
     }
   } catch {
@@ -625,7 +625,7 @@ export function resetCustomPwaIconToDefault(): void {
       activeDynamicManifestBlobUrl = null;
     }
     const manifestLink = document.querySelector('link[rel="manifest"]');
-    if (manifestLink) manifestLink.setAttribute('href', '/manifest.json?v=5.7.1');
+    if (manifestLink) manifestLink.setAttribute('href', '/manifest.json?v=6.0');
     const faviconLinks = document.querySelectorAll('link[rel="icon"]');
     faviconLinks.forEach((el) => {
       const linkEl = el as HTMLLinkElement;

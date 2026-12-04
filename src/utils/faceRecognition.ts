@@ -457,7 +457,7 @@ export function evaluateDescriptorMatch(
   belowThreshold: boolean;
 } {
   const maxDistance = options?.maxDistance ?? 0.50;
-  const minMatchPercent = options?.minMatchPercent ?? 88;
+  const minMatchPercent = options?.minMatchPercent ?? 90;
 
   let bestStudent: Student | null = null;
   let bestDistance = Infinity;
@@ -519,7 +519,7 @@ export function matchDescriptorAgainstStudents(
   queryDescriptor: Float32Array | number[],
   candidates: Array<{ student: Student; descriptor: number[] }>,
   maxDistance = 0.50,
-  minMatchPercent = 88
+  minMatchPercent = 90
 ): { student: Student; distance: number; confidence: number } | null {
   return evaluateDescriptorMatch(queryDescriptor, candidates, {
     maxDistance,
@@ -531,7 +531,7 @@ export async function detectAndMatchFacesOnVideo(
   video: HTMLVideoElement,
   candidates: Array<{ student: Student; descriptor: number[] }>,
   maxDistance = 0.50,
-  minMatchPercent = 88
+  minMatchPercent = 90
 ): Promise<DetectedFaceMatch[]> {
   await loadFaceRecognitionModels();
   if (video.readyState < 2 || video.videoWidth === 0 || video.videoHeight === 0) {

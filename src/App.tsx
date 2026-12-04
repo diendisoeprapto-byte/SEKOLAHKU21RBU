@@ -39,6 +39,7 @@ import {
   getStoredSubjectsForClass,
   saveStoredSubjectsForClass,
   getStoredSubjectsByClass,
+  syncSubjectsByClassPerGrade,
   getStoredKaldik,
   saveStoredKaldik,
   getStoredAttendance,
@@ -74,6 +75,7 @@ import {
   AttendanceRecordItem,
 } from './utils/storage';
 import { DEFAULT_SCHOOL_PROFILE, DEFAULT_TEACHERS, DEFAULT_STUDENTS, DEFAULT_SUBJECTS, DEFAULT_KALDIK_HOLIDAYS } from './data/defaultData';
+import { getGradeNumberFromClass } from './data/classCurriculumData';
 
 import { Header } from './components/Header';
 import { Sidebar, TabId } from './components/Sidebar';
@@ -529,7 +531,8 @@ export default function App() {
           saveStoredStudents(sortedCloudStudents);
         }
         if (cloudData.subjectsByClass) {
-          safeSetLocalStorage('sekolahku_subjects_by_class', JSON.stringify(cloudData.subjectsByClass));
+          const syncedByClass = syncSubjectsByClassPerGrade(cloudData.subjectsByClass);
+          safeSetLocalStorage('sekolahku_subjects_by_class', JSON.stringify(syncedByClass));
           const currentClassSubjects = getStoredSubjectsForClass(activeClassRef.current);
           setSubjects(currentClassSubjects);
         } else if (cloudData.subjects) {
@@ -1977,8 +1980,8 @@ export default function App() {
                       : (updated, targetClass) => {
                           const cls = targetClass || activeClass;
                           saveStoredSubjectsForClass(cls, updated);
-                          if (cls === activeClass) {
-                            setSubjects(updated);
+                          if (getGradeNumberFromClass(cls) === getGradeNumberFromClass(activeClass)) {
+                            setSubjects(getStoredSubjectsForClass(activeClass));
                           }
                           const allByClass = getStoredSubjectsByClass();
                           pushAllDataToCloud({ subjects: updated, subjectsByClass: allByClass }, activeUser?.name || 'admin');
@@ -2074,8 +2077,8 @@ export default function App() {
                   onUpdateSubjects={(updated, targetClass) => {
                     const cls = targetClass || activeClass;
                     saveStoredSubjectsForClass(cls, updated);
-                    if (cls === activeClass) {
-                      setSubjects(updated);
+                    if (getGradeNumberFromClass(cls) === getGradeNumberFromClass(activeClass)) {
+                      setSubjects(getStoredSubjectsForClass(activeClass));
                     }
                     const allByClass = getStoredSubjectsByClass();
                     pushAllDataToCloud({ subjects: updated, subjectsByClass: allByClass }, activeUser?.name || 'admin');

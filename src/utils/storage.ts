@@ -295,6 +295,135 @@ export const saveStoredStudents = (students: Student[]) => {
   saveHeavyCollection(STORAGE_KEYS.STUDENTS, students);
 };
 
+export const getSiblingClassesForGrade = (
+  kelasName: string,
+  allByClass?: Record<string, Subject[]>
+): string[] => {
+  const targetClass = kelasName || 'Kelas 6A';
+  const grade = getGradeNumberFromClass(targetClass);
+  const siblings = new Set<string>();
+
+  CLASSES_LIST.forEach((cls) => {
+    if (getGradeNumberFromClass(cls) === grade) {
+      siblings.add(cls);
+    }
+  });
+
+  if (allByClass && typeof allByClass === 'object') {
+    Object.keys(allByClass).forEach((cls) => {
+      if (cls && getGradeNumberFromClass(cls) === grade) {
+        siblings.add(cls);
+      }
+    });
+  }
+
+  siblings.add(targetClass);
+  return Array.from(siblings);
+};
+
+const ensureKkaSubjectForGrade = (
+  list: Subject[],
+  grade: number,
+  defaultList: Subject[]
+): Subject[] => {
+  if (grade !== 5 && grade !== 6) return list;
+  const hasKka = list.some(
+    (s) =>
+      (s.code || '').toUpperCase().startsWith('KKA') ||
+      (s.name || '').toLowerCase().includes('koding') ||
+      (s.name || '').toLowerCase().includes('kka')
+  );
+  if (hasKka) return list;
+  const kkaDefault = defaultList.find((s) => (s.code || '').toUpperCase().startsWith('KKA'));
+  return kkaDefault ? [...list, kkaDefault] : list;
+};
+
+const normalizeTpArray = (tps?: string[]): string[] =>
+  Array.isArray(tps) ? tps.map((tp) => String(tp || '').trim()) : [];
+
+const getSubjectListCustomizationScore = (list: Subject[], grade: number): number => {
+  if (!Array.isArray(list) || list.length === 0) return -1;
+  const defaultList = getDefaultSubjectsForGrade(grade, `Kelas ${grade}A`);
+  let score = 0;
+
+  if (list.length !== defaultList.length) {
+    score += Math.abs(list.length - defaultList.length) * 10;
+  }
+
+  list.forEach((sub) => {
+    const def =
+      defaultList.find((d) => d.id === sub.id) ||
+      defaultList.find((d) => d.code.toLowerCase() === (sub.code || '').toLowerCase()) ||
+      defaultList.find((d) => d.name.toLowerCase() === (sub.name || '').toLowerCase());
+
+    if (!def) {
+      score += 10;
+      return;
+    }
+
+    if (String(sub.description || '').trim() !== String(def.description || '').trim()) {
+      score += 5;
+    }
+
+    const subTps = normalizeTpArray(sub.tujuanPembelajaran);
+    const defTps = normalizeTpArray(def.tujuanPembelajaran);
+    if (subTps.length !== defTps.length) {
+      score += 3 + Math.abs(subTps.length - defTps.length);
+    }
+    const maxLen = Math.max(subTps.length, defTps.length);
+    for (let i = 0; i < maxLen; i++) {
+      if ((subTps[i] || '') !== (defTps[i] || '')) {
+        score += 2;
+      }
+    }
+
+    if (Number(sub.kktp) !== Number(def.kktp)) {
+      score += 1;
+    }
+    if (String(sub.name || '').trim() !== String(def.name || '').trim()) {
+      score += 2;
+    }
+    if (String(sub.code || '').trim() !== String(def.code || '').trim()) {
+      score += 1;
+    }
+  });
+
+  return score;
+};
+
+const areSubjectListsContentEqual = (a: Subject[], b: Subject[]): boolean => {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const sa = a[i];
+    const sb = b[i];
+    if (
+      sa.id !== sb.id ||
+      sa.code !== sb.code ||
+      sa.name !== sb.name ||
+      sa.kategori !== sb.kategori ||
+      (sa.agamaKhusus || '') !== (sb.agamaKhusus || '') ||
+      Number(sa.kktp) !== Number(sb.kktp) ||
+      String(sa.description || '') !== String(sb.description || '')
+    ) {
+      return false;
+    }
+    const tpA = Array.isArray(sa.tujuanPembelajaran) ? sa.tujuanPembelajaran : [];
+    const tpB = Array.isArray(sb.tujuanPembelajaran) ? sb.tujuanPembelajaran : [];
+    if (tpA.length !== tpB.length) return false;
+    for (let j = 0; j < tpA.length; j++) {
+      if (tpA[j] !== tpB[j]) return false;
+    }
+  }
+  return true;
+};
+
+const cloneSubjectsForClass = (subjects: Subject[], kelasName: string): Subject[] =>
+  subjects.map((s) => ({
+    ...s,
+    kelas: kelasName,
+    tujuanPembelajaran: Array.isArray(s.tujuanPembelajaran) ? [...s.tujuanPembelajaran] : [],
+  }));
+
 export const getStoredSubjectsByClass = (): Record<string, Subject[]> => {
   const data = localStorage.getItem(STORAGE_KEYS.SUBJECTS_BY_CLASS);
   if (data) {
@@ -307,46 +436,125 @@ export const getStoredSubjectsByClass = (): Record<string, Subject[]> => {
   return {};
 };
 
+export const syncSubjectsByClassPerGrade = (
+  allByClassInput?: Record<string, Subject[]>
+): Record<string, Subject[]> => {
+  const source: Record<string, Subject[]> =
+    allByClassInput && typeof allByClassInput === 'object'
+      ? { ...allByClassInput }
+      : getStoredSubjectsByClass();
+  const nextMap: Record<string, Subject[]> = { ...source };
+
+  const grades = new Set<number>([1, 2, 3, 4, 5, 6]);
+  Object.keys(source).forEach((cls) => {
+    if (cls) grades.add(getGradeNumberFromClass(cls));
+  });
+
+  grades.forEach((grade) => {
+    const siblings = getSiblingClassesForGrade(`Kelas ${grade}A`, source);
+    const defaultList = getDefaultSubjectsForGrade(grade, siblings[0] || `Kelas ${grade}A`);
+
+    let bestList: Subject[] | null = null;
+    let bestScore = -1;
+
+    siblings.forEach((sib) => {
+      const candidate = source[sib];
+      if (!Array.isArray(candidate) || candidate.length === 0) return;
+      const withKka = ensureKkaSubjectForGrade(candidate, grade, defaultList);
+      const score = getSubjectListCustomizationScore(withKka, grade);
+      if (score > bestScore) {
+        bestScore = score;
+        bestList = withKka;
+      }
+    });
+
+    if (!bestList) {
+      return;
+    }
+
+    siblings.forEach((sib) => {
+      const current = nextMap[sib];
+      if (
+        !Array.isArray(current) ||
+        current.length === 0 ||
+        !areSubjectListsContentEqual(current, bestList!)
+      ) {
+        nextMap[sib] = cloneSubjectsForClass(bestList!, sib);
+      }
+    });
+  });
+
+  return nextMap;
+};
+
 export const getStoredSubjectsForClass = (kelasName: string): Subject[] => {
   const targetClass = kelasName || 'Kelas 6A';
   const allByClass = getStoredSubjectsByClass();
   const grade = getGradeNumberFromClass(targetClass);
   const defaultList = getDefaultSubjectsForGrade(grade, targetClass);
+  const siblings = getSiblingClassesForGrade(targetClass, allByClass);
 
-  if (allByClass[targetClass] && Array.isArray(allByClass[targetClass]) && allByClass[targetClass].length > 0) {
-    const existing = allByClass[targetClass];
-    // Pastikan mapel Koding dan Kecerdasan Artifisial (KKA) otomatis tersedia untuk Kelas 5 & 6
-    if (grade === 5 || grade === 6) {
-      const hasKka = existing.some(
-        (s) =>
-          (s.code || '').toUpperCase().startsWith('KKA') ||
-          (s.name || '').toLowerCase().includes('koding') ||
-          (s.name || '').toLowerCase().includes('kka')
-      );
-      if (!hasKka) {
-        const kkaDefault = defaultList.find((s) => (s.code || '').toUpperCase().startsWith('KKA'));
-        if (kkaDefault) {
-          const updated = [...existing, kkaDefault];
-          allByClass[targetClass] = updated;
-          safeSetLocalStorage(STORAGE_KEYS.SUBJECTS_BY_CLASS, JSON.stringify(allByClass));
-          return updated;
-        }
-      }
-    }
-    return existing;
+  let canonical: Subject[] | null = null;
+  let bestScore = -1;
+
+  // Prioritaskan targetClass bila sudah dikustomisasi setara atau lebih tinggi dibanding sibling
+  const targetExisting = allByClass[targetClass];
+  if (Array.isArray(targetExisting) && targetExisting.length > 0) {
+    const targetWithKka = ensureKkaSubjectForGrade(targetExisting, grade, defaultList);
+    canonical = targetWithKka;
+    bestScore = getSubjectListCustomizationScore(targetWithKka, grade);
   }
-  // Fallback to tailored default for this grade
-  allByClass[targetClass] = defaultList;
-  safeSetLocalStorage(STORAGE_KEYS.SUBJECTS_BY_CLASS, JSON.stringify(allByClass));
-  return defaultList;
+
+  siblings.forEach((sib) => {
+    if (sib === targetClass) return;
+    const candidate = allByClass[sib];
+    if (!Array.isArray(candidate) || candidate.length === 0) return;
+    const candidateWithKka = ensureKkaSubjectForGrade(candidate, grade, defaultList);
+    const candidateScore = getSubjectListCustomizationScore(candidateWithKka, grade);
+    if (candidateScore > bestScore) {
+      bestScore = candidateScore;
+      canonical = candidateWithKka;
+    }
+  });
+
+  const resolvedList = canonical || defaultList;
+
+  // Pastikan seluruh rombel paralel pada jenjang ini sinkron di localStorage
+  let hasChanged = false;
+  siblings.forEach((sib) => {
+    const current = allByClass[sib];
+    if (
+      !Array.isArray(current) ||
+      current.length === 0 ||
+      !areSubjectListsContentEqual(current, resolvedList)
+    ) {
+      allByClass[sib] = cloneSubjectsForClass(resolvedList, sib);
+      hasChanged = true;
+    }
+  });
+
+  if (hasChanged) {
+    safeSetLocalStorage(STORAGE_KEYS.SUBJECTS_BY_CLASS, JSON.stringify(allByClass));
+  }
+
+  return cloneSubjectsForClass(resolvedList, targetClass);
 };
 
 export const saveStoredSubjectsForClass = (kelasName: string, subjects: Subject[]) => {
   const targetClass = kelasName || 'Kelas 6A';
   const allByClass = getStoredSubjectsByClass();
-  allByClass[targetClass] = subjects;
+  const siblings = getSiblingClassesForGrade(targetClass, allByClass);
+
+  // Simpan CP, TP, dan KKTP yang sama ke seluruh rombel paralel pada jenjang yang sama (mis. 1A & 1B)
+  siblings.forEach((sib) => {
+    allByClass[sib] = cloneSubjectsForClass(subjects, sib);
+  });
+
   safeSetLocalStorage(STORAGE_KEYS.SUBJECTS_BY_CLASS, JSON.stringify(allByClass));
-  safeSetLocalStorage(STORAGE_KEYS.SUBJECTS, JSON.stringify(subjects));
+  safeSetLocalStorage(
+    STORAGE_KEYS.SUBJECTS,
+    JSON.stringify(cloneSubjectsForClass(subjects, targetClass))
+  );
   notifyStorageMutation(STORAGE_KEYS.SUBJECTS_BY_CLASS);
 };
 

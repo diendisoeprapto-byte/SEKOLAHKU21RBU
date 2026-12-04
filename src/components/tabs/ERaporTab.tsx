@@ -1,7 +1,12 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { Printer, UserCheck, FileText, Info } from 'lucide-react';
 import { Student, SchoolProfile, Teacher, Subject, AttendanceRecord, ActiveUser } from '../../types';
-import { getStoredReportNotesForTerm, getStoredAssessments, getAssessmentCount } from '../../utils/storage';
+import {
+  getStoredReportNotesForTerm,
+  getStoredAssessments,
+  getAssessmentCount,
+  getStoredSubjectsForClass,
+} from '../../utils/storage';
 import { getGradeNumberFromClass } from '../../data/classCurriculumData';
 import { getStoredPenilaianEkskul } from './PenilaianEkskulTab';
 import { getCatatanWaliOtomatisByRank } from './CatatanWaliTab';
@@ -68,6 +73,11 @@ export const ERaporTab: React.FC<Props> = ({
     }
   }, [activeClass, filteredStudents, selectedStudentId, isWali, activeUser]);
 
+  const effectiveSubjects = useMemo(
+    () => getStoredSubjectsForClass(activeClass),
+    [activeClass, subjects]
+  );
+
   const student = filteredStudents.find((s) => s.id === selectedStudentId) || filteredStudents[0];
   const wali = resolveWaliKelas(teachers, activeClass);
   const kepsek = resolveKepalaSekolah(teachers, profile);
@@ -115,7 +125,7 @@ export const ERaporTab: React.FC<Props> = ({
     const gradeNum = getGradeNumberFromClass(activeClass);
     const hasKka =
       gradeNum >= 5 ||
-      (subjects || []).some(
+      effectiveSubjects.some(
         (s) => s.code.toUpperCase().startsWith('KKA') || s.name.toLowerCase().includes('koding')
       );
     if (hasKka) {
@@ -131,8 +141,8 @@ export const ERaporTab: React.FC<Props> = ({
       let dynamicCap = 'Belum ada nilai dan deskripsi capaian kompetensi untuk semester ini.';
       let gradeSource: 'final_grade' | 'regular' | 'none' = 'none';
 
-      if (subjects && student) {
-        const matched = subjects.find(
+      if (effectiveSubjects.length > 0 && student) {
+        const matched = effectiveSubjects.find(
           (s) =>
             s.name.toLowerCase().includes(item.name.toLowerCase()) ||
             item.name.toLowerCase().includes(s.name.toLowerCase()) ||
@@ -208,7 +218,7 @@ export const ERaporTab: React.FC<Props> = ({
 
   const subjectsWithGrades = useMemo(
     () => getSubjectList(),
-    [student, subjects, activeClass, activeYear, activeSemester, finalGradeSyncTick]
+    [student, effectiveSubjects, activeClass, activeYear, activeSemester, finalGradeSyncTick]
   );
   const hasAnySubjectScores = subjectsWithGrades.some((s) => s.score > 0);
   const ekskulList = getStudentEkskuls();

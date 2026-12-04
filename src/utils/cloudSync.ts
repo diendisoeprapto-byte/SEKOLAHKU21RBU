@@ -25,6 +25,7 @@ import {
   getStoredStudents,
   saveStoredStudents,
   getStoredSubjects,
+  syncSubjectsByClassPerGrade,
   getStoredKaldik,
   saveStoredKaldik,
   getStoredAttendance,
@@ -593,6 +594,12 @@ export function applyBackupMapToLocalStorage(
         return;
       }
 
+      if (key === 'sekolahku_subjects_by_class' && val && typeof val === 'object' && !Array.isArray(val)) {
+        safeSetLocalStorage(key, JSON.stringify(syncSubjectsByClassPerGrade(val)));
+        count++;
+        return;
+      }
+
       if (typeof val === 'object') {
         safeSetLocalStorage(key, JSON.stringify(val));
       } else {
@@ -825,7 +832,7 @@ async function pushSnapshotAndPrimaryDocs(
   let subjectsByClass: any = {};
   try {
     const sbc = localStorage.getItem('sekolahku_subjects_by_class');
-    if (sbc) subjectsByClass = JSON.parse(sbc);
+    if (sbc) subjectsByClass = syncSubjectsByClassPerGrade(JSON.parse(sbc));
   } catch {}
 
   const cbtAcakSoal = localStorage.getItem('sekolahku_cbt_acak_soal') === 'true';
@@ -1128,7 +1135,7 @@ export async function pullBackupFromCloudRealtime(): Promise<{
     if (primaryCloud?.subjectsByClass) {
       safeSetLocalStorage(
         'sekolahku_subjects_by_class',
-        JSON.stringify(primaryCloud.subjectsByClass)
+        JSON.stringify(syncSubjectsByClassPerGrade(primaryCloud.subjectsByClass))
       );
       restoredKeysCount++;
     }

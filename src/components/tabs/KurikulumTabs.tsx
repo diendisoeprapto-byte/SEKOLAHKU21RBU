@@ -32,6 +32,7 @@ import {
   getStoredTeachers,
   getStoredSubjectsForClass,
   saveStoredSubjectsForClass,
+  getSiblingClassesForGrade,
   notifyStorageMutation,
   CLASSES_LIST,
 } from '../../utils/storage';
@@ -91,6 +92,8 @@ export const KurikulumTabs: React.FC<Props> = ({
 
   const gradeNum = getGradeNumberFromClass(selectedClass);
   const faseName = gradeNum <= 2 ? 'Fase A' : gradeNum <= 4 ? 'Fase B' : 'Fase C';
+  const gradeSiblings = useMemo(() => getSiblingClassesForGrade(selectedClass), [selectedClass]);
+  const gradeSiblingsLabel = gradeSiblings.join(' & ');
 
   // CP Editing & Adding States
   const [isEditingCp, setIsEditingCp] = useState(false);
@@ -462,7 +465,7 @@ export const KurikulumTabs: React.FC<Props> = ({
     saveStoredSubjectsForClass(selectedClass, updated);
     onUpdateSubjects?.(updated, selectedClass);
     setIsEditingCp(false);
-    showToast(`Deskripsi Capaian Pembelajaran (CP) untuk ${selectedSubject?.name} [${selectedClass}] berhasil disimpan dan terkoneksi!`, 'success');
+    showToast(`Deskripsi CP untuk ${selectedSubject?.name} Jenjang Kelas ${gradeNum} (${gradeSiblingsLabel}) berhasil disimpan dan disinkronkan!`, 'success');
   };
 
   const handleOpenAddCpModal = () => {
@@ -532,12 +535,12 @@ export const KurikulumTabs: React.FC<Props> = ({
       saveStoredSubjectsForClass(selectedClass, updated);
       onUpdateSubjects?.(updated, selectedClass);
       setSelectedSubjectId(existingSubject.id);
-      showToast(`Capaian Pembelajaran (CP) untuk ${existingSubject.name} [${selectedClass}] berhasil diperbarui dan terkoneksi!`, 'success');
+      showToast(`Capaian Pembelajaran (CP) untuk ${existingSubject.name} Jenjang Kelas ${gradeNum} (${gradeSiblingsLabel}) berhasil diperbarui dan disinkronkan!`, 'success');
     } else {
-      // Tambah Mapel & CP baru
+      // Tambah Mapel & CP baru (disinkronkan otomatis ke seluruh rombel paralel pada jenjang yang sama)
       const code = newCpCode.trim() || targetMapelName.substring(0, 4).toUpperCase();
       const newSubject: Subject = {
-        id: `s_${selectedClass.replace(/\s+/g, '_').toLowerCase()}_custom_${Date.now()}`,
+        id: `s_k${gradeNum}_custom_${Date.now()}`,
         code: code,
         name: targetMapelName,
         kategori: 'umum',
@@ -545,14 +548,14 @@ export const KurikulumTabs: React.FC<Props> = ({
         kelas: selectedClass,
         description: newCpDescription.trim(),
         tujuanPembelajaran: [
-          `Tujuan Pembelajaran 1 untuk ${targetMapelName} ${selectedClass}`,
+          `Tujuan Pembelajaran 1 untuk ${targetMapelName} Kelas ${gradeNum}`,
         ],
       };
       const updated = [...currentClassSubjects, newSubject];
       saveStoredSubjectsForClass(selectedClass, updated);
       onUpdateSubjects?.(updated, selectedClass);
       setSelectedSubjectId(newSubject.id);
-      showToast(`Capaian Pembelajaran (CP) baru untuk ${newSubject.name} [${selectedClass}] berhasil ditambahkan dan terkoneksi!`, 'success');
+      showToast(`Capaian Pembelajaran (CP) baru untuk ${newSubject.name} Jenjang Kelas ${gradeNum} (${gradeSiblingsLabel}) berhasil ditambahkan dan disinkronkan!`, 'success');
     }
 
     setIsAddCpModalOpen(false);
@@ -589,7 +592,7 @@ export const KurikulumTabs: React.FC<Props> = ({
     onUpdateSubjects?.(updated, selectedClass);
     setIsAddTpModalOpen(false);
     setNewTpText('');
-    showToast(`Tujuan Pembelajaran (TP) baru untuk ${target.name} [${selectedClass}] berhasil ditambahkan dan terkoneksi ke Bank Soal & Rapor!`, 'success');
+    showToast(`Tujuan Pembelajaran (TP) baru untuk ${target.name} Jenjang Kelas ${gradeNum} (${gradeSiblingsLabel}) berhasil ditambahkan dan tersinkron ke semua rombel paralel, Bank Soal & Rapor!`, 'success');
   };
 
   const handleSaveEditTp = (idx: number) => {
@@ -613,12 +616,12 @@ export const KurikulumTabs: React.FC<Props> = ({
     onUpdateSubjects?.(updated, selectedClass);
     setEditingTpIndex(null);
     setEditingTpText('');
-    showToast(`Tujuan Pembelajaran (TP ke-${idx + 1}) [${selectedClass}] berhasil diperbarui dan tersinkron!`, 'success');
+    showToast(`Tujuan Pembelajaran (TP ke-${idx + 1}) Jenjang Kelas ${gradeNum} (${gradeSiblingsLabel}) berhasil diperbarui dan tersinkron!`, 'success');
   };
 
   const handleDeleteTp = (idx: number) => {
     if (isReadOnly) return;
-    if (confirm(`Hapus Tujuan Pembelajaran (TP ke-${idx + 1}) dari [${selectedClass}]?`)) {
+    if (confirm(`Hapus Tujuan Pembelajaran (TP ke-${idx + 1}) dari Jenjang Kelas ${gradeNum} (${gradeSiblingsLabel})?`)) {
       const target = selectedSubject;
       if (!target) return;
 
@@ -634,7 +637,7 @@ export const KurikulumTabs: React.FC<Props> = ({
       });
       saveStoredSubjectsForClass(selectedClass, updated);
       onUpdateSubjects?.(updated, selectedClass);
-      showToast(`Tujuan Pembelajaran (TP) berhasil dihapus dari [${selectedClass}]!`, 'success');
+      showToast(`Tujuan Pembelajaran (TP) berhasil dihapus dari Jenjang Kelas ${gradeNum} (${gradeSiblingsLabel})!`, 'success');
     }
   };
 
@@ -652,7 +655,7 @@ export const KurikulumTabs: React.FC<Props> = ({
                 <Compass className="w-5 h-5 text-amber-600" /> Capaian Pembelajaran (CP) Kurikulum Merdeka
               </h2>
               <p className="text-xs text-slate-500">
-                Data CP dibedakan per jenjang kelas ({selectedClass} • {faseName}). Perubahan tersinkron ke Bank Soal CBT, Penilaian & e-Rapor.
+                CP disinkronkan per jenjang ({gradeSiblingsLabel} • {faseName}). Input di satu rombel otomatis mengisi rombel paralelnya, serta tersinkron ke Bank Soal CBT, Penilaian, Input Rapor & e-Rapor.
               </p>
             </div>
 
@@ -807,7 +810,7 @@ export const KurikulumTabs: React.FC<Props> = ({
                 <Target className="w-5 h-5 text-amber-600" /> Tujuan Pembelajaran (TP) Berbasis CP
               </h2>
               <p className="text-xs text-slate-500">
-                Daftar TP dibedakan per jenjang kelas ({selectedClass} • {faseName}). Terkoneksi otomatis ke Sumatif (AS1, AS2..), Bank Soal CBT, dan e-Rapor.
+                Daftar TP disinkronkan per jenjang ({gradeSiblingsLabel} • {faseName}). Input di satu rombel otomatis berlaku untuk semua rombel se-jenjang, serta terkoneksi ke Sumatif (AS1, AS2..), Bank Soal CBT, Input Rapor, dan e-Rapor.
               </p>
             </div>
 
@@ -864,7 +867,7 @@ export const KurikulumTabs: React.FC<Props> = ({
             <div className="flex items-center gap-2">
               <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
               <span className="font-bold text-emerald-950">
-                TP {selectedSubject?.name} [{selectedClass} - {faseName}] aktif & terkoneksi langsung ke Penilaian Sumatif (AS1, AS2..), Bank Soal CBT, dan Deskripsi e-Rapor.
+                TP {selectedSubject?.name} [Jenjang Kelas {gradeNum}: {gradeSiblingsLabel} • {faseName}] aktif &amp; otomatis berbagi antar rombel paralel ke Penilaian Sumatif, Bank Soal CBT, Input Rapor, dan e-Rapor.
               </span>
             </div>
             <span className="font-mono font-black text-emerald-800 bg-white px-2.5 py-1 rounded-xl border border-emerald-300 shadow-2xs">

@@ -3,11 +3,11 @@ import { db, guardReadOnlyFirestore } from './firebase';
 import { safeSetLocalStorage } from './storage';
 
 export const DEFAULT_NPSN = '20100673';
-export const DEFAULT_FACE_MATCH_PERCENT = 88;
+export const DEFAULT_FACE_MATCH_PERCENT = 90;
 export const DEFAULT_MIN_FACE_MATCH_PERCENT = DEFAULT_FACE_MATCH_PERCENT;
 export const MIN_FACE_MATCH_PERCENT = 70;
 export const MAX_FACE_MATCH_PERCENT = 98;
-export const ATTENDANCE_SETTINGS_POLICY_VERSION = 3;
+export const ATTENDANCE_SETTINGS_POLICY_VERSION = 4;
 
 export const ATTENDANCE_SETTINGS_STORAGE_KEY = 'sekolahku_attendance_settings_v2';
 export const ATTENDANCE_SETTINGS_EVENT = 'sekolahku-attendance-settings-updated';
@@ -38,16 +38,16 @@ export function getFaceMatchSensitivityMeta(percent: number): {
       badgeCls: 'bg-amber-100 text-amber-900 border-amber-300',
     };
   }
-  if (p < 88) {
+  if (p < 90) {
     return {
       label: 'Seimbang',
-      description: 'Validasi cukup ketat, namun tetap disarankan memakai standar minimal 88% untuk keamanan optimal.',
+      description: 'Validasi cukup ketat, namun tetap disarankan memakai standar minimal 90% untuk keamanan optimal.',
       badgeCls: 'bg-sky-100 text-sky-900 border-sky-300',
     };
   }
   return {
     label: 'Ketat / Aman Tinggi',
-    description: 'Standar aman tinggi (≥ 88%) untuk mencegah salah cocok ke nama siswa lain.',
+    description: 'Standar aman tinggi (≥ 90%) untuk mencegah salah cocok ke nama siswa lain.',
     badgeCls: 'bg-emerald-100 text-emerald-900 border-emerald-300',
   };
 }
@@ -160,7 +160,7 @@ export function subscribeAttendanceSettingsFromCloud(
         if (!snap.exists()) return;
         const data = snap.data() as Partial<AttendanceFaceSettings> | undefined;
         if (!data || data.minFaceMatchPercent === undefined) return;
-        // If migrating from legacy v1/v2 settings, enforce new minimum default 88% until Admin explicitly saves v3 setting
+        // If migrating from legacy v1/v2/v3 settings, enforce new minimum default 90% until Admin explicitly saves v4 setting
         const effectivePercent =
           (data.policyVersion ?? 0) < ATTENDANCE_SETTINGS_POLICY_VERSION
             ? DEFAULT_FACE_MATCH_PERCENT

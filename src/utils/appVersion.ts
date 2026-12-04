@@ -29,6 +29,17 @@ export interface ChangelogVersionItem {
 
 export const CHANGELOG_DATA: ChangelogVersionItem[] = [
   {
+    version: 'v6.0',
+    date: '3 Desember 2026',
+    title: 'Pembaruan Rilis v6.0: Konsolidasi Kinerja & Renkin 2026, Impor e-TPP, Sinkronisasi CP/TP Per Jenjang & Scan Wajah 90%',
+    highlights: [
+      'Konsolidasi modul Input Aktivitas & Kinerja (khusus Admin dan Endi Soeprapto, dengan identitas Pegawai yang Dinilai Endi Soeprapto dan Pejabat Penilai Kinerja Darti Isyanti, M.Pd di SDN Rawa Badak Utara 21), kalender bulanan dengan tanggal merah otomatis, target waktu efektif sesuai Kalender Pendidikan, drawer Tambah Aktivitas & modal daftar harian, serta impor .xls/.xlsx dari e-TPP (Ekinerja_204043) anti-duplikat.',
+      'Penyelarasan penuh Rencana Kinerja & Realisasi Indikator Kinerja sesuai renkin 2026 final.xlsx (12 item indikator 1–6 dan 8–14, opsi pilih salah satu/keduanya pada item 12 & 13, progres dokumen, validasi realisasi Kepala Sekolah, serta rumus persentase perilaku (/ 14 × 100%), realisasi indikator (total nilai / jumlah indikator × 100%), dan aktivitas (min(menit aktivitas, target bulan) / target bulan × 100%)).',
+      'Penguatan modul Absensi Wajah & Suara Absensi Datang dengan ambang kecocokan ketat bawaan 90% yang dapat diatur Admin (skor < 90% tidak dicocokkan ke siswa lain), panduan pendaftaran wajah & pencahayaan, sapaan suara manusiawi khusus absensi datang dengan salam waktu dan salam inklusif multi-agama termasuk "Assalamualaikum" untuk siswa beragama Islam, mute suara + tulisan saja bila siswa sudah absen datang hari ini, cooldown minimal 4 detik, serta blok try/catch anti-ngehang & hemat memori.',
+      'Sinkronisasi CP & TP per jenjang antar rombel paralel (Kelas 1A–1B hingga 6A–6B) di Kurikulum, Penilaian, Input Nilai Akhir Rapor, e-Rapor, dan Bank Soal CBT, sekaligus menjaga pembatasan akses modul kinerja (khusus Admin & Endi Soeprapto) dan pembatasan Asisten AI SARAH untuk peran guest, wali_murid, asesor, dan pengawas.',
+    ],
+  },
+  {
     version: 'v5.8.1',
     date: '1 Desember 2026',
     title: 'Pembaruan Rilis v5.8.1: Sapaan Suara Inklusif, Scan Wajah 88%, E-Kinerja & Penilaian Perilaku Kepala Sekolah',
@@ -429,7 +440,7 @@ export const SERBU_VERSION_ROADMAP: VersionRoadmapItem[] = [
     status: 'released',
   },
   {
-    version: 'v4.0 (Aktif: v4.14.2)',
+    version: 'v4.0',
     major: 4,
     codename: 'Duyung Inklusi',
     character: 'Toleransi & Kebinekaan Global',
@@ -439,14 +450,14 @@ export const SERBU_VERSION_ROADMAP: VersionRoadmapItem[] = [
     status: 'released',
   },
   {
-    version: 'v5.0 (Berikutnya)',
+    version: 'v5.0',
     major: 5,
     codename: 'Elang Merdeka',
     character: 'Kemandirian & Integritas',
     description: 'Semangat Kurikulum Merdeka melalui PWA Offline-First, keamanan ujian anti-intip, Portal Wali Murid, dan sinkronisasi Dapodik.',
     phase: 'Fase 1: Fondasi Karakter & Ekosistem Terpadu (v1.0 – v5.0)',
     phaseNumber: 1,
-    status: 'active',
+    status: 'released',
   },
 
   // Fase 2: Kecerdasan Pedagogi & Kolaborasi Antar-Sekolah (v6.0 – v10.0)
@@ -458,7 +469,7 @@ export const SERBU_VERSION_ROADMAP: VersionRoadmapItem[] = [
     description: 'Ketajaman penglihatan Fregat dalam memetakan capaian AKM Kelas dan rekomendasi bacaan Perpustakaan Digital.',
     phase: 'Fase 2: Kecerdasan Pedagogi & Kolaborasi Antar-Sekolah (v6.0 – v10.0)',
     phaseNumber: 2,
-    status: 'upcoming',
+    status: 'active',
   },
   {
     version: 'v7.0',

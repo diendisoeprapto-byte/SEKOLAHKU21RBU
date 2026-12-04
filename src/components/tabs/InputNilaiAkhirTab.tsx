@@ -14,7 +14,14 @@ import {
   saveFinalGradeLockStatus,
   subscribeFinalGradeLock,
 } from '../../utils/finalGradeFirestore';
-import { ACADEMIC_YEARS, CLASSES_LIST, getStoredAssessments } from '../../utils/storage';
+import {
+  ACADEMIC_YEARS,
+  CLASSES_LIST,
+  getStoredAssessments,
+  getStoredSubjectsForClass,
+  getSiblingClassesForGrade,
+} from '../../utils/storage';
+import { APP_VERSION } from '../../utils/appVersion';
 
 interface Props {
   profile: SchoolProfile;
@@ -59,16 +66,16 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
   );
 
   const availableSubjects = useMemo(() => {
+    const classList = getStoredSubjectsForClass(selectedClass);
+    if (classList.length > 0) return classList;
     const grade = getGradeNumberFromClass(selectedClass);
-    const defaults = getDefaultSubjectsForGrade(grade, selectedClass);
-    const combined = [...defaults];
-    (subjects || []).forEach((s) => {
-      if (!combined.some((d) => d.id === s.id || d.name.toLowerCase() === s.name.toLowerCase())) {
-        combined.push(s);
-      }
-    });
-    return combined;
+    return getDefaultSubjectsForGrade(grade, selectedClass);
   }, [selectedClass, subjects]);
+
+  const gradeSiblingsLabel = useMemo(
+    () => getSiblingClassesForGrade(selectedClass).join(' & '),
+    [selectedClass]
+  );
 
   const [selectedSubjectId, setSelectedSubjectId] = useState<string>(availableSubjects[0]?.id || 'pancasila');
   const [gradesMap, setGradesMap] = useState<Record<string, FinalGradeItem>>({});
@@ -176,7 +183,7 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
     ];
   };
 
-  const tpList = getTpList().slice(0, 4); // TP 1 - TP 4
+  const tpList = getTpList();
 
   const generateAutoDescription = (tpBest: number[], tpWorst: number[]): string => {
     const bestTexts = tpBest.map((idx) => tpList[idx - 1]).filter(Boolean);
@@ -353,7 +360,7 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
           <div>
             <div className="flex items-center gap-2">
               <span className="text-xs font-extrabold uppercase bg-indigo-100 text-indigo-800 px-3 py-1 rounded-full">
-                Modul Akademik V5.8.0
+                Modul Akademik {APP_VERSION.toUpperCase()}
               </span>
               {lockDoc.isLocked && (
                 <span className="text-xs font-black uppercase bg-rose-100 text-rose-700 px-2.5 py-1 rounded-full flex items-center gap-1">
@@ -501,11 +508,16 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
       <div className="bg-gradient-to-br from-indigo-900 to-slate-900 text-white p-5 rounded-3xl shadow-md space-y-3">
         <div className="flex items-center justify-between gap-2">
           <h3 className="font-display font-black text-sm text-indigo-200 flex items-center gap-2">
-            <Sparkles className="w-4 h-4 text-amber-300" /> Referensi Tujuan Pembelajaran (TP 1 – TP 4) • {selectedSubject?.name}
+            <Sparkles className="w-4 h-4 text-amber-300" /> Referensi Tujuan Pembelajaran (TP 1 – TP {tpList.length}) • {selectedSubject?.name}
           </h3>
-          <span className="text-[10px] font-mono text-indigo-300 bg-indigo-950 px-2.5 py-0.5 rounded-full">
-            Kktp: {selectedSubject?.kktp || 75}
-          </span>
+          <div className="flex items-center gap-2">
+            <span className="text-[10px] font-bold text-emerald-200 bg-emerald-950/70 border border-emerald-500/40 px-2.5 py-0.5 rounded-full">
+              Sinkron Jenjang ({gradeSiblingsLabel})
+            </span>
+            <span className="text-[10px] font-mono text-indigo-300 bg-indigo-950 px-2.5 py-0.5 rounded-full">
+              Kktp: {selectedSubject?.kktp || 75}
+            </span>
+          </div>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
           {tpList.map((tpText, idx) => (

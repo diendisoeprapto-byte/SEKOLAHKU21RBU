@@ -88,10 +88,12 @@ import {
   getActiveFilters,
   getStoredSubjectsForClass,
   saveStoredSubjectsForClass,
+  getSiblingClassesForGrade,
   isTkaResultEntry,
   notifyStorageMutation,
   MAX_QUESTIONS_PER_PACKAGE,
 } from '../../utils/storage';
+import { getGradeNumberFromClass } from '../../data/classCurriculumData';
 import { getLocalTodayStr } from '../../utils/dateUtils';
 import { formatNipLabel, resolveKepalaSekolah, resolveWaliKelas } from '../../utils/teacherSync';
 import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
@@ -431,18 +433,52 @@ export const CBTTab: React.FC<Props> = ({
   // Exam runtime questions list (shuffled if acakSoal is active)
   const [runningExamQuestions, setRunningExamQuestions] = useState<CBTQuestion[]>([]);
 
-  // Dynamic class-based subjects (synchronized with active class & Kurikulum)
-  const classSubjects = useMemo(() => {
-    return subjects && subjects.length > 0 ? subjects : getStoredSubjectsForClass(activeClass);
-  }, [subjects, activeClass]);
+  const [cpRefreshTick, setCpRefreshTick] = useState(0);
+  const effectiveTargetClass = targetKelas || activeClass || 'Kelas 6A';
+  const targetGradeNum = getGradeNumberFromClass(effectiveTargetClass);
+  const targetSiblingsLabel = useMemo(
+    () => getSiblingClassesForGrade(effectiveTargetClass).join(' & '),
+    [effectiveTargetClass]
+  );
 
-  // Derived CP & TP list connected directly to the active class's subjects
+  // Dynamic class-based subjects (synchronized per jenjang across parallel rombels)
+  const classSubjects = useMemo(() => {
+    return getStoredSubjectsForClass(effectiveTargetClass);
+  }, [subjects, effectiveTargetClass, cpRefreshTick]);
+
+  const extraCustomMapelNames = useMemo(() => {
+    const standardSet = new Set([
+      'pendidikan agama islam',
+      'pendidikan agama islam dan budi pekerti',
+      'pendidikan pancasila',
+      'bahasa indonesia',
+      'matematika',
+      'ilmu pengetahuan alam dan sosial (ipas)',
+      'seni rupa',
+      'seni dan budaya (seni rupa)',
+      'pendidikan jasmani, olahraga, dan kesehatan (pjok)',
+      'bahasa inggris',
+      'muatan lokal (plbj)',
+      'muatan lokal (pendidikan lingkungan & budaya jakarta)',
+      'koding dan kecerdasan artifisial (kka)',
+    ]);
+    const extras: string[] = [];
+    classSubjects.forEach((s) => {
+      const name = String(s.name || '').trim();
+      if (name && !standardSet.has(name.toLowerCase()) && !extras.includes(name)) {
+        extras.push(name);
+      }
+    });
+    return extras;
+  }, [classSubjects]);
+
+  // Derived CP & TP list connected directly to the target grade's subjects
   const cpList = useMemo(() => {
     return classSubjects.map((s, idx) => ({
       id: s.id,
       kode: s.code || `CP ${idx + 1}`,
       judul: `CP ${idx + 1}: [${s.name}] ${s.description ? s.description.substring(0, 75) + '...' : ''}`,
-      deskripsi: `[${activeClass}] ${s.description || 'Capaian Pembelajaran mata pelajaran ' + s.name}`,
+      deskripsi: `[Jenjang Kelas ${targetGradeNum} • ${targetSiblingsLabel}] ${s.description || 'Capaian Pembelajaran mata pelajaran ' + s.name}`,
       mapel: s.name,
       tpList: (s.tujuanPembelajaran && s.tujuanPembelajaran.length > 0)
         ? s.tujuanPembelajaran.map((tp, tpIdx) => ({
@@ -450,10 +486,10 @@ export const CBTTab: React.FC<Props> = ({
             judul: tp,
           }))
         : [
-            { id: 'TP 1', judul: `Tujuan Pembelajaran 1 untuk ${s.name} ${activeClass}` }
+            { id: 'TP 1', judul: `Tujuan Pembelajaran 1 untuk ${s.name} Kelas ${targetGradeNum}` }
           ],
     }));
-  }, [classSubjects, activeClass]);
+  }, [classSubjects, targetGradeNum, targetSiblingsLabel]);
 
   // CPs filtered by selectedMapel so only relevant CP/TP appears
   const filteredCps = useMemo(() => {
@@ -1907,6 +1943,11 @@ export const CBTTab: React.FC<Props> = ({
                     <option value="Bahasa Inggris">Bahasa Inggris</option>
                     <option value="Muatan Lokal (PLBJ)">Muatan Lokal (PLBJ)</option>
                     <option value="Koding dan Kecerdasan Artifisial (KKA)">Koding &amp; Kecerdasan Artifisial (KKA) [Kls 5–6]</option>
+                    {extraCustomMapelNames.map((name) => (
+                      <option key={name} value={name}>
+                        {name}
+                      </option>
+                    ))}
                   </select>
                 </div>
 
@@ -2019,7 +2060,10 @@ export const CBTTab: React.FC<Props> = ({
                       </button>
                       <button
                         type="button"
-                        onClick={() => showToast('Data CP tersinkron otomatis dari Kurikulum!', 'success')}
+                        onClick={() => {
+                          setCpRefreshTick((t) => t + 1);
+                          showToast(`Data CP & TP Jenjang Kelas ${targetGradeNum} (${targetSiblingsLabel}) tersinkron otomatis dari Kurikulum!`, 'success');
+                        }}
                         className="text-[11px] font-extrabold text-sky-700 hover:underline flex items-center gap-1"
                       >
                         <RefreshCw className="w-3 h-3" /> Sinkron dari Menu CP
@@ -3035,6 +3079,11 @@ export const CBTTab: React.FC<Props> = ({
                     <option value="Bahasa Inggris">Bahasa Inggris</option>
                     <option value="Muatan Lokal (PLBJ)">Muatan Lokal (PLBJ)</option>
                     <option value="Koding dan Kecerdasan Artifisial (KKA)">Koding &amp; Kecerdasan Artifisial (KKA)</option>
+                    {extraCustomMapelNames.map((name) => (
+                      <option key={name} value={name}>
+                        {name}
+                      </option>
+                    ))}
                   </select>
                 </div>
                 <div>
@@ -5156,7 +5205,9 @@ export const CBTTab: React.FC<Props> = ({
         <div className="fixed inset-0 z-[950] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white max-w-md w-full rounded-3xl p-5 shadow-2xl border space-y-4">
             <div className="flex items-center justify-between border-b pb-2">
-              <h4 className="font-display font-black text-sm text-slate-900">Tambah Capaian Pembelajaran (CP)</h4>
+              <h4 className="font-display font-black text-sm text-slate-900">
+                Tambah Capaian Pembelajaran (CP) • Kelas {targetGradeNum} ({targetSiblingsLabel})
+              </h4>
               <button onClick={() => setIsAddCpOpen(false)} className="text-slate-400 hover:text-slate-600">
                 <X className="w-4 h-4" />
               </button>
@@ -5192,23 +5243,24 @@ export const CBTTab: React.FC<Props> = ({
                 onClick={() => {
                   if (newCpTitle.trim() && newCpDesc.trim()) {
                     const newSubj: Subject = {
-                      id: `s_${activeClass.replace(/\s+/g, '_').toLowerCase()}_${Date.now()}`,
+                      id: `s_k${targetGradeNum}_${Date.now()}`,
                       code: `KOM-${Date.now().toString().slice(-4)}`,
                       name: selectedMapel,
                       kategori: 'umum',
                       kktp: 75,
-                      kelas: activeClass,
+                      kelas: effectiveTargetClass,
                       description: newCpDesc.trim(),
                       tujuanPembelajaran: [newCpTitle.trim()],
                     };
                     const updated = [...classSubjects, newSubj];
-                    saveStoredSubjectsForClass(activeClass, updated);
-                    onUpdateSubjects?.(updated, activeClass);
+                    saveStoredSubjectsForClass(effectiveTargetClass, updated);
+                    setCpRefreshTick((t) => t + 1);
+                    onUpdateSubjects?.(updated, effectiveTargetClass);
                     setSelectedCpId(newSubj.id);
                     setIsAddCpOpen(false);
                     setNewCpTitle('');
                     setNewCpDesc('');
-                    showToast(`Capaian Pembelajaran (CP) baru untuk [${activeClass}] berhasil disimpan dan terkoneksi!`, 'success');
+                    showToast(`Capaian Pembelajaran (CP) baru untuk Jenjang Kelas ${targetGradeNum} (${targetSiblingsLabel}) berhasil disimpan dan tersinkron!`, 'success');
                   }
                 }}
                 className="px-4 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-black cursor-pointer shadow-xs"
@@ -5225,7 +5277,9 @@ export const CBTTab: React.FC<Props> = ({
         <div className="fixed inset-0 z-[950] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white max-w-md w-full rounded-3xl p-5 shadow-2xl border space-y-4">
             <div className="flex items-center justify-between border-b pb-2">
-              <h4 className="font-display font-black text-sm text-slate-900">Tambah Tujuan Pembelajaran (TP) - {activeClass}</h4>
+              <h4 className="font-display font-black text-sm text-slate-900">
+                Tambah Tujuan Pembelajaran (TP) • Kelas {targetGradeNum} ({targetSiblingsLabel})
+              </h4>
               <button onClick={() => setIsAddTpOpen(false)} className="text-slate-400 hover:text-slate-600">
                 <X className="w-4 h-4" />
               </button>
@@ -5270,14 +5324,15 @@ export const CBTTab: React.FC<Props> = ({
                       }
                       return s;
                     });
-                    saveStoredSubjectsForClass(activeClass, updated);
-                    onUpdateSubjects?.(updated, activeClass);
+                    saveStoredSubjectsForClass(effectiveTargetClass, updated);
+                    setCpRefreshTick((t) => t + 1);
+                    onUpdateSubjects?.(updated, effectiveTargetClass);
                     const newIdx = (currentCp.tpList?.length || 0) + 1;
                     setSelectedTpId(`TP ${newIdx}`);
                     setIsAddTpOpen(false);
                     setNewTpIdInput('');
                     setNewTpDescInput('');
-                    showToast(`Tujuan Pembelajaran (TP) baru untuk [${activeClass}] berhasil ditambahkan dan terkoneksi!`, 'success');
+                    showToast(`Tujuan Pembelajaran (TP) baru untuk Jenjang Kelas ${targetGradeNum} (${targetSiblingsLabel}) berhasil ditambahkan dan tersinkron!`, 'success');
                   }
                 }}
                 className="px-4 py-1.5 rounded-xl bg-sky-600 text-white text-xs font-black cursor-pointer shadow-xs"
