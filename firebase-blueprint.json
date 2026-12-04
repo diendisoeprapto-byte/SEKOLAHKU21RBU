@@ -674,6 +674,75 @@
         "updatedAt",
         "updatedBy"
       ]
+    },
+    "TkaSessionConfig": {
+      "title": "TkaSessionConfig",
+      "description": "Pengaturan kapasitas sesi, prioritas kelas awal, dan jadwal waktu pengerjaan TKA per sesi (sakelar ON/OFF) per NPSN sekolah",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 80 },
+        "npsn": { "type": "string", "maxLength": 40 },
+        "capacityPerSession": { "type": "number" },
+        "priorityStartClass": { "type": "string", "maxLength": 40 },
+        "fillMode": { "type": "string", "enum": ["fill_max", "separate_by_class"] },
+        "defaultDateKey": { "type": "string", "maxLength": 30 },
+        "sessionScheduleEnabled": { "type": "boolean" },
+        "session1StartTime": { "type": "string", "maxLength": 10 },
+        "durationMinutesPerSession": { "type": "number" },
+        "breakMinutesBetweenSessions": { "type": "number" },
+        "updatedAt": { "type": "string", "maxLength": 60 },
+        "updatedBy": { "type": "string", "maxLength": 200 }
+      },
+      "required": [
+        "id",
+        "npsn",
+        "capacityPerSession",
+        "priorityStartClass",
+        "fillMode",
+        "sessionScheduleEnabled",
+        "session1StartTime",
+        "durationMinutesPerSession",
+        "breakMinutesBetweenSessions",
+        "updatedAt",
+        "updatedBy"
+      ]
+    },
+    "TkaSessionsDateDoc": {
+      "title": "TkaSessionsDateDoc",
+      "description": "Hasil pembagian sesi TKA otomatis dari data absensi hadir pada tanggal terpilih per NPSN sekolah",
+      "type": "object",
+      "properties": {
+        "dateKey": { "type": "string", "maxLength": 30 },
+        "npsn": { "type": "string", "maxLength": 40 },
+        "capacityPerSession": { "type": "number" },
+        "priorityStartClass": { "type": "string", "maxLength": 40 },
+        "fillMode": { "type": "string", "enum": ["fill_max", "separate_by_class"] },
+        "sessionScheduleEnabled": { "type": "boolean" },
+        "session1StartTime": { "type": "string", "maxLength": 10 },
+        "durationMinutesPerSession": { "type": "number" },
+        "breakMinutesBetweenSessions": { "type": "number" },
+        "totalPresentEligible": { "type": "number" },
+        "sessions": { "type": "array" },
+        "generatedAt": { "type": "string", "maxLength": 60 },
+        "generatedBy": { "type": "string", "maxLength": 200 },
+        "updatedAt": { "type": "string", "maxLength": 60 }
+      },
+      "required": [
+        "dateKey",
+        "npsn",
+        "capacityPerSession",
+        "priorityStartClass",
+        "fillMode",
+        "sessionScheduleEnabled",
+        "session1StartTime",
+        "durationMinutesPerSession",
+        "breakMinutesBetweenSessions",
+        "totalPresentEligible",
+        "sessions",
+        "generatedAt",
+        "generatedBy",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -812,6 +881,14 @@
     "/schools/{npsn}/indicator_realizations/{realizationId}": {
       "schema": "IndicatorRealizationRecord",
       "description": "Realisasi bulanan indikator rencana kinerja pegawai per NPSN sekolah"
+    },
+    "/schools/{npsn}/tka_session_settings/{configId}": {
+      "schema": "TkaSessionConfig",
+      "description": "Pengaturan sesi TKA dan sakelar ON/OFF waktu pengerjaan per sesi per NPSN sekolah"
+    },
+    "/schools/{npsn}/tka_sessions/{dateKey}": {
+      "schema": "TkaSessionsDateDoc",
+      "description": "Daftar pembagian sesi TKA otomatis dari absensi hadir harian per NPSN sekolah"
     },
     "/shared_kkg_items/{itemId}": {
       "schema": "SharedKkgItem",

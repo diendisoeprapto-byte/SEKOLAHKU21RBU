@@ -18,8 +18,9 @@ import {
   Activity,
   Smile,
   Server,
+  Sliders,
 } from 'lucide-react';
-import { SchoolProfile, Student, Teacher, KaldikDay, isSiswaInklusi } from '../../types';
+import { ActiveUser, SchoolProfile, Student, Teacher, KaldikDay, canAccessSettingTka, isSiswaInklusi } from '../../types';
 import { AttendanceRecordItem, CLASSES_LIST } from '../../utils/storage';
 import { TabId } from '../Sidebar';
 import { getStorageStats, syncAllLocalToCloud } from '../../utils/cloudSync';
@@ -42,6 +43,7 @@ interface Props {
   onTriggerSync?: () => Promise<void>;
   showToast?: (msg: string, type?: 'success' | 'error') => void;
   isReadOnly?: boolean;
+  activeUser?: ActiveUser;
 }
 
 export const DashboardTab: React.FC<Props> = ({
@@ -60,6 +62,7 @@ export const DashboardTab: React.FC<Props> = ({
   onTriggerSync,
   showToast,
   isReadOnly = false,
+  activeUser,
 }) => {
   const [isSyncing, setIsSyncing] = useState(false);
   const [storageStats, setStorageStats] = useState(getStorageStats());
@@ -650,6 +653,15 @@ export const DashboardTab: React.FC<Props> = ({
               >
                 Bank Soal CBT
               </button>
+              {canAccessSettingTka(activeUser, teachers) && (
+                <button
+                  type="button"
+                  onClick={() => onNavigateTab('setting-tka')}
+                  className="bg-indigo-600 hover:bg-indigo-500 text-white font-extrabold text-xs px-3.5 py-2 rounded-xl transition cursor-pointer flex items-center gap-1.5"
+                >
+                  <Sliders className="w-4 h-4" /> Setting TKA
+                </button>
+              )}
             </>
           )}
         </div>

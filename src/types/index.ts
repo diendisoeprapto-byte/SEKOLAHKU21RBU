@@ -1145,5 +1145,126 @@ export interface IndicatorRealizationRecord {
   updatedBy: string;
 }
 
+export const isKelas6Assignment = (val?: string | null): boolean => {
+  const clean = String(val || '').trim();
+  if (!clean) return false;
+  if (/^(?:kelas\s*)?6(?:\s*[-.]?\s*[a-z0-9]+)?$/i.test(clean)) return true;
+  if (/(?:guru|wali)\s*(?:kelas\s*)?6(?:\s*[-.]?\s*[a-z0-9]+)?\b/i.test(clean)) return true;
+  if (/\bkelas\s*6(?:\s*[-.]?\s*[a-z0-9]+)?\b/i.test(clean)) return true;
+  if (/\b6\s*[a-z]\b/i.test(clean)) return true;
+  return false;
+};
+
+export const isGuruKelas6User = (
+  user?: {
+    role?: string;
+    detail?: string;
+    username?: string;
+    name?: string;
+    kelasDiampu?: string;
+  } | null,
+  teachers?: Array<{ username?: string; nama?: string; penugasan?: string }>
+): boolean => {
+  if (!user) return false;
+  if (isBlockedStudentIncidentRole(user)) return false;
+  const roleLower = (user.role || '').trim().toLowerCase();
+  if (roleLower !== 'guru') return false;
+
+  if (isKelas6Assignment(user.kelasDiampu) || isKelas6Assignment(user.detail)) {
+    return true;
+  }
+
+  if (Array.isArray(teachers) && teachers.length > 0) {
+    const uname = (user.username || '').trim().toLowerCase();
+    const uName = (user.name || '').trim().toLowerCase();
+    const matched = teachers.find(
+      (t) =>
+        (uname && (t.username || '').trim().toLowerCase() === uname) ||
+        (uName && (t.nama || '').trim().toLowerCase() === uName)
+    );
+    if (matched && isKelas6Assignment(matched.penugasan)) {
+      return true;
+    }
+  }
+
+  return false;
+};
+
+export const canAccessSettingTka = (
+  user?: {
+    role?: string;
+    detail?: string;
+    username?: string;
+    name?: string;
+    kelasDiampu?: string;
+  } | null,
+  teachers?: Array<{ username?: string; nama?: string; penugasan?: string }>
+): boolean => {
+  if (!user) return false;
+  if (isBlockedStudentIncidentRole(user)) return false;
+  const roleLower = (user.role || '').trim().toLowerCase();
+  if (roleLower === 'siswa' || roleLower === 'wali_murid' || roleLower === 'guest') {
+    return false;
+  }
+  if (roleLower === 'admin') return true;
+  return isGuruKelas6User(user, teachers);
+};
+
+export type TkaSessionFillMode = 'fill_max' | 'separate_by_class';
+
+export interface TkaSessionScheduleConfig {
+  id: string; // 'config'
+  npsn: string;
+  capacityPerSession: number;
+  priorityStartClass: string; // default 'A'
+  fillMode: TkaSessionFillMode;
+  defaultDateKey?: string;
+  sessionScheduleEnabled: boolean;
+  session1StartTime: string; // HH:MM e.g. '07:30'
+  durationMinutesPerSession: number; // default 90
+  breakMinutesBetweenSessions: number; // default 30
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export interface TkaSessionParticipant {
+  studentId: string;
+  nisn: string;
+  nama: string;
+  kelas: string;
+  absenNumber: number;
+  attendanceTime?: string;
+  attendanceStatus: 'H';
+}
+
+export interface TkaSessionItem {
+  sessionNumber: number;
+  sessionName: string;
+  capacity: number;
+  participantCount: number;
+  classesIncluded: string[];
+  startTime: string; // HH:MM
+  endTime: string; // HH:MM
+  participants: TkaSessionParticipant[];
+}
+
+export interface TkaSessionsDateDoc {
+  dateKey: string; // YYYY-MM-DD
+  npsn: string;
+  capacityPerSession: number;
+  priorityStartClass: string;
+  fillMode: TkaSessionFillMode;
+  sessionScheduleEnabled: boolean;
+  session1StartTime: string;
+  durationMinutesPerSession: number;
+  breakMinutesBetweenSessions: number;
+  totalPresentEligible: number;
+  sessions: TkaSessionItem[];
+  generatedAt: string;
+  generatedBy: string;
+  updatedAt: string;
+}
+
+
 
 

@@ -19,6 +19,7 @@ import {
   ActiveUser,
   ActiveExamHeaderStatus,
   canAccessSarahAssistant,
+  canAccessSettingTka,
   canAccessStudentIncidents,
   canAccessWorkPerformance,
   canAccessBehaviorAssessment,
@@ -1090,6 +1091,8 @@ export default function App() {
             resolvedTab = 'dashboard';
           } else if (storedTab === 'input-aktivitas-kinerja' && !canAccessWorkPerformance(user)) {
             resolvedTab = 'dashboard';
+          } else if (storedTab === 'setting-tka' && !canAccessSettingTka(user, teachers)) {
+            resolvedTab = 'dashboard';
           } else if (
             (storedTab === 'penilaian-perilaku' ||
               storedTab === 'validasi-kinerja-kepsek' ||
@@ -1178,6 +1181,8 @@ export default function App() {
     } else if (tab === 'asisten-sarah' && !canAccessSarahAssistant(currentUser)) {
       safeTab = 'dashboard';
     } else if (tab === 'input-aktivitas-kinerja' && !canAccessWorkPerformance(currentUser)) {
+      safeTab = 'dashboard';
+    } else if (tab === 'setting-tka' && !canAccessSettingTka(currentUser, teachers)) {
       safeTab = 'dashboard';
     } else if (
       (tab === 'penilaian-perilaku' ||
@@ -1730,6 +1735,7 @@ export default function App() {
                 activeUser={activeUser}
                 profile={profile}
                 students={students}
+                teachers={teachers}
                 isOpen={isSidebarOpen}
                 onOpenZoom={(url, title) => setZoomModal({ isOpen: true, url, title })}
                 onOpenChangePassword={
@@ -1807,6 +1813,7 @@ export default function App() {
                   onSelectClass={setActiveClass}
                   showToast={showToast}
                   isReadOnly={isReadOnlyRole(activeUser.role)}
+                  activeUser={activeUser}
                   onTriggerSync={
                     isReadOnlyRole(activeUser.role)
                       ? undefined
@@ -2167,13 +2174,14 @@ export default function App() {
                 />
               )}
 
-              {/* Tab 5: Modul TKA (Siswa TKA, CP & TP TKA, Bank Soal TKA, Pengaturan TKA, Analisis Soal TKA) */}
+              {/* Tab 5: Modul TKA (Siswa TKA, CP & TP TKA, Bank Soal TKA, Pengaturan TKA, Setting TKA, Analisis Soal TKA) */}
               {activeUser.role !== 'siswa' &&
                 activeUser.role !== 'guest' &&
                 (activeTab === 'siswa-tka' ||
                   activeTab === 'cp-tp-tka' ||
                   activeTab === 'bank-soal-tka' ||
                   activeTab === 'pengaturan-tka' ||
+                  (activeTab === 'setting-tka' && canAccessSettingTka(activeUser, teachers)) ||
                   activeTab === 'analisis-tka' ||
                   activeTab === 'hasil-tka' ||
                   activeTab === 'tes-tka-siswa') &&
@@ -2184,6 +2192,7 @@ export default function App() {
                   subType={activeTab}
                   students={students}
                   teachers={teachers}
+                  attendanceRecords={attendanceRecords}
                   profile={profile}
                   activeYear={activeYear}
                   activeSemester={activeSemester}

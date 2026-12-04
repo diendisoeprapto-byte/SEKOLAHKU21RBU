@@ -69,6 +69,8 @@ export const TENANT_SUBCOLLECTIONS = [
   'renkin_indicators',
   'behavior_assessments',
   'indicator_realizations',
+  'tka_sessions',
+  'tka_session_settings',
 ] as const;
 
 // Koleksi yang dokumen usangnya aman dibersihkan saat mode Replace Full

@@ -527,6 +527,40 @@ service cloud.firestore {
           d.updatedBy is string && d.updatedBy.size() > 0 && d.updatedBy.size() <= 200;
       }
 
+      function isValidTkaSessionSettings(d) {
+        return
+          d.id is string && d.id.size() > 0 && d.id.size() <= 80 &&
+          d.npsn is string && d.npsn == npsn &&
+          d.capacityPerSession is number && d.capacityPerSession >= 1 && d.capacityPerSession <= 200 &&
+          d.priorityStartClass is string && d.priorityStartClass.size() > 0 && d.priorityStartClass.size() <= 40 &&
+          d.fillMode in ['fill_max', 'separate_by_class'] &&
+          d.sessionScheduleEnabled is bool &&
+          d.session1StartTime is string && d.session1StartTime.size() > 0 && d.session1StartTime.size() <= 10 &&
+          d.durationMinutesPerSession is number && d.durationMinutesPerSession >= 5 && d.durationMinutesPerSession <= 360 &&
+          d.breakMinutesBetweenSessions is number && d.breakMinutesBetweenSessions >= 0 && d.breakMinutesBetweenSessions <= 180 &&
+          (!('defaultDateKey' in d) || (d.defaultDateKey is string && d.defaultDateKey.size() <= 30)) &&
+          d.updatedAt is string && d.updatedAt.size() > 0 && d.updatedAt.size() <= 60 &&
+          d.updatedBy is string && d.updatedBy.size() > 0 && d.updatedBy.size() <= 200;
+      }
+
+      function isValidTkaSessionsDateDoc(d) {
+        return
+          d.dateKey is string && d.dateKey.size() > 0 && d.dateKey.size() <= 30 &&
+          d.npsn is string && d.npsn == npsn &&
+          d.capacityPerSession is number && d.capacityPerSession >= 1 && d.capacityPerSession <= 200 &&
+          d.priorityStartClass is string && d.priorityStartClass.size() > 0 && d.priorityStartClass.size() <= 40 &&
+          d.fillMode in ['fill_max', 'separate_by_class'] &&
+          d.sessionScheduleEnabled is bool &&
+          d.session1StartTime is string && d.session1StartTime.size() > 0 && d.session1StartTime.size() <= 10 &&
+          d.durationMinutesPerSession is number && d.durationMinutesPerSession >= 5 && d.durationMinutesPerSession <= 360 &&
+          d.breakMinutesBetweenSessions is number && d.breakMinutesBetweenSessions >= 0 && d.breakMinutesBetweenSessions <= 180 &&
+          d.totalPresentEligible is number && d.totalPresentEligible >= 0 && d.totalPresentEligible <= 2000 &&
+          d.sessions is list && d.sessions.size() <= 100 &&
+          d.generatedAt is string && d.generatedAt.size() > 0 && d.generatedAt.size() <= 60 &&
+          d.generatedBy is string && d.generatedBy.size() > 0 && d.generatedBy.size() <= 200 &&
+          d.updatedAt is string && d.updatedAt.size() > 0 && d.updatedAt.size() <= 60;
+      }
+
       allow read: if isValidTenantId(npsn);
       allow create, update: if isValidTenantId(npsn);
       allow delete: if false;
@@ -632,6 +666,22 @@ service cloud.firestore {
         allow list: if isValidTenantId(npsn);
         allow create, update: if isValidTenantId(npsn) && isValidTenantId(realizationId) && isValidIndicatorRealization(request.resource.data);
         allow delete: if isValidTenantId(npsn) && isValidTenantId(realizationId);
+      }
+
+      // Pengaturan Sesi & Jadwal TKA (Setting TKA) per NPSN sekolah
+      match /tka_session_settings/{configId} {
+        allow get: if isValidTenantId(npsn) && isValidTenantId(configId);
+        allow list: if isValidTenantId(npsn);
+        allow create, update: if isValidTenantId(npsn) && isValidTenantId(configId) && isValidTkaSessionSettings(request.resource.data);
+        allow delete: if isValidTenantId(npsn) && isValidTenantId(configId);
+      }
+
+      // Daftar Pembagian Sesi TKA Otomatis dari Absensi per NPSN sekolah
+      match /tka_sessions/{dateKey} {
+        allow get: if isValidTenantId(npsn) && isValidTenantId(dateKey);
+        allow list: if isValidTenantId(npsn);
+        allow create, update: if isValidTenantId(npsn) && isValidTenantId(dateKey) && isValidTkaSessionsDateDoc(request.resource.data);
+        allow delete: if isValidTenantId(npsn) && isValidTenantId(dateKey);
       }
     }
 

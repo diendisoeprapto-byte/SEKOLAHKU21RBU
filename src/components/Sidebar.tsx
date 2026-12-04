@@ -43,13 +43,16 @@ import {
   ClipboardCheck,
   Briefcase,
   CheckCircle2,
+  Sliders,
 } from 'lucide-react';
 import {
   ActiveExamHeaderStatus,
   ActiveUser,
   SchoolProfile,
   Student,
+  Teacher,
   canAccessSarahAssistant,
+  canAccessSettingTka,
   canAccessStudentIncidents,
   canAccessWorkPerformance,
   canAccessBehaviorAssessment,
@@ -100,6 +103,7 @@ export type TabId =
   | 'cp-tp-tka'
   | 'bank-soal-tka'
   | 'pengaturan-tka'
+  | 'setting-tka'
   | 'analisis-tka'
   | 'hasil-tka'
   | 'tes-tka-siswa'
@@ -125,6 +129,7 @@ interface Props {
   activeUser: ActiveUser;
   profile?: SchoolProfile;
   students?: Student[];
+  teachers?: Teacher[];
   isOpen: boolean;
   onOpenZoom: (url: string, title: string) => void;
   onOpenChangePassword?: () => void;
@@ -141,6 +146,7 @@ export const Sidebar: React.FC<Props> = ({
   activeUser,
   profile,
   students = [],
+  teachers = [],
   isOpen,
   onOpenZoom,
   onOpenChangePassword,
@@ -1130,6 +1136,20 @@ export const Sidebar: React.FC<Props> = ({
                       <span>Analisis &amp; Report Hasil TKA</span>
                     </button>
                   )}
+                  {canAccessSettingTka(activeUser, teachers) &&
+                    (!searchQuery || 'setting tka sesi absensi kapasitas jadwal waktu kunci mulai tes'.includes(searchQuery)) && (
+                      <button
+                        onClick={() => onSelectTab('setting-tka')}
+                        className={`w-full px-3 py-2 rounded-xl font-display font-extrabold text-xs flex items-center gap-2.5 text-left transition ${
+                          activeTab === 'setting-tka'
+                            ? 'bg-purple-600 text-white shadow-xs'
+                            : 'text-purple-900 bg-purple-50/70 hover:bg-purple-100/80'
+                        }`}
+                      >
+                        <Sliders className="w-4 h-4" />
+                        <span>Setting TKA</span>
+                      </button>
+                    )}
                 </div>
               )}
             </div>

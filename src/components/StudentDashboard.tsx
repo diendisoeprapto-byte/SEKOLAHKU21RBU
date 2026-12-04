@@ -22,6 +22,7 @@ import {
   ShieldCheck,
   CheckCircle,
   Lock,
+  Unlock,
   HeartHandshake,
   BookOpen,
   Sun,
@@ -48,6 +49,8 @@ import {
   CBTExam,
   CBTQuestion,
   TKAQuestion,
+  TkaSessionScheduleConfig,
+  TkaSessionsDateDoc,
   TUJUH_KEBIASAAN_LIST,
   KebiasaanReportItem,
   isAbkExcludedFromTka,
@@ -116,6 +119,13 @@ import {
   resolveBuiltInSampleExamKeys,
   stripAnswerKeysFromQuestion,
 } from '../utils/examAnswerKeyFirestore';
+import {
+  evaluateStudentTkaSessionAccess,
+  getCachedTkaSessionConfig,
+  resolveActiveTkaSessionsForStudent,
+  subscribeToTkaSessionConfig,
+  subscribeToTkaSessionsByDate,
+} from '../utils/tkaSessionService';
 
 
 interface Props {
@@ -479,6 +489,72 @@ export const StudentDashboard: React.FC<Props> = ({
   useEffect(() => {
     setIsInclusiveExamMode(isInclusiveStudent);
   }, [isInclusiveStudent]);
+
+  // Sinkronisasi pengaturan sesi TKA & jadwal waktu pengerjaan (untuk kunci tombol Mulai Tes TKA)
+  const [tkaSessionConfig, setTkaSessionConfig] = useState<TkaSessionScheduleConfig>(() =>
+    getCachedTkaSessionConfig(profile?.npsn)
+  );
+  const [tkaSessionsTodayDoc, setTkaSessionsTodayDoc] = useState<TkaSessionsDateDoc | null>(null);
+  const [tkaSessionsFallbackDoc, setTkaSessionsFallbackDoc] = useState<TkaSessionsDateDoc | null>(null);
+  const [tkaSessionNowTick, setTkaSessionNowTick] = useState<Date>(() => new Date());
+
+  useEffect(() => {
+    const unsubCfg = subscribeToTkaSessionConfig((cfg) => {
+      setTkaSessionConfig(cfg);
+    }, profile?.npsn);
+    return unsubCfg;
+  }, [profile?.npsn]);
+
+  useEffect(() => {
+    const todayKey = getLocalTodayStr();
+    const unsubToday = subscribeToTkaSessionsByDate(
+      todayKey,
+      (docData) => setTkaSessionsTodayDoc(docData),
+      profile?.npsn
+    );
+    const fallbackKey = tkaSessionConfig.defaultDateKey;
+    let unsubFallback = () => {};
+    if (fallbackKey && fallbackKey !== todayKey) {
+      unsubFallback = subscribeToTkaSessionsByDate(
+        fallbackKey,
+        (docData) => setTkaSessionsFallbackDoc(docData),
+        profile?.npsn
+      );
+    } else {
+      setTkaSessionsFallbackDoc(null);
+    }
+    return () => {
+      unsubToday();
+      unsubFallback();
+    };
+  }, [profile?.npsn, tkaSessionConfig.defaultDateKey]);
+
+  useEffect(() => {
+    if (viewMode !== 'tka' && viewMode !== 'home') return;
+    const timer = window.setInterval(() => setTkaSessionNowTick(new Date()), 15000);
+    return () => window.clearInterval(timer);
+  }, [viewMode]);
+
+  const activeTkaSessionsDoc = useMemo(
+    () =>
+      resolveActiveTkaSessionsForStudent(
+        tkaSessionConfig,
+        tkaSessionsTodayDoc,
+        tkaSessionsFallbackDoc
+      ),
+    [tkaSessionConfig, tkaSessionsTodayDoc, tkaSessionsFallbackDoc]
+  );
+
+  const tkaSessionAccess = useMemo(
+    () =>
+      evaluateStudentTkaSessionAccess({
+        student: currentStudent,
+        config: tkaSessionConfig,
+        sessionsDoc: activeTkaSessionsDoc,
+        nowDate: tkaSessionNowTick,
+      }),
+    [currentStudent, tkaSessionConfig, activeTkaSessionsDoc, tkaSessionNowTick]
+  );
 
   const speakText = (text: string) => {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
@@ -1403,6 +1479,10 @@ export const StudentDashboard: React.FC<Props> = ({
 
   // Fungsi memulihkan draft ujian ke posisi soal & jawaban terakhir
   const resumeFromDraft = (draft: StudentExamDraft, examObj: ExamOptionItem) => {
+    if (examObj.category === 'tka' && !tkaSessionAccess.allowed) {
+      showToast(tkaSessionAccess.message, 'error');
+      return;
+    }
     const restoredList = restoreQuestionsFromSnapshot(examObj.soalList, draft.runningQuestionOrder);
     const safeIndex = Math.min(Math.max(0, draft.currentQIndex || 0), Math.max(0, restoredList.length - 1));
     const safeAnswers = draft.answers || {};
@@ -1624,6 +1704,10 @@ export const StudentDashboard: React.FC<Props> = ({
   const handleStartExam = (forceFresh: boolean = false) => {
     if (!currentExam) {
       showToast('Paket soal belum dipilih atau belum diaktifkan oleh guru.', 'error');
+      return;
+    }
+    if (currentExam.category === 'tka' && !tkaSessionAccess.allowed) {
+      showToast(tkaSessionAccess.message, 'error');
       return;
     }
     if (currentExam.soalList.length === 0) {
@@ -2314,11 +2398,26 @@ export const StudentDashboard: React.FC<Props> = ({
               </button>
               <button
                 type="button"
+                disabled={pendingHomeDraft.exam.category === 'tka' && !tkaSessionAccess.allowed}
                 onClick={() => resumeFromDraft(pendingHomeDraft.draft, pendingHomeDraft.exam)}
-                className="px-5 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-display font-black text-xs shadow-md shadow-emerald-600/20 flex items-center gap-2 transition cursor-pointer"
+                className="px-5 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 disabled:text-slate-600 disabled:cursor-not-allowed text-white font-display font-black text-xs shadow-md shadow-emerald-600/20 flex items-center gap-2 transition cursor-pointer"
+                title={
+                  pendingHomeDraft.exam.category === 'tka' && !tkaSessionAccess.allowed
+                    ? tkaSessionAccess.message
+                    : undefined
+                }
               >
-                <Play className="w-4 h-4 fill-current" />
-                <span>Lanjutkan Soal #{pendingHomeDraft.draft.currentQIndex + 1}</span>
+                {pendingHomeDraft.exam.category === 'tka' && !tkaSessionAccess.allowed ? (
+                  <>
+                    <Lock className="w-4 h-4" />
+                    <span>Menunggu Jadwal Sesi TKA</span>
+                  </>
+                ) : (
+                  <>
+                    <Play className="w-4 h-4 fill-current" />
+                    <span>Lanjutkan Soal #{pendingHomeDraft.draft.currentQIndex + 1}</span>
+                  </>
+                )}
               </button>
             </div>
           </div>
@@ -3166,6 +3265,44 @@ export const StudentDashboard: React.FC<Props> = ({
         </div>
       </div>
 
+      {/* Banner Status Jadwal Sesi TKA Siswa */}
+      {viewMode === 'tka' && !isExamRunning && (
+        <div
+          className={`p-4 rounded-3xl border flex flex-wrap items-center justify-between gap-3 text-xs shadow-2xs ${
+            !tkaSessionAccess.scheduleEnabled
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              : tkaSessionAccess.allowed
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              : 'bg-amber-50 border-amber-300 text-amber-950'
+          }`}
+        >
+          <div className="flex items-start gap-2.5">
+            {tkaSessionAccess.allowed ? (
+              <Unlock className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+            ) : (
+              <Lock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+            )}
+            <div>
+              <div className="font-display font-black text-xs sm:text-sm">
+                {tkaSessionAccess.sessionName
+                  ? `${tkaSessionAccess.sessionName}${
+                      tkaSessionAccess.startTime && tkaSessionAccess.endTime
+                        ? ` (${tkaSessionAccess.startTime}–${tkaSessionAccess.endTime} WIB)`
+                        : ''
+                    }`
+                  : 'Informasi Jadwal Sesi TKA'}
+              </div>
+              <p className="text-xs mt-0.5 leading-relaxed">{tkaSessionAccess.message}</p>
+            </div>
+          </div>
+          {tkaSessionAccess.absenNumber && (
+            <span className="px-3 py-1 rounded-full bg-white/80 border border-current/20 font-bold text-[11px]">
+              No. Absen {String(tkaSessionAccess.absenNumber).padStart(2, '0')}
+            </span>
+          )}
+        </div>
+      )}
+
       {/* TAHAP A: SAAT BELUM MULAI -> MENU PILIHAN JENIS SOAL & MAPEL; SAAT SUDAH MULAI -> DIGANTIKAN NAVIGASI NOMOR SOAL */}
       <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-sm space-y-5">
         {isExamRunning && activeExamObj ? (
@@ -3409,9 +3546,18 @@ export const StudentDashboard: React.FC<Props> = ({
                 : null;
               const hasValidDraft = Boolean(savedDraft && savedDraft.timeLeft > 0);
               const savedAnsCount = hasValidDraft ? countAnsweredQuestions(savedDraft!.answers) : 0;
+              const isTkaScheduleLocked =
+                (viewMode === 'tka' || currentExam.category === 'tka') && !tkaSessionAccess.allowed;
 
               return (
                 <div className="space-y-3 pt-2">
+                  {isTkaScheduleLocked && (
+                    <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-300 flex items-start gap-2.5 text-xs text-amber-950 font-semibold">
+                      <Lock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                      <span>{tkaSessionAccess.message}</span>
+                    </div>
+                  )}
+
                   {hasValidDraft && savedDraft && (
                     <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-900">
                       <div>
@@ -3427,33 +3573,57 @@ export const StudentDashboard: React.FC<Props> = ({
                       <>
                         <button
                           type="button"
+                          disabled={isTkaScheduleLocked}
                           onClick={() => handleStartExam(true)}
-                          className="font-display font-extrabold bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 px-5 py-3 rounded-2xl text-xs flex items-center gap-2 cursor-pointer transition"
+                          className="font-display font-extrabold bg-white hover:bg-slate-100 disabled:bg-slate-200 disabled:text-slate-400 disabled:cursor-not-allowed text-slate-700 border border-slate-300 px-5 py-3 rounded-2xl text-xs flex items-center gap-2 cursor-pointer transition"
+                          title={isTkaScheduleLocked ? tkaSessionAccess.message : undefined}
                         >
                           <RotateCcw className="w-4 h-4" />
                           <span>Mulai Ulang dari Awal</span>
                         </button>
                         <button
                           type="button"
+                          disabled={isTkaScheduleLocked}
                           onClick={() => resumeFromDraft(savedDraft, currentExam)}
-                          className="font-display font-black text-white bg-emerald-600 hover:bg-emerald-700 px-8 py-3.5 rounded-2xl text-sm shadow-lg shadow-emerald-600/25 flex items-center gap-2 cursor-pointer transition transform active:scale-95"
+                          className="font-display font-black text-white bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 disabled:text-slate-600 disabled:cursor-not-allowed px-8 py-3.5 rounded-2xl text-sm shadow-lg shadow-emerald-600/25 flex items-center gap-2 cursor-pointer transition transform active:scale-95"
+                          title={isTkaScheduleLocked ? tkaSessionAccess.message : undefined}
                         >
-                          <Play className="w-5 h-5 fill-current" />
-                          <span>Lanjutkan Soal #{savedDraft.currentQIndex + 1}</span>
+                          {isTkaScheduleLocked ? (
+                            <>
+                              <Lock className="w-5 h-5" />
+                              <span>Menunggu Jadwal Sesi</span>
+                            </>
+                          ) : (
+                            <>
+                              <Play className="w-5 h-5 fill-current" />
+                              <span>Lanjutkan Soal #{savedDraft.currentQIndex + 1}</span>
+                            </>
+                          )}
                         </button>
                       </>
                     ) : (
                       <button
                         type="button"
+                        disabled={isTkaScheduleLocked}
                         onClick={() => handleStartExam(false)}
-                        className={`font-display font-black text-white px-8 py-3.5 rounded-2xl text-sm shadow-lg flex items-center gap-2 cursor-pointer transition transform active:scale-95 ${
+                        className={`font-display font-black text-white px-8 py-3.5 rounded-2xl text-sm shadow-lg flex items-center gap-2 cursor-pointer transition transform active:scale-95 disabled:bg-slate-300 disabled:text-slate-600 disabled:shadow-none disabled:cursor-not-allowed ${
                           viewMode === 'tka'
                             ? 'bg-purple-600 hover:bg-purple-700 shadow-purple-500/25'
                             : 'bg-rose-600 hover:bg-rose-700 shadow-rose-500/25'
                         }`}
+                        title={isTkaScheduleLocked ? tkaSessionAccess.message : undefined}
                       >
-                        <Play className="w-5 h-5 fill-current" />
-                        <span>Mulai Ujian Sekarang</span>
+                        {isTkaScheduleLocked ? (
+                          <>
+                            <Lock className="w-5 h-5" />
+                            <span>Mulai Tes Terkunci (Sesuai Jadwal Sesi)</span>
+                          </>
+                        ) : (
+                          <>
+                            <Play className="w-5 h-5 fill-current" />
+                            <span>Mulai Ujian Sekarang</span>
+                          </>
+                        )}
                       </button>
                     )}
                   </div>
