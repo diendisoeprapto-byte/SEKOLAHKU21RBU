@@ -49,9 +49,19 @@ const STOPWORDS_ID = new Set([
  * - Mengganti spasi ganda / whitespace berulang menjadi satu spasi
  * - Mengubah seluruh karakter ke huruf kecil (lowercase)
  */
+export function normalizeMathText(val: any): string {
+  if (val === undefined || val === null) return '';
+  return String(val)
+    .replace(/\u00a0|&nbsp;/gi, ' ')
+    .replace(/&deg;|\^\{?\\circ\}?|\\degree/gi, '°')
+    .replace(/−|–|—/g, '-')
+    .replace(/×/g, 'x')
+    .replace(/÷/g, '/');
+}
+
 export function cleanStr(val: any): string {
   if (val === undefined || val === null) return '';
-  return String(val).trim().replace(/\s+/g, ' ').toLowerCase();
+  return normalizeMathText(val).trim().replace(/\s+/g, ' ').toLowerCase();
 }
 
 function stripLeadingOptionPrefix(str: string): string {
@@ -59,7 +69,11 @@ function stripLeadingOptionPrefix(str: string): string {
 }
 
 function cleanOptionForCompare(val: any): string {
-  return cleanStr(stripQuestionTags(stripLeadingOptionPrefix(String(val ?? ''))));
+  return cleanStr(stripQuestionTags(stripLeadingOptionPrefix(normalizeMathText(String(val ?? '')))));
+}
+
+function cleanRawOptionForCompare(val: any): string {
+  return cleanStr(stripQuestionTags(normalizeMathText(String(val ?? ''))));
 }
 
 /**
@@ -68,7 +82,7 @@ function cleanOptionForCompare(val: any): string {
  */
 export function normalizeCondensed(val: any): string {
   if (val === undefined || val === null) return '';
-  return String(val)
+  return normalizeMathText(val)
     .toLowerCase()
     .replace(/\s+/g, '')
     .replace(/[^a-z0-9]/g, '');
@@ -76,16 +90,34 @@ export function normalizeCondensed(val: any): string {
 
 /**
  * Normalisasi teks angka & pecahan:
- * Menyamakan tanda desimal koma (,) dan titik (.), pemisah ribuan Indonesia, serta pecahan sederhana
+ * Menyamakan tanda desimal koma (,) dan titik (.), pemisah ribuan Indonesia, mata uang Rp, derajat (°), serta pecahan sederhana
  */
 export function normalizeNumericStr(val: any): string {
   if (val === undefined || val === null) return '';
-  let str = String(val).trim().toLowerCase();
+  let str = normalizeMathText(val)
+    .replace(/\[(?:pecahan|frac)\]([\s\S]*?)\[\/(?:pecahan|frac)\]/gi, '$1')
+    .trim()
+    .toLowerCase();
   if (!str) return '';
-  // Tangani format ribuan Indonesia seperti "1.500", "1.500.000", atau "1,500"
-  if (/^\d{1,3}(\.\d{3})+$/.test(str)) {
+
+  // Hapus awalan mata uang "rp" jika diikuti angka (mis. "Rp 150.000,00" -> "150.000,00")
+  if (/^rp\.?\s*[+-]?\d/.test(str)) {
+    str = str.replace(/^rp\.?\s*/, '').trim();
+  }
+  // Hapus akhiran derajat ("90°" atau "90 derajat" -> "90")
+  if (/^[+-]?[\d.,]+\s*(?:°|derajat)$/.test(str)) {
+    str = str.replace(/\s*(?:°|derajat)$/, '').trim();
+  }
+
+  // Tangani format ribuan Indonesia + desimal koma: "150.000,00" atau "1.500,25"
+  if (/^[+-]?\d{1,3}(\.\d{3})+,\d+$/.test(str)) {
+    str = str.replace(/\./g, '').replace(',', '.');
+  } else if (/^[+-]?\d{1,3}(,\d{3})+\.\d+$/.test(str)) {
+    // Format ribuan Inggris + desimal titik: "1,500.25"
+    str = str.replace(/,/g, '');
+  } else if (/^[+-]?\d{1,3}(\.\d{3})+$/.test(str)) {
     str = str.replace(/\./g, '');
-  } else if (/^\d{1,3}(,\d{3})+$/.test(str)) {
+  } else if (/^[+-]?\d{1,3}(,\d{3})+$/.test(str)) {
     str = str.replace(/,/g, '');
   } else {
     // Normalisasi desimal koma ke titik (contoh "0,75" -> "0.75")
@@ -95,10 +127,17 @@ export function normalizeNumericStr(val: any): string {
 }
 
 function parseNumericOrFractionValue(val: any): number | null {
-  const raw = String(val ?? '')
+  let raw = normalizeMathText(String(val ?? ''))
     .replace(/\[(?:pecahan|frac)\]([\s\S]*?)\[\/(?:pecahan|frac)\]/gi, '$1')
     .trim();
   if (!raw) return null;
+
+  if (/^rp\.?\s*[+-]?\d/i.test(raw)) {
+    raw = raw.replace(/^rp\.?\s*/i, '').trim();
+  }
+  if (/^[+-]?[\d.,]+\s*(?:°|derajat)$/i.test(raw)) {
+    raw = raw.replace(/\s*(?:°|derajat)$/i, '').trim();
+  }
 
   // Pecahan campuran: e.g. "1 1/2" atau "-2 3/4"
   const mixed = raw.match(/^([+-]?\d+)\s+(\d+)\s*\/\s*(\d+)$/);
@@ -130,21 +169,22 @@ function parseNumericOrFractionValue(val: any): number | null {
 /**
  * Ekstraksi token teks & opsi huruf dari nilai jawaban/kunci
  */
-export function extractOptionKeyAndText(ans: any): { key: string; text: string } {
+export function extractOptionKeyAndText(ans: any): { key: string; text: string; isObject?: boolean } {
   if (ans && typeof ans === 'object' && !Array.isArray(ans)) {
     const rawKey = cleanStr(ans.key ?? ans.opsiKey ?? ans.id ?? '');
-    const rawText = cleanStr(ans.text ?? ans.jawaban ?? ans.label ?? '');
+    const rawText = cleanRawOptionForCompare(ans.text ?? ans.jawaban ?? ans.label ?? '');
     return {
       key: rawKey,
       text: rawText || rawKey,
+      isObject: true,
     };
   }
-  const str = String(ans ?? '').trim();
+  const str = normalizeMathText(String(ans ?? '')).trim();
   const match = str.match(/^([A-Fa-f])[\.\:\)\-]\s+(.+)$/);
   if (match) {
     return {
       key: match[1].toLowerCase(),
-      text: cleanStr(match[2]),
+      text: cleanRawOptionForCompare(match[2]),
     };
   }
   const singleLetterMatch = str.match(/^([A-Fa-f])[\.\)]?$/);
@@ -154,9 +194,10 @@ export function extractOptionKeyAndText(ans: any): { key: string; text: string }
       text: singleLetterMatch[1].toLowerCase(),
     };
   }
+  const cleaned = cleanRawOptionForCompare(str);
   return {
-    key: cleanStr(str),
-    text: cleanStr(str),
+    key: cleaned,
+    text: cleaned,
   };
 }
 
@@ -169,7 +210,7 @@ export function parseMultiAnswersToArray(val: any): string[] {
   const seen = new Set<string>();
 
   const pushToken = (t: string) => {
-    const cleaned = cleanStr(t);
+    const cleaned = cleanRawOptionForCompare(t);
     if (cleaned && !seen.has(cleaned)) {
       seen.add(cleaned);
       list.push(cleaned);
@@ -180,7 +221,6 @@ export function parseMultiAnswersToArray(val: any): string[] {
     val.forEach((item) => {
       if (item && typeof item === 'object') {
         const ext = extractOptionKeyAndText(item);
-        // Utamakan text opsi agar tahan pengacakan opsi, atau key jika text kosong
         pushToken(ext.text || ext.key);
       } else {
         const str = String(item ?? '').trim();
@@ -199,11 +239,13 @@ export function parseMultiAnswersToArray(val: any): string[] {
       }
     });
   } else {
-    const str = String(val).trim();
+    const str = normalizeMathText(String(val)).trim();
     if (str) {
-      // Hanya pecah dengan '/' jika formatnya huruf opsi seperti "A/C" atau "A / B / D"
-      const isLetterSlashList = /^[a-fA-F](\s*\/\s*[a-fA-F])+$/.test(str);
-      const parts = isLetterSlashList ? str.split(/\s*\/\s*/) : str.split(/[,;\n|]+/);
+      // Hanya pecah dengan '/', 'dan', '&' jika formatnya huruf opsi seperti "A/C", "A & C", "A dan C"
+      const isLetterDelimList = /^[a-fA-F](?:\s*(?:\/|&|,|;|\bdan\b)\s*[a-fA-F])+$/i.test(str);
+      const parts = isLetterDelimList
+        ? str.split(/\s*(?:\/|&|,|;|\bdan\b)\s*/i)
+        : str.split(/[,;\n|]+/);
       parts.forEach((part) => {
         const trimmed = part.trim();
         if (trimmed) pushToken(trimmed);
@@ -230,8 +272,8 @@ export function parseBenarSalahToken(val: any): 'B' | 'S' | '' {
   let c = cleanStr(val);
   if (!c) return '';
 
-  // Hapus awalan nomor pernyataan, mis. "1. Benar", "2) Salah", "3: B", "4 - S"
-  c = c.replace(/^\d+\s*[\.\)\-:]\s*/, '').trim();
+  // Hapus awalan nomor/label pernyataan, mis. "1. Benar", "Pernyataan 1: Salah", "2) Salah", "3: B", "4 - S"
+  c = c.replace(/^(?:pernyataan\s*)?\d+\s*[\.\)\-:]\s*/i, '').trim();
   // Hapus awalan huruf opsi jika diikuti kata Benar/Salah, mis. "A. Benar", "B. Salah"
   c = c.replace(/^[a-f]\s*[\.\)]\s*(?=(?:benar|salah|true|false|ya|tidak)\b)/i, '').trim();
 
@@ -338,31 +380,42 @@ function evaluatePG(
   }
 
   const safeOptions = Array.isArray(options) ? options : [];
-  const cleanOptions = safeOptions.map((o) => cleanStr(o));
+  const cleanOptions = safeOptions.map((o) => cleanRawOptionForCompare(o));
   const strippedOptions = safeOptions.map((o) => cleanOptionForCompare(o));
 
   const findOptionIndex = (textVal: string): number => {
-    const tRaw = cleanStr(textVal);
+    const tRaw = cleanRawOptionForCompare(textVal);
     const tStripped = cleanOptionForCompare(textVal);
     if (!tRaw && !tStripped) return -1;
+    // Prioritaskan kecocokan penuh (menghindari inisial seperti "B. J. Habibie" salah dipotong)
+    const exactRawIdx = safeOptions.findIndex((_, i) => tRaw && cleanOptions[i] === tRaw);
+    if (exactRawIdx >= 0) return exactRawIdx;
     return safeOptions.findIndex((_, i) => {
       const optRaw = cleanOptions[i];
       const optStripped = strippedOptions[i];
-      return (
-        (tRaw && optRaw === tRaw) ||
-        (tStripped && optStripped === tStripped) ||
-        (tStripped && optRaw === tStripped)
-      );
+      return (tStripped && optStripped === tStripped) || (tStripped && optRaw === tStripped);
     });
   };
 
   const resolveToken = (
     val: any,
-    ext: { key: string; text: string }
+    ext: { key: string; text: string; isObject?: boolean }
   ): { letter: string; text: string; strippedText: string; index: number } => {
-    // Jika objek punya text non-huruf, prioritaskan pencocokan teksnya agar aman terhadap Acak Jawaban
+    // 0. Jika val berupa string mentah yang persis cocok dengan salah satu opsi (mis. "B. J. Habibie")
+    if (typeof val === 'string') {
+      const rawMatchedIdx = findOptionIndex(val);
+      if (rawMatchedIdx >= 0) {
+        return {
+          letter: String.fromCharCode(65 + rawMatchedIdx),
+          text: cleanOptions[rawMatchedIdx],
+          strippedText: strippedOptions[rawMatchedIdx],
+          index: rawMatchedIdx,
+        };
+      }
+    }
+
+    // 1. Jika objek punya text non-huruf, prioritaskan pencocokan teksnya agar aman terhadap Acak Jawaban
     const isLetterKey = /^[a-f]$/i.test(ext.key);
-    const isIndexKey = /^[0-5]$/.test(ext.key);
     const hasDistinctText = Boolean(ext.text && ext.text !== ext.key);
 
     if (hasDistinctText) {
@@ -383,7 +436,7 @@ function evaluatePG(
       };
     }
 
-    const cl = cleanStr(typeof val === 'object' ? ext.key || ext.text : val);
+    const cl = cleanRawOptionForCompare(typeof val === 'object' ? ext.key || ext.text : val);
     if (/^[a-f][\.\)]?$/i.test(cl)) {
       const ltr = cl.charAt(0).toUpperCase();
       const idx = ltr.charCodeAt(0) - 65;
@@ -427,17 +480,16 @@ function evaluatePG(
   const sRes = resolveToken(studentAns, sExt);
   const kRes = resolveToken(keyAns, kExt);
 
-  // 1. Jika keduanya bisa dipetakan ke teks opsi spesifik, bandingkan teks bersih atau huruf indeks
+  // 1. Jika keduanya bisa dipetakan ke teks opsi spesifik, bandingkan teks bersih
   if (
-    (sRes.strippedText && kRes.strippedText && sRes.strippedText === kRes.strippedText) ||
-    (sRes.text && kRes.text && sRes.text === kRes.text)
+    (sRes.text && kRes.text && sRes.text === kRes.text) ||
+    (sRes.strippedText && kRes.strippedText && sRes.strippedText === kRes.strippedText)
   ) {
     return { isCorrect: true, earnedScore: weight, status: 'benar' };
   }
 
   // 2. Bandingkan huruf opsi (A-F) atau indeks numerik (0-5)
   if (sRes.letter && kRes.letter && sRes.letter === kRes.letter) {
-    // Jika opsi tersedia dan siswa mengirim { key, text } yg teksnya berbeda dari opsi kunci (bukan kasus huruf murni), pastikan konsisten
     if (
       studentAns &&
       typeof studentAns === 'object' &&
@@ -477,16 +529,21 @@ function evaluatePGKompleks(
   }
 
   const safeOptions = Array.isArray(options) ? options : [];
-  const cleanOptions = safeOptions.map((o) => cleanStr(o));
+  const cleanOptions = safeOptions.map((o) => cleanRawOptionForCompare(o));
   const strippedOptions = safeOptions.map((o) => cleanOptionForCompare(o));
 
   const normalizeTokenList = (tokens: string[]): string[] => {
     return tokens.map((t) => {
-      const ext = extractOptionKeyAndText(t);
-      const cl = cleanStr(t);
+      const cl = cleanRawOptionForCompare(t);
       const stripped = cleanOptionForCompare(t);
 
-      // Cek kecocokan terhadap daftar opsi dulu jika teks opsi tersedia
+      // 1. Cocokkan teks utuh ke daftar opsi terlebih dahulu (aman untuk inisial "B. J. Habibie" & Acak Jawaban)
+      if (safeOptions.length > 0) {
+        const exactIdx = safeOptions.findIndex((_, i) => cleanOptions[i] === cl);
+        if (exactIdx >= 0) return String.fromCharCode(65 + exactIdx);
+      }
+
+      const ext = extractOptionKeyAndText(t);
       if (safeOptions.length > 0 && ext.text && ext.text !== ext.key) {
         const idxByText = safeOptions.findIndex(
           (_, i) => cleanOptions[i] === ext.text || strippedOptions[i] === cleanOptionForCompare(ext.text)
@@ -500,14 +557,13 @@ function evaluatePGKompleks(
       if (safeOptions.length > 0) {
         const idx = safeOptions.findIndex(
           (_, i) =>
-            cleanOptions[i] === cl ||
             (stripped && strippedOptions[i] === stripped) ||
             (stripped && cleanOptions[i] === stripped)
         );
         if (idx >= 0) return String.fromCharCode(65 + idx);
       }
 
-      if (ext.key && /^[a-f]$/i.test(ext.key) && ext.text !== ext.key) {
+      if (safeOptions.length === 0 && ext.key && /^[a-f]$/i.test(ext.key) && ext.text !== ext.key) {
         return ext.key.toUpperCase();
       }
       return stripped || cl;
@@ -563,13 +619,18 @@ function evaluateMenjodohkan(
     return { isCorrect: false, earnedScore: 0, status: 'salah' };
   }
 
-  const studentMap = parseMatchingPairsMap(studentAns);
-  if (Object.keys(studentMap).length === 0) {
+  const rawStudentMap = parseMatchingPairsMap(studentAns);
+  if (Object.keys(rawStudentMap).length === 0) {
     return { isCorrect: false, earnedScore: 0, status: 'salah' };
   }
 
+  // Normalisasi key map agar "1.", "1)", "pernyataan 1" -> "1"
+  const studentMap: Record<string, string> = {};
   const studentLookupByCondensed: Record<string, string> = {};
-  Object.entries(studentMap).forEach(([k, v]) => {
+  Object.entries(rawStudentMap).forEach(([k, v]) => {
+    studentMap[k] = v;
+    const normK = k.replace(/^(?:pernyataan|no\.?|nomor)\s*/i, '').replace(/[\.\)]+$/, '').trim();
+    if (normK && !(normK in studentMap)) studentMap[normK] = v;
     const ck = normalizeCondensed(k);
     if (ck) studentLookupByCondensed[ck] = v;
   });
@@ -592,48 +653,86 @@ function evaluateMenjodohkan(
     matchData.pasangan &&
     Object.keys(matchData.pasangan).length > 0
   ) {
-    const totalPairs = matchData.kolomKiri.length;
+    const cleanRightItems = matchData.kolomKanan.map((item) => cleanOptionForCompare(item));
+    const rawRightItems = matchData.kolomKanan.map((item) => cleanRawOptionForCompare(item));
+    const validPairsCount = matchData.kolomKiri.filter((_, idx) => {
+      const n = String(idx + 1);
+      const z = String(idx);
+      return Boolean(String(matchData!.pasangan[n] ?? matchData!.pasangan[z] ?? '').trim());
+    }).length;
+    const totalPairs = Math.max(1, validPairsCount || matchData.kolomKiri.length);
     let matchedPairs = 0;
+
+    const resolveRightSide = (rawVal: string): { letter: string; text: string } => {
+      const trimmed = normalizeMathText(rawVal).trim();
+      const rawClean = cleanRawOptionForCompare(trimmed).replace(/[\.\)]$/, '');
+      const singleLetter = rawClean.match(/^([a-z])$/i);
+      if (singleLetter) {
+        const ltr = singleLetter[1].toUpperCase();
+        const rIdx = ltr.charCodeAt(0) - 65;
+        return {
+          letter: ltr,
+          text: cleanRightItems[rIdx] || rawRightItems[rIdx] || '',
+        };
+      }
+      // Cek format "B. teks" atau cocokkan langsung ke kolomKanan
+      const exactIdx = rawRightItems.findIndex((r) => r === rawClean || cleanRightItems[rawRightItems.indexOf(r)] === rawClean);
+      if (exactIdx >= 0) {
+        return {
+          letter: String.fromCharCode(65 + exactIdx),
+          text: cleanRightItems[exactIdx],
+        };
+      }
+      const prefMatch = trimmed.match(/^([A-Za-z])[\.\:\)\-]\s+(.+)$/);
+      if (prefMatch) {
+        const ltr = prefMatch[1].toUpperCase();
+        const rIdx = ltr.charCodeAt(0) - 65;
+        const bodyClean = cleanOptionForCompare(prefMatch[2]);
+        const idxByBody = cleanRightItems.findIndex((r) => r === bodyClean);
+        if (idxByBody >= 0) {
+          return { letter: String.fromCharCode(65 + idxByBody), text: cleanRightItems[idxByBody] };
+        }
+        return { letter: ltr, text: cleanRightItems[rIdx] || bodyClean };
+      }
+      const idxByClean = cleanRightItems.findIndex((r) => r === cleanOptionForCompare(trimmed));
+      if (idxByClean >= 0) {
+        return { letter: String.fromCharCode(65 + idxByClean), text: cleanRightItems[idxByClean] };
+      }
+      return { letter: '', text: cleanOptionForCompare(trimmed) };
+    };
 
     matchData.kolomKiri.forEach((leftLabel, idx) => {
       const numKey = String(idx + 1);
       const zeroKey = String(idx);
-      const cleanLeft = cleanStr(leftLabel);
+      const cleanLeft = cleanRawOptionForCompare(leftLabel);
+      const strippedLeft = cleanOptionForCompare(leftLabel);
       const condLeft = normalizeCondensed(leftLabel);
 
       const rawExpected = String(matchData!.pasangan[numKey] ?? matchData!.pasangan[zeroKey] ?? '').trim();
       if (!rawExpected) return;
 
-      const expLetterClean = cleanStr(rawExpected).replace(/[\.\)]$/, '');
-      const isExpSingleLetter = /^[a-z]$/.test(expLetterClean);
-      const expIdx = isExpSingleLetter ? expLetterClean.charCodeAt(0) - 97 : -1;
-      const expRightText =
-        expIdx >= 0 && matchData!.kolomKanan[expIdx]
-          ? cleanStr(matchData!.kolomKanan[expIdx])
-          : cleanStr(rawExpected);
+      const expResolved = resolveRightSide(rawExpected);
 
       const rawActual =
         studentMap[numKey] ??
         studentMap[zeroKey] ??
         studentMap[cleanLeft] ??
+        studentMap[strippedLeft] ??
         (condLeft ? studentLookupByCondensed[condLeft] : undefined);
 
       if (!rawActual) return;
 
-      const actClean = cleanStr(rawActual).replace(/[\.\)]$/, '');
-      const isActLetter = /^[a-z]$/.test(actClean);
-      const actIdx = isActLetter ? actClean.charCodeAt(0) - 97 : -1;
-      const actRightText =
-        actIdx >= 0 && matchData!.kolomKanan[actIdx]
-          ? cleanStr(matchData!.kolomKanan[actIdx])
-          : actClean;
+      const actResolved = resolveRightSide(rawActual);
 
-      const letterMatched = isExpSingleLetter && isActLetter && actClean === expLetterClean;
+      const letterMatched =
+        Boolean(expResolved.letter) &&
+        Boolean(actResolved.letter) &&
+        expResolved.letter === actResolved.letter;
       const textMatched =
-        Boolean(expRightText) &&
-        (actRightText === expRightText ||
-          actClean === expRightText ||
-          normalizeCondensed(actRightText) === normalizeCondensed(expRightText));
+        Boolean(expResolved.text) &&
+        Boolean(actResolved.text) &&
+        (actResolved.text === expResolved.text ||
+          normalizeCondensed(actResolved.text) === normalizeCondensed(expResolved.text));
 
       if (letterMatched || textMatched) {
         matchedPairs++;
@@ -664,13 +763,15 @@ function evaluateMenjodohkan(
   const totalPairs = keyKeys.length;
   let matchedPairs = 0;
   keyKeys.forEach((k) => {
-    const expectedVal = cleanStr(keyMap[k]);
+    const expectedVal = cleanRawOptionForCompare(keyMap[k]);
+    const normK = k.replace(/^(?:pernyataan|no\.?|nomor)\s*/i, '').replace(/[\.\)]+$/, '').trim();
     const actualVal =
       studentMap[k] ??
+      studentMap[normK] ??
       studentLookupByCondensed[normalizeCondensed(k)];
     if (actualVal !== undefined && actualVal !== '') {
       if (
-        cleanStr(actualVal) === expectedVal ||
+        cleanRawOptionForCompare(actualVal) === expectedVal ||
         normalizeCondensed(actualVal) === normalizeCondensed(expectedVal)
       ) {
         matchedPairs++;
@@ -695,7 +796,7 @@ function evaluateMenjodohkan(
 
 /**
  * Pencocokan Isian Singkat:
- * Mendukung alternatif pemisah (/, |, ;), pecahan (3/4 === 0,75 === 0.75), desimal koma/titik, & condensed.
+ * Mendukung alternatif pemisah (|, ;, dan / non-pecahan), pecahan (3/4 === 0,75 === 0.75), mata uang Rp, derajat (°), & condensed.
  */
 function evaluateIsianSingkat(
   studentAns: any,
@@ -709,7 +810,7 @@ function evaluateIsianSingkat(
   const userRaw = typeof studentAns === 'object'
     ? String(studentAns.text ?? studentAns.jawaban ?? studentAns.key ?? '')
     : String(studentAns);
-  const userClean = cleanStr(userRaw);
+  const userClean = cleanRawOptionForCompare(userRaw);
   const userNumStr = normalizeNumericStr(userRaw);
   const userNumVal = parseNumericOrFractionValue(userRaw);
   const userCondensed = normalizeCondensed(userRaw);
@@ -719,7 +820,7 @@ function evaluateIsianSingkat(
   }
 
   const checkSingleKey = (rawK: any): boolean => {
-    const keyClean = cleanStr(rawK);
+    const keyClean = cleanRawOptionForCompare(rawK);
     if (!keyClean) return false;
     const keyNumStr = normalizeNumericStr(rawK);
     const keyNumVal = parseNumericOrFractionValue(rawK);
@@ -728,7 +829,7 @@ function evaluateIsianSingkat(
     // 1. Pencocokan teks langsung
     if (userClean === keyClean) return true;
 
-    // 2. Pencocokan numerik / pecahan ("0,75" === "0.75" === "3/4" / "1.500" === "1500")
+    // 2. Pencocokan numerik / pecahan / mata uang Rp / derajat ("0,75" === "0.75" === "3/4" / "Rp150.000,00" === "150000")
     if (userNumStr && keyNumStr && userNumStr === keyNumStr) return true;
     if (userNumVal !== null && keyNumVal !== null && Math.abs(userNumVal - keyNumVal) < 0.0001) {
       return true;
@@ -744,16 +845,28 @@ function evaluateIsianSingkat(
     return { isCorrect: true, earnedScore: weight, status: 'benar' };
   }
 
+  const splitKeyAlternatives = (rawKeyStr: string): string[] => {
+    const primarySegments = rawKeyStr.split(/[|;\n]+/);
+    const out: string[] = [];
+    primarySegments.forEach((seg) => {
+      const trimmed = seg.trim();
+      if (!trimmed) return;
+      // Jangan pernah memecah '/' bila segmen mengandung pecahan numerik (mis. "1/2", "1 3/4", "Rp1/2")
+      if (/\d\s*\/\s*\d/.test(trimmed)) {
+        out.push(trimmed);
+      } else {
+        trimmed.split('/').forEach((sub) => {
+          const t = sub.trim();
+          if (t) out.push(t);
+        });
+      }
+    });
+    return out;
+  };
+
   const rawKeys: any[] = Array.isArray(keyAns)
-    ? keyAns
-    : (() => {
-        const s = String(keyAns || '').trim();
-        // Jangan pecah pecahan tunggal seperti "3/4" atau "1 1/2"
-        if (/^(?:[+-]?\d+\s+)?[+-]?\d+\s*\/\s*\d+$/.test(s)) {
-          return [s];
-        }
-        return s.split(/[\/|;]+/);
-      })();
+    ? keyAns.flatMap((item) => splitKeyAlternatives(String(item ?? '')))
+    : splitKeyAlternatives(String(keyAns || ''));
 
   for (const rawK of rawKeys) {
     if (checkSingleKey(rawK)) {
@@ -766,7 +879,7 @@ function evaluateIsianSingkat(
 
 /**
  * Penilaian Soal Uraian (Essay):
- * Mengutamakan skor manual guru jika tersedia, atau pencocokan kata kunci rubrik & konten inti.
+ * Mengutamakan skor manual guru jika tersedia, pencocokan numerik jika jawaban eksak, atau pencocokan kata kunci rubrik.
  */
 function evaluateUraian(
   studentAns: any,
@@ -788,13 +901,13 @@ function evaluateUraian(
     studentAns && typeof studentAns === 'object'
       ? String(studentAns.text ?? studentAns.jawaban ?? studentAns.key ?? '')
       : String(studentAns ?? '');
-  const userClean = cleanStr(rawAns);
+  const userClean = cleanRawOptionForCompare(rawAns);
   if (userClean.length === 0) {
     return { isCorrect: false, earnedScore: 0, status: 'salah' };
   }
 
   const keySource = String(rubrik || keyAns || '').trim();
-  const cleanKeySource = cleanStr(keySource);
+  const cleanKeySource = cleanRawOptionForCompare(keySource);
 
   // Jika tidak ada rubrik spesifik atau masih berupa teks placeholder bawaan
   if (!cleanKeySource || cleanKeySource === 'rubrik penilaian uraian') {
@@ -808,9 +921,16 @@ function evaluateUraian(
     return { isCorrect: true, earnedScore: weight, status: 'benar' };
   }
 
+  // Jika kunci jawaban berupa nilai numerik / pecahan tunggal, cocokkan secara numerik juga
+  const keyNumVal = parseNumericOrFractionValue(keySource);
+  const userNumVal = parseNumericOrFractionValue(rawAns);
+  if (keyNumVal !== null && userNumVal !== null && Math.abs(keyNumVal - userNumVal) < 0.0001) {
+    return { isCorrect: true, earnedScore: weight, status: 'benar' };
+  }
+
   const rawSegments = keySource
-    .split(/[,;\/\n]+/)
-    .map((s) => cleanStr(s))
+    .split(/[,;\n|]+/)
+    .map((s) => cleanRawOptionForCompare(s))
     .filter((s) => s.length >= 2);
   const segWordCounts = rawSegments.map((s) => s.split(/\s+/).length);
   const avgWords =
@@ -820,7 +940,7 @@ function evaluateUraian(
   const maxWords = segWordCounts.length > 0 ? Math.max(...segWordCounts) : 99;
 
   // Jika guru menuliskan daftar kata kunci singkat (misal: "matahari, air, oksigen"), gunakan segmen langsung;
-  // jika berupa kalimat jawaban penuh, ekstrak kata-kata bermakna (>= 4 huruf & bukan stopword).
+  // jika berupa kalimat jawaban penuh, ekstrak kata bermakna (>= 3 huruf & bukan stopword, atau angka).
   let keywords: string[] = [];
   if (rawSegments.length > 1 && avgWords <= 3 && maxWords <= 4) {
     keywords = rawSegments.filter((k) => k.length >= 2);
@@ -828,16 +948,27 @@ function evaluateUraian(
     const words = cleanKeySource
       .replace(/[^a-z0-9\s]/g, ' ')
       .split(/\s+/)
-      .filter((w) => w.length >= 4 && !STOPWORDS_ID.has(w));
+      .filter((w) => ((w.length >= 3 && !STOPWORDS_ID.has(w)) || /^\d+$/.test(w)));
     keywords = Array.from(new Set(words));
     if (keywords.length === 0) {
       keywords = rawSegments;
     }
   }
 
+  const userWordsClean = userClean.replace(/[^a-z0-9\s]/g, ' ');
+  const matchesKeyword = (kw: string): boolean => {
+    if (!kw) return false;
+    // Gunakan batas kata untuk kata kunci pendek <= 4 huruf agar tidak salah cocok ke sub-kata
+    if (kw.length <= 4 && /^[a-z0-9]+$/.test(kw)) {
+      const escaped = kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return new RegExp(`(?:^|\\s)${escaped}(?:\\s|$)`).test(userWordsClean);
+    }
+    return userClean.includes(kw) || userWordsClean.includes(kw);
+  };
+
   const isExplicitKeywordList = rawSegments.length > 1 && avgWords <= 3 && maxWords <= 4;
   if (keywords.length > 0) {
-    const matchedKeywords = keywords.filter((kw) => userClean.includes(kw)).length;
+    const matchedKeywords = keywords.filter(matchesKeyword).length;
     const ratio = matchedKeywords / keywords.length;
     const fullThreshold = isExplicitKeywordList ? 0.75 : 0.65;
 
@@ -932,7 +1063,7 @@ function evaluateBenarSalah(
   } else if (Array.isArray(effectiveKey)) {
     expectedItems = effectiveKey
       .map((k, idx) => {
-        const numMatch = String(k ?? '').trim().match(/^(\d+)\s*[\.\)\-:]/);
+        const numMatch = String(k ?? '').trim().match(/^(?:pernyataan\s*)?(\d+)\s*[\.\)\-:]/i);
         const numKey = numMatch ? numMatch[1] : String(idx + 1);
         return {
           id: `bs_${numKey}`,
@@ -959,19 +1090,32 @@ function evaluateBenarSalah(
         expectedItems = [{ id: 'bs_1', numKey: '1', zeroKey: '0', token: tok }];
       }
     } else if (keyStr) {
-      const parts = keyStr.split(/[,;\n|]+/).map((p) => p.trim()).filter(Boolean);
-      expectedItems = parts
-        .map((p, idx) => {
-          const numMatch = p.match(/^(\d+)\s*[\.\)\-:]/);
-          const numKey = numMatch ? numMatch[1] : String(idx + 1);
-          return {
-            id: `bs_${numKey}`,
-            numKey,
-            zeroKey: String(Number(numKey) - 1),
-            token: parseBenarSalahToken(p),
-          };
-        })
-        .filter((it): it is ExpectedBSItem => it.token === 'B' || it.token === 'S');
+      const compactLetters = keyStr.replace(/[\s,;\-|/]+/g, '').toUpperCase();
+      if (compactLetters.length > 1 && /^[BS]+$/.test(compactLetters)) {
+        expectedItems = compactLetters.split('').map((ch, idx) => ({
+          id: `bs_${idx + 1}`,
+          numKey: String(idx + 1),
+          zeroKey: String(idx),
+          token: ch === 'S' ? 'S' : 'B',
+        }));
+      } else {
+        const parts = keyStr
+          .split(/[,;\n|]+|\s+-\s+/)
+          .map((p) => p.trim())
+          .filter(Boolean);
+        expectedItems = parts
+          .map((p, idx) => {
+            const numMatch = p.match(/^(?:pernyataan\s*)?(\d+)\s*[\.\)\-:]/i);
+            const numKey = numMatch ? numMatch[1] : String(idx + 1);
+            return {
+              id: `bs_${numKey}`,
+              numKey,
+              zeroKey: String(Number(numKey) - 1),
+              token: parseBenarSalahToken(p),
+            };
+          })
+          .filter((it): it is ExpectedBSItem => it.token === 'B' || it.token === 'S');
+      }
     }
   }
 
@@ -979,7 +1123,7 @@ function evaluateBenarSalah(
     return { isCorrect: false, earnedScore: 0, status: 'salah' };
   }
 
-  // 2. Cocokkan jawaban siswa terhadap setiap item berdasarkan ID / nomor urut (bukan Object.values order)
+  // 2. Cocokkan jawaban siswa terhadap setiap item berdasarkan ID / nomor urut / fallback posisi bila ID berubah setelah edit soal
   const isPlainObj = typeof studentAns === 'object' && !Array.isArray(studentAns);
   const studentObjEntries = isPlainObj ? Object.entries(studentAns as Record<string, any>) : [];
   const normalizedStudentObj: Record<string, any> = {};
@@ -988,17 +1132,35 @@ function evaluateBenarSalah(
     normalizedStudentObj[cleanStr(k)] = v;
   });
 
-  // Jika jawaban string berisi beberapa nilai ("1. Benar, 2. Salah" atau "B, S")
+  const hasAnyExplicitObjMatch =
+    isPlainObj &&
+    expectedItems.some(
+      (exp) =>
+        exp.id in studentAns ||
+        cleanStr(exp.id) in normalizedStudentObj ||
+        `bs_${exp.numKey}` in studentAns ||
+        exp.numKey in studentAns ||
+        exp.zeroKey in studentAns
+    );
+
+  // Jika jawaban string berisi beberapa nilai ("1. Benar, 2. Salah", "B - S", "BSB", atau "B S B")
   const studentStringParts: Array<{ numKey?: string; raw: string }> =
     typeof studentAns === 'string'
-      ? studentAns
-          .split(/[,;\n|]+/)
-          .map((p) => p.trim())
-          .filter(Boolean)
-          .map((p) => {
-            const m = p.match(/^(\d+)\s*[\.\)\-:]/);
-            return { numKey: m ? m[1] : undefined, raw: p };
-          })
+      ? (() => {
+          const trimmed = studentAns.trim();
+          const compact = trimmed.replace(/[\s,;\-|/]+/g, '').toUpperCase();
+          if (compact.length > 1 && /^[BS]+$/.test(compact)) {
+            return compact.split('').map((ch) => ({ raw: ch }));
+          }
+          return trimmed
+            .split(/[,;\n|]+|\s+-\s+/)
+            .map((p) => p.trim())
+            .filter(Boolean)
+            .map((p) => {
+              const m = p.match(/^(?:pernyataan\s*)?(\d+)\s*[\.\)\-:]/i);
+              return { numKey: m ? m[1] : undefined, raw: p };
+            });
+        })()
       : [];
 
   let matched = 0;
@@ -1017,10 +1179,21 @@ function evaluateBenarSalah(
         rawStudentVal = studentAns;
       } else if (total === 1 && studentObjEntries.length === 1) {
         rawStudentVal = studentObjEntries[0][1];
+      } else if (!hasAnyExplicitObjMatch) {
+        // Fallback aman jika ID item berubah pasca-edit soal (mis. bs_1739..._1 -> bs_1)
+        const suffixEntry = studentObjEntries.find(([k]) => {
+          const m = k.match(/(?:^|_)(\d+)$/);
+          return m && m[1] === exp.numKey;
+        });
+        if (suffixEntry) {
+          rawStudentVal = suffixEntry[1];
+        } else if (studentObjEntries.length === total && studentObjEntries[idx]) {
+          rawStudentVal = studentObjEntries[idx][1];
+        }
       }
     } else if (Array.isArray(studentAns)) {
       const byNum = studentAns.find((item) => {
-        const m = String(item ?? '').trim().match(/^(\d+)\s*[\.\)\-:]/);
+        const m = String(item ?? '').trim().match(/^(?:pernyataan\s*)?(\d+)\s*[\.\)\-:]/i);
         return m && m[1] === exp.numKey;
       });
       rawStudentVal = byNum !== undefined ? byNum : studentAns[idx];

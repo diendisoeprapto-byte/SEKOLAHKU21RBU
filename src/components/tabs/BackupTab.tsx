@@ -26,7 +26,7 @@ import {
   Sun,
   Moon,
 } from 'lucide-react';
-import { ActiveUser, ExamDeletionLogEntry, SchoolProfile, Student, Teacher } from '../../types';
+import { ActiveUser, ExamDeletionLogEntry, SchoolProfile, Student, Teacher, canUseDarkLightMode } from '../../types';
 import {
   DEFAULT_SERBU_THEME_CONFIG,
   getDynamicThemeLocal,
@@ -1337,6 +1337,9 @@ export const BackupTab: React.FC<Props> = ({
 
         {/* Pengaturan Tampilan Mode Terang / Gelap & Wallpaper Versi */}
         {(() => {
+          const canToggleDarkLight = canUseDarkLightMode(
+            propActiveUser ?? (isAdmin ? { role: 'admin', name: activeUserName } : null)
+          );
           const activeConfig =
             (profile.dynamicTheme?.enabled ? profile.dynamicTheme : getDynamicThemeLocal(profile.npsn)) ||
             DEFAULT_SERBU_THEME_CONFIG;
@@ -1347,9 +1350,10 @@ export const BackupTab: React.FC<Props> = ({
             document.documentElement.getAttribute('data-serbu-theme-mode') === 'dark'
               ? 'dark'
               : 'light');
-          const isDark = activeMode === 'dark';
+          const isDark = canToggleDarkLight && activeMode === 'dark';
 
           const handleTriggerMode = (targetMode: 'light' | 'dark') => {
+            if (!canToggleDarkLight) return;
             if (activeMode === targetMode) return;
             if (onToggleThemeMode) {
               onToggleThemeMode();
@@ -1366,51 +1370,59 @@ export const BackupTab: React.FC<Props> = ({
                   <div className="flex flex-wrap items-center gap-2">
                     <h4 className="font-display font-black text-sm text-slate-900 flex items-center gap-2">
                       <Palette className="w-4 h-4 text-rose-600" />
-                      <span>Tampilan Antarmuka, Mode Gelap/Terang &amp; Wallpaper Versi</span>
+                      <span>
+                        {canToggleDarkLight
+                          ? 'Tampilan Antarmuka, Mode Gelap/Terang & Wallpaper Versi'
+                          : 'Tampilan Antarmuka & Wallpaper Versi'}
+                      </span>
                     </h4>
                     <span className="px-2 py-0.5 rounded-full bg-white border border-slate-200 text-[10px] font-bold text-slate-600">
                       {activeConfig.versionTitle || 'V5.0 Elang Merdeka'}
                     </span>
                   </div>
                   <p className="text-xs text-slate-600">
-                    Beralih antara tampilan Mode Terang dan Mode Gelap berkontras tinggi atau kelola galeri wallpaper versi V1.0–V26.0.
+                    {canToggleDarkLight
+                      ? 'Beralih antara tampilan Mode Terang dan Mode Gelap berkontras tinggi atau kelola galeri wallpaper versi V1.0–V26.0.'
+                      : 'Kelola galeri wallpaper versi V1.0–V26.0 dan tema warna sekolah.'}
                   </p>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-3 shrink-0">
-                  {/* Interactive Segmented Light / Dark Switch */}
-                  <div
-                    role="group"
-                    aria-label="Pilih mode tampilan terang atau gelap"
-                    className="inline-flex items-center p-1 rounded-2xl bg-slate-200/80 border border-slate-300/70 shadow-inner"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => handleTriggerMode('light')}
-                      aria-pressed={!isDark}
-                      className={`px-3.5 py-2 rounded-xl text-xs font-display font-extrabold flex items-center gap-1.5 transition cursor-pointer ${
-                        !isDark
-                          ? 'bg-white text-slate-900 shadow-sm'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
+                  {/* Interactive Segmented Light / Dark Switch (khusus Admin & Endi) */}
+                  {canToggleDarkLight && (
+                    <div
+                      role="group"
+                      aria-label="Pilih mode tampilan terang atau gelap"
+                      className="inline-flex items-center p-1 rounded-2xl bg-slate-200/80 border border-slate-300/70 shadow-inner"
                     >
-                      <Sun className="w-3.5 h-3.5 text-amber-500" />
-                      <span>Terang</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleTriggerMode('dark')}
-                      aria-pressed={isDark}
-                      className={`px-3.5 py-2 rounded-xl text-xs font-display font-extrabold flex items-center gap-1.5 transition cursor-pointer ${
-                        isDark
-                          ? 'bg-slate-950 text-white shadow-sm'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      <Moon className="w-3.5 h-3.5 text-sky-400" />
-                      <span>Gelap</span>
-                    </button>
-                  </div>
+                      <button
+                        type="button"
+                        onClick={() => handleTriggerMode('light')}
+                        aria-pressed={!isDark}
+                        className={`px-3.5 py-2 rounded-xl text-xs font-display font-extrabold flex items-center gap-1.5 transition cursor-pointer ${
+                          !isDark
+                            ? 'bg-white text-slate-900 shadow-sm'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        <Sun className="w-3.5 h-3.5 text-amber-500" />
+                        <span>Terang</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleTriggerMode('dark')}
+                        aria-pressed={isDark}
+                        className={`px-3.5 py-2 rounded-xl text-xs font-display font-extrabold flex items-center gap-1.5 transition cursor-pointer ${
+                          isDark
+                            ? 'bg-slate-950 text-white shadow-sm'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        <Moon className="w-3.5 h-3.5 text-sky-400" />
+                        <span>Gelap</span>
+                      </button>
+                    </div>
+                  )}
 
                   {onNavigateTab && (
                     <button

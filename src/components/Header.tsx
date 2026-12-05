@@ -1,6 +1,6 @@
 import React, { useMemo, useEffect, useState, useRef } from 'react';
 import { Menu, Calendar, Clock, GraduationCap, Power, KeyRound, Lock, Camera, MapPin, Compass, ChevronDown, Palette, Sun, Moon, Info } from 'lucide-react';
-import { SchoolProfile, ActiveUser, ActiveExamHeaderStatus, hasAdminMenuAccess, isReadOnlyRole } from '../types';
+import { SchoolProfile, ActiveUser, ActiveExamHeaderStatus, canUseDarkLightMode, hasAdminMenuAccess, isReadOnlyRole } from '../types';
 import { ACADEMIC_YEARS, CLASSES_LIST } from '../utils/storage';
 import { getDynamicThemeLocal } from '../utils/dynamicThemeEngine';
 import { useLiveLocation } from '../utils/liveLocation';
@@ -459,7 +459,7 @@ export const Header: React.FC<Props> = ({
                       </button>
                     )}
 
-                    {!isReadOnlyRole(activeUser.role) && onToggleThemeMode && (() => {
+                    {canUseDarkLightMode(activeUser) && onToggleThemeMode && (() => {
                       const activeMode =
                         (profile.dynamicTheme?.enabled ? profile.dynamicTheme.mode : getDynamicThemeLocal(profile.npsn)?.mode) ||
                         (typeof document !== 'undefined' && document.documentElement.getAttribute('data-serbu-theme-mode') === 'dark' ? 'dark' : 'light');

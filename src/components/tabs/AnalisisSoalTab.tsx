@@ -826,12 +826,21 @@ export const AnalisisSoalTab: React.FC<Props> = ({
               evaluateQuestionScore(q.tipe, ans, q.kunciJawaban, q.bobot || 10, q.opsi, q).isCorrect
           )
         : { benarHots: 0, totalHots: 0 };
+      const hasStoredAnswers = Boolean(
+        matched?.jawabanSiswa &&
+          typeof matched.jawabanSiswa === 'object' &&
+          Object.keys(matched.jawabanSiswa).length > 0
+      );
       const benarHots =
-        matched && typeof matched.benarHots === 'number' && Number.isFinite(matched.benarHots)
+        hasStoredAnswers && soalList.length > 0
+          ? hotsStats.benarHots
+          : matched && typeof matched.benarHots === 'number' && Number.isFinite(matched.benarHots)
           ? matched.benarHots
           : hotsStats.benarHots;
       const totalHots =
-        matched && typeof matched.totalHots === 'number' && Number.isFinite(matched.totalHots)
+        hasStoredAnswers && soalList.length > 0
+          ? hotsStats.totalHots
+          : matched && typeof matched.totalHots === 'number' && Number.isFinite(matched.totalHots)
           ? matched.totalHots
           : hotsStats.totalHots;
       const durasiDetik = matched

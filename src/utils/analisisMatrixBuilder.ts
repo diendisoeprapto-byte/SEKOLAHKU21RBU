@@ -150,7 +150,7 @@ export function buildDynamicItemMatrix(params: BuildDynamicMatrixParams): Dynami
   const columns: MatrixQuestionColumn[] = questions.map((q, idx) => {
     const tipeKey = String(q.tipe || 'pg').toLowerCase();
     const tipeLabel = TIPE_LABEL_MAP[tipeKey] || tipeKey.toUpperCase();
-    const bobot = Number.isFinite(Number(q.bobot)) && Number(q.bobot) > 0 ? Number(q.bobot) : 1;
+    const bobot = Number.isFinite(Number(q.bobot)) && Number(q.bobot) > 0 ? Number(q.bobot) : 10;
     const rawPrompt = stripQuestionTags(q.pertanyaan || '') || `Butir Soal ${idx + 1}`;
     const promptSnippet = rawPrompt.length > 80 ? `${rawPrompt.slice(0, 77)}...` : rawPrompt;
     return {

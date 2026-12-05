@@ -1,11 +1,12 @@
-import { collection, doc, getDocs, serverTimestamp, writeBatch } from 'firebase/firestore';
+import { collection, doc, getDocs, query, serverTimestamp, where, writeBatch } from 'firebase/firestore';
 import {
   ActiveUser,
   CBTExam,
   CBTExamResult,
+  CBTQuestion,
   TKAQuestion,
 } from '../types';
-import { db, guardReadOnlyFirestore } from './firebase';
+import { db, guardReadOnlyFirestore, isCurrentSessionReadOnly } from './firebase';
 import { isEndiSoepraptoUser } from './sarahAttachments';
 import { calculateTotalExamScore, evaluateStudentAnswer } from './scoreEvaluator';
 import { computeExamHotsStats } from './examRanking';
@@ -20,6 +21,7 @@ import {
   fetchExamAnswerKeysFromFirestore,
   mergeQuestionsWithAnswerKeys,
   resolveBuiltInSampleExamKeys,
+  SeparatedAnswerKeyEntry,
 } from './examAnswerKeyFirestore';
 
 export const ALL_TKA_MAPEL_KEYS: TKAMapelScoreKey[] = [
@@ -40,9 +42,11 @@ import {
   extractBaseTkaPaket,
   getActiveFilters,
   getStoredAssessments,
+  getStoredCBTExams,
   getStoredCBTResults,
   getStoredExamResultsResetMeta,
   getStoredSubjectsForClass,
+  getStoredTKAQuestions,
   getStoredTKAResults,
   getStoredTKASubmissions,
   isTkaResultEntry,
@@ -59,6 +63,7 @@ import {
 import { clearStudentExamDraft } from './examDraft';
 import {
   buildHasilUjianDocId,
+  HasilUjianRecord,
   removeLocalHasilUjianCacheEntries,
 } from './sarahExamAccess';
 import { pushAllDataToCloud } from './cloudSync';
@@ -97,41 +102,210 @@ const slugifyExamPart = (v: string): string =>
     .replace(/[^a-z0-9]+/g, '_')
     .replace(/^_+|_+$/g, '');
 
+const extractSubPaketFromJudul = (judul?: string): string => {
+  const m = String(judul || '').match(/\(([^)]+)\)\s*$/);
+  return m ? m[1].trim().toLowerCase() : '';
+};
+
+const extractGradeNumber = (cls?: string): string => {
+  const m = String(cls || '').match(/([1-6])/);
+  return m ? m[1] : '';
+};
+
 const matchCbtExamForResult = (
   res: CBTExamResult,
   exams: CBTExam[]
 ): CBTExam | undefined => {
-  const byId = exams.find((ex) => ex.id === res.examId && Array.isArray(ex.soalList) && ex.soalList.length > 0);
+  const byId = exams.find(
+    (ex) => ex.id === res.examId && Array.isArray(ex.soalList) && ex.soalList.length > 0
+  );
   if (byId) return byId;
 
   const mapelLower = String(res.mapel || '').trim().toLowerCase();
-  const paketLower = String(res.paketName || res.judul || '').trim().toLowerCase();
+  const paketLower = String(res.paketName || '').trim().toLowerCase();
+  const judulLower = String(res.judul || '').trim().toLowerCase();
+  const subPaketLower = extractSubPaketFromJudul(res.judul);
   const kelasLower = String(res.kelas || '').trim().toLowerCase();
+  const gradeNum = extractGradeNumber(res.kelas);
 
-  const candidates = exams.filter((ex) => {
-    if (!Array.isArray(ex.soalList) || ex.soalList.length === 0) return false;
+  let bestExam: CBTExam | undefined;
+  let bestScore = -1;
+
+  exams.forEach((ex) => {
+    if (!Array.isArray(ex.soalList) || ex.soalList.length === 0) return;
     const exMapel = String(ex.mapel || '').trim().toLowerCase();
     const mapelOk =
       !mapelLower ||
       exMapel === mapelLower ||
       exMapel.includes(mapelLower) ||
       mapelLower.includes(exMapel);
-    if (!mapelOk) return false;
-    if (!paketLower) return true;
-    const exPaket = String(ex.paketName || ex.subPaket || ex.judul || '').trim().toLowerCase();
-    return (
-      exPaket === paketLower ||
-      exPaket.includes(paketLower) ||
-      paketLower.includes(exPaket)
-    );
+    if (!mapelOk) return;
+
+    const exPaket = String(ex.paketName || '').trim().toLowerCase();
+    const exSubPaket = String(ex.subPaket || '').trim().toLowerCase();
+    const exJudul = String(ex.judul || '').trim().toLowerCase();
+
+    if (paketLower) {
+      const paketMatch =
+        exPaket === paketLower ||
+        exJudul.includes(paketLower) ||
+        paketLower.includes(exPaket) ||
+        (exSubPaket && paketLower.includes(exSubPaket));
+      if (!paketMatch) return;
+    }
+
+    let score = 0;
+    if (ex.id === res.examId) score += 100;
+    if (exMapel === mapelLower) score += 35;
+    if (paketLower && exPaket === paketLower) score += 30;
+    if (judulLower && exJudul === judulLower) score += 45;
+    if (subPaketLower && exSubPaket && subPaketLower === exSubPaket) score += 40;
+    if (subPaketLower && exSubPaket && subPaketLower !== exSubPaket) score -= 25;
+
+    const exKelas = String(ex.kelas || '').trim().toLowerCase();
+    if (kelasLower && exKelas === kelasLower) {
+      score += 25;
+    } else if (gradeNum && extractGradeNumber(ex.kelas) === gradeNum) {
+      score += 12;
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestExam = ex;
+    }
   });
 
-  if (candidates.length === 0) return undefined;
-  return (
-    candidates.find((c) => String(c.kelas || '').trim().toLowerCase() === kelasLower) ||
-    candidates[0]
-  );
+  return bestExam;
 };
+
+function mergeQuestionsPreferInlineKeys<T extends CBTQuestion>(
+  questions: T[],
+  keyMap?: Record<string, SeparatedAnswerKeyEntry> | null
+): T[] {
+  const fromSep = mergeQuestionsWithAnswerKeys(questions, keyMap);
+  return questions.map((q, idx) => {
+    const mergedSep = fromSep[idx] || q;
+    const hasInlineKey =
+      (Array.isArray(q.kunciJawaban) && q.kunciJawaban.length > 0) ||
+      (typeof q.kunciJawaban === 'string' && q.kunciJawaban.trim() !== '');
+    const hasInlineBs =
+      q.tipe === 'benar_salah' &&
+      Array.isArray(q.benarSalahItems) &&
+      q.benarSalahItems.some((it) => String(it?.kunci || '').trim() !== '');
+    const hasInlineMatch =
+      q.tipe === 'menjodohkan' &&
+      Boolean(q.menjodohkanData?.pasangan && Object.keys(q.menjodohkanData.pasangan).length > 0);
+    const isLikelyStripped = Number(q.bobot) === 0 && !hasInlineKey && !hasInlineBs && !hasInlineMatch;
+
+    if (isLikelyStripped) {
+      return mergedSep;
+    }
+
+    return {
+      ...mergedSep,
+      ...q,
+      kunciJawaban: hasInlineKey ? q.kunciJawaban : mergedSep.kunciJawaban,
+      bobot: Number(q.bobot) > 0 ? Number(q.bobot) : mergedSep.bobot,
+      ...(q.tipe === 'benar_salah' && hasInlineBs
+        ? { benarSalahItems: q.benarSalahItems }
+        : {}),
+      ...(q.tipe === 'menjodohkan' && hasInlineMatch
+        ? { menjodohkanData: q.menjodohkanData }
+        : {}),
+    };
+  });
+}
+
+function buildHasilUjianSummaryForQuestions(
+  questions: CBTQuestion[],
+  answers: Record<string, any>
+): { noBetul: number[]; noSalah: number[] } {
+  const noBetul: number[] = [];
+  const noSalah: number[] = [];
+  questions.forEach((q, idx) => {
+    const res = evaluateStudentAnswer(q, answers?.[q.id]);
+    if (res.isCorrect) {
+      noBetul.push(idx + 1);
+    } else {
+      noSalah.push(idx + 1);
+    }
+  });
+  return { noBetul, noSalah };
+}
+
+function syncRecalculatedTkaResultsCache(params: {
+  updatedSubs: TKASubmissionItem[];
+  recalculatedMapelsBySubId: Map<string, Set<TKAMapelScoreKey>>;
+}): void {
+  const { updatedSubs, recalculatedMapelsBySubId } = params;
+  if (updatedSubs.length === 0) return;
+
+  const findMatchedSub = (r: CBTExamResult): TKASubmissionItem | undefined => {
+    const rPaket = extractBaseTkaPaket(r.paketName || r.judul || '').toLowerCase();
+    return updatedSubs.find((s) => {
+      const sPaket = (s.paketDasar || extractBaseTkaPaket(s.paket)).toLowerCase();
+      const studentMatch =
+        (r.studentId && s.studentId === r.studentId) ||
+        (r.nisn && s.nisn && r.nisn === s.nisn);
+      return studentMatch && (!rPaket || sPaket === rPaket);
+    });
+  };
+
+  try {
+    const tkaRes = getStoredTKAResults();
+    let tkaResChanged = false;
+    const nextTkaRes = tkaRes.map((r) => {
+      const sub = findMatchedSub(r);
+      if (!sub) return r;
+      const mKey = normalizeTkaMapelKey(r.mapel || '');
+      const allowed = recalculatedMapelsBySubId.get(sub.id);
+      if (allowed && !allowed.has(mKey)) return r;
+      const newNilai = Number(sub.scoresPerMapel?.[mKey] ?? r.nilai);
+      const hots = (sub as any).hotsByMapel?.[mKey];
+      tkaResChanged = true;
+      return {
+        ...r,
+        nilai: newNilai,
+        skor: newNilai,
+        ...(hots ? { benarHots: hots.benar, totalHots: hots.total } : {}),
+        updatedAt: sub.updatedAt || new Date().toISOString(),
+      };
+    });
+    if (tkaResChanged) {
+      saveStoredTKAResults(nextTkaRes);
+    }
+  } catch {
+    // Non-critical cache sync
+  }
+
+  try {
+    const cbtRes = getStoredCBTResults();
+    let cbtChanged = false;
+    const nextCbtRes = cbtRes.map((r) => {
+      if (!isTkaResultEntry(r)) return r;
+      const sub = findMatchedSub(r);
+      if (!sub) return r;
+      const mKey = normalizeTkaMapelKey(r.mapel || '');
+      const allowed = recalculatedMapelsBySubId.get(sub.id);
+      if (allowed && !allowed.has(mKey)) return r;
+      const newNilai = Number(sub.scoresPerMapel?.[mKey] ?? r.nilai);
+      const hots = (sub as any).hotsByMapel?.[mKey];
+      cbtChanged = true;
+      return {
+        ...r,
+        nilai: newNilai,
+        skor: newNilai,
+        ...(hots ? { benarHots: hots.benar, totalHots: hots.total } : {}),
+        updatedAt: sub.updatedAt || new Date().toISOString(),
+      };
+    });
+    if (cbtChanged) {
+      saveStoredCBTResults(nextCbtRes);
+    }
+  } catch {
+    // Non-critical cache sync
+  }
+}
 
 const syncCbtScoresToAssessments = (entries: CBTExamResult[]): void => {
   if (entries.length === 0) return;
@@ -231,6 +405,7 @@ export async function unlockAndRecalculateCbtResults(params: {
 
   const { byExamId, flatByQuestionId } = await fetchAllExamAnswerKeysForTenant();
   const updatedByKey = new Map<string, CBTExamResult>();
+  const hasilUpdates: Array<{ docId: string; payload: HasilUjianRecord }> = [];
 
   for (const res of targets) {
     const docId = buildCbtResultDocId(res.examId, res.nisn || res.studentId);
@@ -257,7 +432,7 @@ export async function unlockAndRecalculateCbtResults(params: {
         (await fetchExamAnswerKeysFromFirestore(linkedExam.id)) ||
         resolveBuiltInSampleExamKeys(linkedExam.id) ||
         flatByQuestionId;
-      const mergedSoalList = mergeQuestionsWithAnswerKeys(linkedExam.soalList, keyMap);
+      const mergedSoalList = mergeQuestionsPreferInlineKeys(linkedExam.soalList, keyMap);
       const calc = calculateTotalExamScore(mergedSoalList, res.jawabanSiswa);
       const { benarHots, totalHots } = computeExamHotsStats(
         mergedSoalList,
@@ -271,6 +446,35 @@ export async function unlockAndRecalculateCbtResults(params: {
         benarHots,
         totalHots,
       };
+
+      const { noBetul, noSalah } = buildHasilUjianSummaryForQuestions(
+        mergedSoalList,
+        res.jawabanSiswa
+      );
+      const hasilId = buildHasilUjianDocId(res.nisn || res.studentId, res.examId || linkedExam.id);
+      hasilUpdates.push({
+        docId: hasilId,
+        payload: {
+          id: hasilId,
+          nisn: String(res.nisn || res.studentId || '').trim(),
+          id_ujian: String(res.examId || linkedExam.id),
+          studentId: String(res.studentId || ''),
+          nama_siswa: String(res.studentName || 'Siswa'),
+          kelas: String(res.kelas || linkedExam.kelas || ''),
+          category: 'cbt',
+          mapel: String(res.mapel || linkedExam.mapel || ''),
+          paketName: String(res.paketName || linkedExam.paketName || ''),
+          judul: String(res.judul || linkedExam.judul || ''),
+          status: 'selesai',
+          skor: calc.finalScore,
+          total_soal: mergedSoalList.length,
+          no_soal_betul: noBetul,
+          no_soal_salah: noSalah,
+          jawaban_siswa: res.jawabanSiswa,
+          waktu_selesai: String(res.waktuSelesai || new Date().toLocaleTimeString('id-ID')),
+          updatedAt: nowIso,
+        },
+      });
       recalculatedCount++;
     } else {
       skippedNoAnswersCount++;
@@ -299,6 +503,22 @@ export async function unlockAndRecalculateCbtResults(params: {
     }
   }
 
+  for (const chunk of chunkArray(hasilUpdates, 300)) {
+    try {
+      const batch = writeBatch(db);
+      chunk.forEach(({ docId, payload }) => {
+        batch.set(
+          doc(db, 'hasil_ujian', docId),
+          stripUndefined({ ...payload, serverTime: serverTimestamp() }),
+          { merge: true }
+        );
+      });
+      await batch.commit();
+    } catch (err) {
+      console.warn('[examScoreUnlock] Batch update hasil_ujian CBT warning:', err);
+    }
+  }
+
   // Sync local storage & state
   const currentAll = getStoredCBTResults();
   const mergedAll = currentAll.map((item) => {
@@ -307,6 +527,7 @@ export async function unlockAndRecalculateCbtResults(params: {
     return updatedByKey.get(docId) || item;
   });
 
+  markCurrentRecalcSignature();
   saveStoredCBTResults(mergedAll);
   syncCbtScoresToAssessments(Array.from(updatedByKey.values()));
   notifyStorageMutation('sekolahku-cbt-results-updated');
@@ -538,6 +759,8 @@ export async function unlockAndRecalculateTkaSubmissions(params: {
   let recalculatedCount = 0;
   let skippedNoAnswersCount = 0;
   const updatedMap = new Map<string, TKASubmissionItem>();
+  const recalculatedMapelsBySubId = new Map<string, Set<TKAMapelScoreKey>>();
+  const hasilUpdates: Array<{ docId: string; payload: HasilUjianRecord }> = [];
 
   targets.forEach((sub) => {
     const basePaket = sub.paketDasar || extractBaseTkaPaket(sub.paket);
@@ -562,6 +785,8 @@ export async function unlockAndRecalculateTkaSubmissions(params: {
     };
 
     let subHadRecalculation = false;
+    const docId = makeSubmissionDocId(sub.studentId, basePaket, sub.id);
+    const subRecalcMapels = new Set<TKAMapelScoreKey>();
 
     ALL_TKA_MAPEL_KEYS.forEach((mKey) => {
       if (filterMapelSet && !filterMapelSet.has(mKey)) return;
@@ -583,7 +808,7 @@ export async function unlockAndRecalculateTkaSubmissions(params: {
       const tkaExamIdNorm = buildTkaExamDocId(basePaket, mKey);
       const keyMap =
         tkaKeysByExamId[tkaExamId] || tkaKeysByExamId[tkaExamIdNorm] || flatTkaKeys;
-      const mergedMapelQs = mergeQuestionsWithAnswerKeys(mapelQs, keyMap);
+      const mergedMapelQs = mergeQuestionsPreferInlineKeys(mapelQs, keyMap);
 
       const calc = calculateTotalExamScore(mergedMapelQs, answers);
       const hots = computeExamHotsStats(
@@ -601,10 +826,39 @@ export async function unlockAndRecalculateTkaSubmissions(params: {
         sumberNilai: 'UJIAN_TKA',
       };
       subHadRecalculation = true;
+      subRecalcMapels.add(mKey);
+
+      const { noBetul, noSalah } = buildHasilUjianSummaryForQuestions(mergedMapelQs, answers);
+      const idUjian = `tka_live_${slugifyExamPart(basePaket)}_${slugifyExamPart(mKey)}`;
+      const hasilId = buildHasilUjianDocId(sub.nisn || sub.studentId, idUjian);
+      hasilUpdates.push({
+        docId: hasilId,
+        payload: {
+          id: hasilId,
+          nisn: String(sub.nisn || sub.studentId || '').trim(),
+          id_ujian: idUjian,
+          studentId: String(sub.studentId || ''),
+          nama_siswa: String(sub.studentName || 'Siswa'),
+          kelas: String(sub.kelas || ''),
+          category: 'tka',
+          mapel: mKey,
+          paketName: basePaket,
+          judul: `${basePaket} - ${mKey}`,
+          status: 'selesai',
+          skor: calc.finalScore,
+          total_soal: mergedMapelQs.length,
+          no_soal_betul: noBetul,
+          no_soal_salah: noSalah,
+          jawaban_siswa: answers,
+          waktu_selesai: new Date().toLocaleTimeString('id-ID'),
+          updatedAt: nowIso,
+        },
+      });
     });
 
     if (subHadRecalculation) {
       recalculatedCount++;
+      recalculatedMapelsBySubId.set(docId, subRecalcMapels);
     } else {
       skippedNoAnswersCount++;
     }
@@ -634,7 +888,6 @@ export async function unlockAndRecalculateTkaSubmissions(params: {
       ? Object.values(nextHotsByMapel).reduce((acc, v) => acc + (Number(v?.total) || 0), 0)
       : Number(sub.totalHots || 0);
 
-    const docId = makeSubmissionDocId(sub.studentId, basePaket, sub.id);
     const updatedSub: TKASubmissionItem = {
       ...sub,
       id: docId,
@@ -678,13 +931,34 @@ export async function unlockAndRecalculateTkaSubmissions(params: {
     }
   }
 
+  for (const chunk of chunkArray(hasilUpdates, 300)) {
+    try {
+      const batch = writeBatch(db);
+      chunk.forEach(({ docId, payload }) => {
+        batch.set(
+          doc(db, 'hasil_ujian', docId),
+          stripUndefined({ ...payload, serverTime: serverTimestamp() }),
+          { merge: true }
+        );
+      });
+      await batch.commit();
+    } catch (err) {
+      console.warn('[examScoreUnlock] Batch update hasil_ujian TKA warning:', err);
+    }
+  }
+
   const currentSubs = getStoredTKASubmissions();
   const mergedSubs = currentSubs.map((s) => {
     const basePaket = s.paketDasar || extractBaseTkaPaket(s.paket);
     const docId = makeSubmissionDocId(s.studentId, basePaket, s.id);
     return updatedMap.get(s.id) || updatedMap.get(docId) || s;
   });
+  markCurrentRecalcSignature();
   saveStoredTKASubmissions(mergedSubs);
+  syncRecalculatedTkaResultsCache({
+    updatedSubs: Array.from(updatedMap.values()),
+    recalculatedMapelsBySubId,
+  });
 
   return {
     updatedAllSubmissions: mergedSubs,
@@ -1023,6 +1297,616 @@ export async function unlockAndDeleteTkaForReexam(params: {
   pushAllDataToCloud({ examResultsResetMeta: getStoredExamResultsResetMeta() }, unlockedBy);
   notifyStorageMutation('sekolahku-exam-results-updated');
   return remainingSubs;
+}
+
+const SCORING_ENGINE_RECALC_VERSION = 'v6.0_eval_fix_20261205';
+const AUTO_RECALC_SIGNATURE_KEY = 'serbu21_auto_recalc_sig_v1';
+
+let autoRecalcInFlightPromise: Promise<{
+  recalculatedCbtCount: number;
+  recalculatedTkaCount: number;
+  skipped: boolean;
+}> | null = null;
+let autoRecalcPendingForce = false;
+
+const hashStringDjb2 = (input: string): string => {
+  let h = 5381;
+  for (let i = 0; i < input.length; i++) {
+    h = ((h << 5) + h + input.charCodeAt(i)) >>> 0;
+  }
+  return h.toString(36);
+};
+
+const computeQuestionBankDigest = (questions: Partial<CBTQuestion>[]): string => {
+  const parts = (questions || []).map((q) => {
+    const bs = Array.isArray(q.benarSalahItems)
+      ? q.benarSalahItems.map((it) => `${it?.id || ''}:${it?.kunci || ''}`).join(',')
+      : '';
+    const mj = q.menjodohkanData?.pasangan
+      ? Object.entries(q.menjodohkanData.pasangan)
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([k, v]) => `${k}=${v}`)
+          .join(',')
+      : '';
+    const kj = Array.isArray(q.kunciJawaban) ? q.kunciJawaban.join('|') : String(q.kunciJawaban || '');
+    const opsiStr = Array.isArray(q.opsi) ? q.opsi.join('~') : '';
+    return `${q.id || ''}|${q.tipe || ''}|${q.tingkatKesulitan || ''}|${q.bobot || 0}|${kj}|${bs}|${mj}|${opsiStr}`;
+  });
+  return `${parts.length}_${hashStringDjb2(parts.join('||'))}`;
+};
+
+const computeAutoRecalcSignature = (params: {
+  exams: CBTExam[];
+  tkaQuestions: TKAQuestion[];
+  cbtResults: CBTExamResult[];
+  tkaSubmissions: TKASubmissionItem[];
+}): string => {
+  const cbtExamsDigest = params.exams
+    .map((ex) => `${ex.id}:${ex.mapel}:${ex.paketName}:${ex.subPaket || ''}:${computeQuestionBankDigest(ex.soalList || [])}`)
+    .join(';');
+  const tkaQsDigest = computeQuestionBankDigest(params.tkaQuestions);
+  const nonTkaCbt = params.cbtResults.filter((r) => !isTkaResultEntry(r));
+  const cbtResDigest = nonTkaCbt
+    .map((r) => {
+      const ansLen = r.jawabanSiswa && typeof r.jawabanSiswa === 'object' ? Object.keys(r.jawabanSiswa).length : 0;
+      return `${r.examId}:${r.studentId}:${ansLen}:${r.nilai}:${r.skor}:${r.benarHots ?? ''}:${r.totalHots ?? ''}:${(r as any).sumberNilai || ''}`;
+    })
+    .join(';');
+  const tkaSubDigest = params.tkaSubmissions
+    .map((s) => {
+      const ansLen = s.answers && typeof s.answers === 'object' ? Object.keys(s.answers).length : 0;
+      return `${s.id}:${ansLen}:${s.skorTotal}:${s.benarHots ?? ''}:${s.totalHots ?? ''}:${s.sumberNilai || ''}:${Object.keys(s.lockedMapels || {}).length}`;
+    })
+    .join(';');
+
+  return `${SCORING_ENGINE_RECALC_VERSION}__${hashStringDjb2(cbtExamsDigest)}__${tkaQsDigest}__${nonTkaCbt.length}_${hashStringDjb2(cbtResDigest)}__${params.tkaSubmissions.length}_${hashStringDjb2(tkaSubDigest)}`;
+};
+
+const markCurrentRecalcSignature = (override?: {
+  exams?: CBTExam[];
+  tkaQuestions?: TKAQuestion[];
+  cbtResults?: CBTExamResult[];
+  tkaSubmissions?: TKASubmissionItem[];
+}): void => {
+  if (typeof window === 'undefined') return;
+  try {
+    const sig = computeAutoRecalcSignature({
+      exams: override?.exams ?? getStoredCBTExams(),
+      tkaQuestions: override?.tkaQuestions ?? getStoredTKAQuestions(),
+      cbtResults: override?.cbtResults ?? getStoredCBTResults(),
+      tkaSubmissions: override?.tkaSubmissions ?? getStoredTKASubmissions(),
+    });
+    window.localStorage.setItem(AUTO_RECALC_SIGNATURE_KEY, sig);
+  } catch {
+    // ignore storage errors
+  }
+};
+
+export function invalidateAutoRecalculateCache(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(AUTO_RECALC_SIGNATURE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Proses hitung ulang otomatis untuk seluruh tes CBT & TKA yang sudah masuk
+ * setiap kali logika penilaian diperbarui, soal/kunci diedit, atau data baru masuk.
+ * - Hanya dijalankan pada sesi staf (Admin/Guru/Kepsek) agar akun siswa/read-only aman.
+ * - Tidak pernah menimpa nilai input manual (`INPUT_MANUAL` / tanpa jawaban tersimpan).
+ * - Hanya menyimpan & menulis ke Firestore apabila ada skor/HOTS yang benar-benar berubah.
+ */
+export async function autoRecalculateAllSubmittedTests(params?: {
+  activeUser?: Pick<ActiveUser, 'role' | 'username' | 'name'> | null;
+  exams?: CBTExam[];
+  tkaQuestions?: TKAQuestion[];
+  force?: boolean;
+}): Promise<{
+  recalculatedCbtCount: number;
+  recalculatedTkaCount: number;
+  skipped: boolean;
+}> {
+  const role = params?.activeUser?.role;
+  if (!params?.activeUser || role === 'siswa' || isCurrentSessionReadOnly()) {
+    return { recalculatedCbtCount: 0, recalculatedTkaCount: 0, skipped: true };
+  }
+
+  if (autoRecalcInFlightPromise) {
+    if (params?.force) autoRecalcPendingForce = true;
+    return autoRecalcInFlightPromise;
+  }
+
+  const run = async (): Promise<{
+    recalculatedCbtCount: number;
+    recalculatedTkaCount: number;
+    skipped: boolean;
+  }> => {
+    const exams = params?.exams ?? getStoredCBTExams();
+    const tkaQuestions = params?.tkaQuestions ?? getStoredTKAQuestions();
+    const allCbtStored = getStoredCBTResults();
+    const allTkaSubs = getStoredTKASubmissions();
+
+    const sig = computeAutoRecalcSignature({
+      exams,
+      tkaQuestions,
+      cbtResults: allCbtStored,
+      tkaSubmissions: allTkaSubs,
+    });
+
+    if (!params?.force && typeof window !== 'undefined') {
+      try {
+        if (window.localStorage.getItem(AUTO_RECALC_SIGNATURE_KEY) === sig) {
+          return { recalculatedCbtCount: 0, recalculatedTkaCount: 0, skipped: true };
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    const nonTkaCbtWithAnswers = allCbtStored.filter(
+      (r) =>
+        !isTkaResultEntry(r) &&
+        (r as any).sumberNilai !== 'INPUT_MANUAL' &&
+        r.jawabanSiswa &&
+        typeof r.jawabanSiswa === 'object' &&
+        Object.keys(r.jawabanSiswa).length > 0
+    );
+    const tkaSubsWithAnswers = allTkaSubs.filter(
+      (s) => s.answers && typeof s.answers === 'object' && Object.keys(s.answers).length > 0
+    );
+
+    if (nonTkaCbtWithAnswers.length === 0 && tkaSubsWithAnswers.length === 0) {
+      markCurrentRecalcSignature({ exams, tkaQuestions, cbtResults: allCbtStored, tkaSubmissions: allTkaSubs });
+      return { recalculatedCbtCount: 0, recalculatedTkaCount: 0, skipped: true };
+    }
+
+    let byExamId: Record<string, Record<string, SeparatedAnswerKeyEntry>> = {};
+    let flatByQuestionId: Record<string, SeparatedAnswerKeyEntry> = {};
+    try {
+      const fetched = await fetchAllExamAnswerKeysForTenant();
+      byExamId = fetched.byExamId;
+      flatByQuestionId = fetched.flatByQuestionId;
+    } catch {
+      // Fallback to inline & built-in keys
+    }
+
+    const nowIso = new Date().toISOString();
+    const recalculatedBy = params.activeUser?.name || params.activeUser?.username || 'Auto-Hitung Ulang v6.0';
+    const changedCbtMap = new Map<string, CBTExamResult>();
+    const hasilUpdates: Array<{ docId: string; payload: HasilUjianRecord }> = [];
+
+    // 1. Evaluasi Ulang CBT
+    for (const res of nonTkaCbtWithAnswers) {
+      const linkedExam = matchCbtExamForResult(res, exams);
+      if (!linkedExam || !Array.isArray(linkedExam.soalList) || linkedExam.soalList.length === 0) {
+        continue;
+      }
+      const keyMap =
+        byExamId[linkedExam.id] ||
+        resolveBuiltInSampleExamKeys(linkedExam.id) ||
+        flatByQuestionId;
+      const mergedSoalList = mergeQuestionsPreferInlineKeys(linkedExam.soalList, keyMap);
+      const calc = calculateTotalExamScore(mergedSoalList, res.jawabanSiswa);
+      const { benarHots, totalHots } = computeExamHotsStats(
+        mergedSoalList,
+        res.jawabanSiswa,
+        (q, ans) => evaluateStudentAnswer(q, ans).isCorrect
+      );
+
+      const oldNilai = Number(res.nilai ?? 0);
+      const oldSkor = Number(res.skor ?? 0);
+      const oldBenarHots = typeof res.benarHots === 'number' ? res.benarHots : -1;
+      const oldTotalHots = typeof res.totalHots === 'number' ? res.totalHots : -1;
+
+      const changed =
+        Math.abs(calc.finalScore - oldNilai) >= 0.5 ||
+        Math.abs(calc.rawScore - oldSkor) > 0.05 ||
+        benarHots !== oldBenarHots ||
+        totalHots !== oldTotalHots;
+
+      if (!changed) continue;
+
+      const docId = buildCbtResultDocId(res.examId, res.nisn || res.studentId);
+      const nextRes: CBTExamResult = {
+        ...res,
+        skor: calc.rawScore,
+        nilai: calc.finalScore,
+        benarHots,
+        totalHots,
+        recalculatedAt: nowIso,
+        unlockedAndRecalculatedBy: recalculatedBy,
+        updatedAt: nowIso,
+      };
+      changedCbtMap.set(docId, nextRes);
+
+      const { noBetul, noSalah } = buildHasilUjianSummaryForQuestions(
+        mergedSoalList,
+        res.jawabanSiswa
+      );
+      const hasilId = buildHasilUjianDocId(res.nisn || res.studentId, res.examId || linkedExam.id);
+      hasilUpdates.push({
+        docId: hasilId,
+        payload: {
+          id: hasilId,
+          nisn: String(res.nisn || res.studentId || '').trim(),
+          id_ujian: String(res.examId || linkedExam.id),
+          studentId: String(res.studentId || ''),
+          nama_siswa: String(res.studentName || 'Siswa'),
+          kelas: String(res.kelas || linkedExam.kelas || ''),
+          category: 'cbt',
+          mapel: String(res.mapel || linkedExam.mapel || ''),
+          paketName: String(res.paketName || linkedExam.paketName || ''),
+          judul: String(res.judul || linkedExam.judul || ''),
+          status: 'selesai',
+          skor: calc.finalScore,
+          total_soal: mergedSoalList.length,
+          no_soal_betul: noBetul,
+          no_soal_salah: noSalah,
+          jawaban_siswa: res.jawabanSiswa,
+          waktu_selesai: String(res.waktuSelesai || new Date().toLocaleTimeString('id-ID')),
+          updatedAt: nowIso,
+        },
+      });
+    }
+
+    // 2. Evaluasi Ulang TKA
+    const changedTkaMap = new Map<string, TKASubmissionItem>();
+    const recalculatedMapelsBySubId = new Map<string, Set<TKAMapelScoreKey>>();
+
+    for (const sub of tkaSubsWithAnswers) {
+      const basePaket = sub.paketDasar || extractBaseTkaPaket(sub.paket);
+      const answers = sub.answers || {};
+      const nextScores = {
+        'Bahasa Indonesia': Number(sub.scoresPerMapel?.['Bahasa Indonesia'] ?? 0),
+        'Matematika': Number(sub.scoresPerMapel?.['Matematika'] ?? 0),
+        'IPAS': Number(sub.scoresPerMapel?.['IPAS'] ?? 0),
+        'Bahasa Inggris': Number(sub.scoresPerMapel?.['Bahasa Inggris'] ?? 0),
+        'Koding dan Kecerdasan Artifisial (KKA)': Number(
+          sub.scoresPerMapel?.['Koding dan Kecerdasan Artifisial (KKA)'] ?? 0
+        ),
+      };
+      const nextLockedMapels: NonNullable<TKASubmissionItem['lockedMapels']> = {
+        ...(sub.lockedMapels || {}),
+      };
+      const nextCompletedSet = new Set<string>(
+        Array.isArray(sub.completedMapels) ? sub.completedMapels : []
+      );
+      const nextHotsByMapel: Record<string, { benar: number; total: number }> = {
+        ...((sub as any).hotsByMapel || {}),
+      };
+
+      const docId = makeSubmissionDocId(sub.studentId, basePaket, sub.id);
+      const subRecalcMapels = new Set<TKAMapelScoreKey>();
+      let mapelValueChanged = false;
+      const pendingHasilForSub: Array<{ docId: string; payload: HasilUjianRecord }> = [];
+
+      ALL_TKA_MAPEL_KEYS.forEach((mKey) => {
+        const mapelQs = getTkaQuestionsForPaketAndMapel(tkaQuestions, basePaket, mKey);
+        if (mapelQs.length === 0) return;
+
+        const hasMapelAnswers = mapelQs.some((q) => {
+          const val = answers[q.id];
+          if (val === undefined || val === null) return false;
+          if (typeof val === 'string') return val.trim() !== '';
+          if (Array.isArray(val)) return val.length > 0;
+          if (typeof val === 'object') return Object.keys(val).length > 0;
+          return true;
+        });
+        if (!hasMapelAnswers) return;
+
+        // Hormati nilai manual guru atau mapel yang sengaja dibuka untuk edit manual
+        const isExplicitLockedTka = sub.lockedMapels?.[mKey]?.sumberNilai === 'UJIAN_TKA';
+        const isUnlockedForManual = Boolean(sub.unlockedAt) && !sub.lockedMapels?.[mKey];
+        const isPureManual = sub.sumberNilai === 'INPUT_MANUAL' && !isExplicitLockedTka;
+        if (isUnlockedForManual || isPureManual) return;
+
+        const tkaExamId = buildTkaExamDocId(basePaket, mapelQs[0]?.mapel || mKey);
+        const tkaExamIdNorm = buildTkaExamDocId(basePaket, mKey);
+        const keyMap =
+          byExamId[tkaExamId] ||
+          byExamId[tkaExamIdNorm] ||
+          tkaKeysByExamIdFallback(byExamId, basePaket, mKey) ||
+          flatByQuestionId;
+        const mergedMapelQs = mergeQuestionsPreferInlineKeys(mapelQs, keyMap);
+
+        const calc = calculateTotalExamScore(mergedMapelQs, answers);
+        const hots = computeExamHotsStats(
+          mergedMapelQs,
+          answers,
+          (q, ans) => evaluateStudentAnswer(q, ans).isCorrect
+        );
+
+        const prevScore = Number(sub.scoresPerMapel?.[mKey] ?? -1);
+        const prevLockedScore = Number(sub.lockedMapels?.[mKey]?.score ?? -1);
+        const prevHots = (sub as any).hotsByMapel?.[mKey];
+        const mapelChanged =
+          Math.abs(calc.finalScore - prevScore) >= 0.5 ||
+          (isExplicitLockedTka && Math.abs(calc.finalScore - prevLockedScore) >= 0.5) ||
+          !prevHots ||
+          prevHots.benar !== hots.benarHots ||
+          prevHots.total !== hots.totalHots;
+
+        nextScores[mKey] = calc.finalScore;
+        nextCompletedSet.add(mKey);
+        nextHotsByMapel[mKey] = { benar: hots.benarHots, total: hots.totalHots };
+        nextLockedMapels[mKey] = {
+          score: calc.finalScore,
+          waktuTerkunci: sub.lockedMapels?.[mKey]?.waktuTerkunci || sub.waktuTerkunci || nowIso,
+          sumberNilai: 'UJIAN_TKA',
+        };
+        subRecalcMapels.add(mKey);
+
+        if (mapelChanged) {
+          mapelValueChanged = true;
+          const { noBetul, noSalah } = buildHasilUjianSummaryForQuestions(mergedMapelQs, answers);
+          const idUjian = `tka_live_${slugifyExamPart(basePaket)}_${slugifyExamPart(mKey)}`;
+          const hasilId = buildHasilUjianDocId(sub.nisn || sub.studentId, idUjian);
+          pendingHasilForSub.push({
+            docId: hasilId,
+            payload: {
+              id: hasilId,
+              nisn: String(sub.nisn || sub.studentId || '').trim(),
+              id_ujian: idUjian,
+              studentId: String(sub.studentId || ''),
+              nama_siswa: String(sub.studentName || 'Siswa'),
+              kelas: String(sub.kelas || ''),
+              category: 'tka',
+              mapel: mKey,
+              paketName: basePaket,
+              judul: `${basePaket} - ${mKey}`,
+              status: 'selesai',
+              skor: calc.finalScore,
+              total_soal: mergedMapelQs.length,
+              no_soal_betul: noBetul,
+              no_soal_salah: noSalah,
+              jawaban_siswa: answers,
+              waktu_selesai: new Date().toLocaleTimeString('id-ID'),
+              updatedAt: nowIso,
+            },
+          });
+        }
+      });
+
+      if (subRecalcMapels.size === 0) continue;
+
+      const completedList = Array.from(nextCompletedSet);
+      const keysForAvg: TKAMapelScoreKey[] =
+        completedList.length > 0
+          ? (completedList.map((m) => normalizeTkaMapelKey(m)) as TKAMapelScoreKey[])
+          : ALL_TKA_MAPEL_KEYS.filter((k) => Number(nextScores[k] || 0) > 0);
+      const uniqueAvgKeys = Array.from(new Set(keysForAvg));
+      const skorTotal =
+        uniqueAvgKeys.length > 0
+          ? Math.round(
+              uniqueAvgKeys.reduce((acc, k) => acc + Number(nextScores[k] || 0), 0) /
+                uniqueAvgKeys.length
+            )
+          : Number(sub.skorTotal || 0);
+      const predikat: 'A' | 'B' | 'C' | 'D' =
+        skorTotal >= 88 ? 'A' : skorTotal >= 78 ? 'B' : skorTotal >= 68 ? 'C' : 'D';
+      const status: 'Tuntas' | 'Remedial' = skorTotal >= 75 ? 'Tuntas' : 'Remedial';
+
+      const hasHotsMap = Object.keys(nextHotsByMapel).length > 0;
+      const benarHots = hasHotsMap
+        ? Object.values(nextHotsByMapel).reduce((acc, v) => acc + (Number(v?.benar) || 0), 0)
+        : Number(sub.benarHots || 0);
+      const totalHots = hasHotsMap
+        ? Object.values(nextHotsByMapel).reduce((acc, v) => acc + (Number(v?.total) || 0), 0)
+        : Number(sub.totalHots || 0);
+
+      const totalsChanged =
+        skorTotal !== Number(sub.skorTotal ?? 0) ||
+        predikat !== sub.predikat ||
+        status !== sub.status ||
+        benarHots !== Number(sub.benarHots ?? -1) ||
+        totalHots !== Number(sub.totalHots ?? -1);
+
+      if (!mapelValueChanged && !totalsChanged) continue;
+
+      const updatedSub: TKASubmissionItem = {
+        ...sub,
+        id: docId,
+        completedMapels: completedList,
+        scoresPerMapel: nextScores,
+        skorTotal,
+        predikat,
+        status,
+        benarHots,
+        totalHots,
+        ...(hasHotsMap ? { hotsByMapel: nextHotsByMapel } : {}),
+        lockedMapels: nextLockedMapels,
+        isLocked: Object.keys(nextLockedMapels).length > 0 || sub.isLocked,
+        isScoreLocked: Object.keys(nextLockedMapels).length > 0 || sub.isLocked,
+        isCompleted: true,
+        hasAttempted: true,
+        recalculatedAt: nowIso,
+        unlockedAndRecalculatedBy: recalculatedBy,
+        updatedAt: nowIso,
+      } as TKASubmissionItem;
+
+      changedTkaMap.set(docId, updatedSub);
+      recalculatedMapelsBySubId.set(docId, subRecalcMapels);
+      hasilUpdates.push(...pendingHasilForSub);
+    }
+
+    // 3. Terapkan pembaruan hanya jika ada yang berubah
+    let mergedAllCbt = allCbtStored;
+    if (changedCbtMap.size > 0) {
+      mergedAllCbt = allCbtStored.map((item) => {
+        if (isTkaResultEntry(item)) return item;
+        const docId = buildCbtResultDocId(item.examId, item.nisn || item.studentId);
+        return changedCbtMap.get(docId) || item;
+      });
+    }
+
+    let mergedAllTka = allTkaSubs;
+    if (changedTkaMap.size > 0) {
+      mergedAllTka = allTkaSubs.map((s) => {
+        const basePaket = s.paketDasar || extractBaseTkaPaket(s.paket);
+        const docId = makeSubmissionDocId(s.studentId, basePaket, s.id);
+        return changedTkaMap.get(s.id) || changedTkaMap.get(docId) || s;
+      });
+    }
+
+    // Simpan signature terbaru SEBELUM memancarkan event agar tidak terjadi loop re-entransi
+    markCurrentRecalcSignature({
+      exams,
+      tkaQuestions,
+      cbtResults: mergedAllCbt,
+      tkaSubmissions: mergedAllTka,
+    });
+
+    if (changedCbtMap.size > 0) {
+      saveStoredCBTResults(mergedAllCbt);
+      syncCbtScoresToAssessments(Array.from(changedCbtMap.values()));
+
+      for (const chunk of chunkArray(Array.from(changedCbtMap.entries()), 300)) {
+        try {
+          const batch = writeBatch(db);
+          chunk.forEach(([docId, item]) => {
+            batch.set(
+              doc(db, CBT_RESULTS_COLLECTION, docId),
+              stripUndefined({ ...item, docId, statusPengerjaan: 'selesai', serverTime: serverTimestamp() }),
+              { merge: true }
+            );
+          });
+          await batch.commit();
+        } catch (err) {
+          console.warn('[autoRecalculate] Batch update CBT warning:', err);
+        }
+      }
+    }
+
+    if (changedTkaMap.size > 0) {
+      saveStoredTKASubmissions(mergedAllTka);
+      syncRecalculatedTkaResultsCache({
+        updatedSubs: Array.from(changedTkaMap.values()),
+        recalculatedMapelsBySubId,
+      });
+
+      for (const chunk of chunkArray(Array.from(changedTkaMap.entries()), 250)) {
+        try {
+          const batch = writeBatch(db);
+          chunk.forEach(([docId, item]) => {
+            batch.set(
+              doc(db, TKA_SUBMISSIONS_COLLECTION, docId),
+              stripUndefined({ ...item, serverTime: serverTimestamp() })
+            );
+          });
+          await batch.commit();
+        } catch (err) {
+          console.warn('[autoRecalculate] Batch update TKA submissions warning:', err);
+        }
+      }
+
+      // Sinkronkan juga dokumen mirror `cbt_results` kategori TKA bila ada
+      try {
+        const changedSubs = Array.from(changedTkaMap.values());
+        const tkaMirrorSnap = await getDocs(
+          query(collection(db, CBT_RESULTS_COLLECTION), where('category', '==', 'tka'))
+        );
+        const mirrorUpdates: Array<{ docId: string; payload: Record<string, any> }> = [];
+        tkaMirrorSnap.forEach((docSnap) => {
+          const d = docSnap.data() as any;
+          const dPaket = extractBaseTkaPaket(d.paketName || d.judul || '').toLowerCase();
+          const matchedSub = changedSubs.find((s) => {
+            const sPaket = (s.paketDasar || extractBaseTkaPaket(s.paket)).toLowerCase();
+            const studentOk =
+              (d.studentId && s.studentId === d.studentId) ||
+              (d.nisn && s.nisn && d.nisn === s.nisn);
+            return studentOk && (!dPaket || sPaket === dPaket);
+          });
+          if (!matchedSub) return;
+          const mKey = normalizeTkaMapelKey(d.mapel || '');
+          const allowed = recalculatedMapelsBySubId.get(matchedSub.id);
+          if (allowed && !allowed.has(mKey)) return;
+          const newNilai = Number(matchedSub.scoresPerMapel?.[mKey] ?? d.nilai);
+          const hots = (matchedSub as any).hotsByMapel?.[mKey];
+          if (
+            Math.abs(newNilai - Number(d.nilai ?? 0)) >= 0.5 ||
+            (hots && (hots.benar !== d.benarHots || hots.total !== d.totalHots))
+          ) {
+            mirrorUpdates.push({
+              docId: docSnap.id,
+              payload: stripUndefined({
+                nilai: newNilai,
+                skor: newNilai,
+                ...(hots ? { benarHots: hots.benar, totalHots: hots.total } : {}),
+                updatedAt: nowIso,
+                serverTime: serverTimestamp(),
+              }),
+            });
+          }
+        });
+        for (const chunk of chunkArray(mirrorUpdates, 300)) {
+          const batch = writeBatch(db);
+          chunk.forEach(({ docId, payload }) => {
+            batch.set(doc(db, CBT_RESULTS_COLLECTION, docId), payload, { merge: true });
+          });
+          await batch.commit();
+        }
+      } catch {
+        // Non-critical TKA mirror sync
+      }
+    }
+
+    if (hasilUpdates.length > 0) {
+      for (const chunk of chunkArray(hasilUpdates, 300)) {
+        try {
+          const batch = writeBatch(db);
+          chunk.forEach(({ docId, payload }) => {
+            batch.set(
+              doc(db, 'hasil_ujian', docId),
+              stripUndefined({ ...payload, serverTime: serverTimestamp() }),
+              { merge: true }
+            );
+          });
+          await batch.commit();
+        } catch (err) {
+          console.warn('[autoRecalculate] Batch update hasil_ujian warning:', err);
+        }
+      }
+    }
+
+    if (changedCbtMap.size > 0 || changedTkaMap.size > 0) {
+      notifyStorageMutation('sekolahku-cbt-results-updated');
+      notifyStorageMutation('sekolahku-exam-results-updated');
+    }
+
+    return {
+      recalculatedCbtCount: changedCbtMap.size,
+      recalculatedTkaCount: changedTkaMap.size,
+      skipped: false,
+    };
+  };
+
+  autoRecalcInFlightPromise = run().finally(() => {
+    autoRecalcInFlightPromise = null;
+    if (autoRecalcPendingForce) {
+      autoRecalcPendingForce = false;
+      void autoRecalculateAllSubmittedTests({
+        activeUser: params?.activeUser,
+        force: true,
+      });
+    }
+  });
+
+  return autoRecalcInFlightPromise;
+}
+
+function tkaKeysByExamIdFallback(
+  byExamId: Record<string, Record<string, SeparatedAnswerKeyEntry>>,
+  basePaket: string,
+  mKey: TKAMapelScoreKey
+): Record<string, SeparatedAnswerKeyEntry> | undefined {
+  const id1 = buildTkaExamDocId(basePaket, mKey);
+  if (byExamId[id1]) return byExamId[id1];
+  const prefix = `tka_live_${slugifyExamPart(basePaket)}_`;
+  const mSlug = slugifyExamPart(mKey);
+  const foundKey = Object.keys(byExamId).find((k) => k.startsWith(prefix) && k.includes(mSlug));
+  return foundKey ? byExamId[foundKey] : undefined;
 }
 
 // Re-export convenience helper

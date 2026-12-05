@@ -23,6 +23,7 @@ import {
   canAccessStudentIncidents,
   canAccessWorkPerformance,
   canAccessBehaviorAssessment,
+  canUseDarkLightMode,
   hasAdminMenuAccess,
   isReadOnlyRole,
 } from './types';
@@ -209,6 +210,7 @@ import {
 import { getLocalTodayStr } from './utils/dateUtils';
 import { ensureFirebaseSessionUser } from './utils/authSession';
 import { isEndiSoepraptoUser } from './utils/sarahAttachments';
+import { autoRecalculateAllSubmittedTests } from './utils/examScoreUnlock';
 
 export default function App() {
   // Database States
@@ -317,19 +319,16 @@ export default function App() {
     return () => clearInterval(timer);
   }, []);
 
-  // Sinkronisasi & Penerapan Tema Dinamis Global (localStorage + Firestore schools/{npsn})
-  useEffect(() => {
-    const localOrProfileTheme = profile.dynamicTheme?.enabled
-      ? profile.dynamicTheme
-      : getDynamicThemeLocal(profile.npsn);
-    applyDynamicThemeToDocument(localOrProfileTheme || null);
-  }, [profile.dynamicTheme, profile.npsn]);
-
   useEffect(() => {
     const unsubTheme = subscribeToSchoolDynamicTheme(profile.npsn, (cloudTheme) => {
       const normalized = cloudTheme && cloudTheme.enabled ? cloudTheme : null;
       saveDynamicThemeLocal(normalized, profile.npsn);
-      applyDynamicThemeToDocument(normalized);
+      const allowDarkLight = canUseDarkLightMode(activeUserRef.current);
+      applyDynamicThemeToDocument(
+        normalized,
+        allowDarkLight ? undefined : 'light',
+        { persistMode: allowDarkLight }
+      );
       setProfile((prev) => {
         const prevStr = JSON.stringify(prev.dynamicTheme || null);
         const nextStr = JSON.stringify(normalized);
@@ -358,6 +357,7 @@ export default function App() {
       : getDynamicThemeLocal(profile.npsn);
     void syncThemeWithAppReleaseVersion(profile.npsn, currentCfg, {
       currentUserName: activeUserRef.current?.name,
+      allowDarkMode: canUseDarkLightMode(activeUserRef.current),
     }).then((syncedConfig) => {
       if (!active || !syncedConfig) return;
       setProfile((prev) => {
@@ -378,7 +378,7 @@ export default function App() {
   }, [profile.npsn]);
 
   const handleToggleDynamicThemeMode = React.useCallback(() => {
-    if (isReadOnlyRole(activeUserRef.current?.role)) return;
+    if (!canUseDarkLightMode(activeUserRef.current)) return;
     const current = profile.dynamicTheme?.enabled
       ? profile.dynamicTheme
       : getDynamicThemeLocal(profile.npsn);
@@ -1153,6 +1153,58 @@ export default function App() {
     }
   }, [activeUser, students]);
 
+  // Sinkronisasi & Penerapan Tema Dinamis Global (localStorage + Firestore schools/{npsn})
+  // Catatan: Mode Gelap / Terang hanya diaktifkan untuk Admin dan user Endi Soeprapto.
+  useEffect(() => {
+    const localOrProfileTheme = profile.dynamicTheme?.enabled
+      ? profile.dynamicTheme
+      : getDynamicThemeLocal(profile.npsn);
+    const allowDarkLight = canUseDarkLightMode(activeUser);
+    applyDynamicThemeToDocument(
+      localOrProfileTheme || null,
+      allowDarkLight ? undefined : 'light',
+      { persistMode: allowDarkLight }
+    );
+  }, [profile.dynamicTheme, profile.npsn, activeUser]);
+
+  // Proses hitung ulang otomatis untuk seluruh tes CBT & TKA yang sudah masuk
+  useEffect(() => {
+    if (
+      !activeUser ||
+      activeUser.role === 'siswa' ||
+      activeUser.role === 'guest' ||
+      activeUser.role === 'wali_murid'
+    ) {
+      return;
+    }
+    let timerId: number | null = null;
+    const scheduleAutoRecalc = () => {
+      if (timerId !== null) window.clearTimeout(timerId);
+      timerId = window.setTimeout(() => {
+        timerId = null;
+        autoRecalculateAllSubmittedTests({
+          activeUser: activeUserRef.current,
+        }).catch(() => {});
+      }, 650);
+    };
+
+    scheduleAutoRecalc();
+    window.addEventListener('sekolahku-cbt-exams-updated', scheduleAutoRecalc);
+    window.addEventListener('sekolahku-tka-questions-updated', scheduleAutoRecalc);
+    window.addEventListener('sekolahku-cbt-results-updated', scheduleAutoRecalc);
+    window.addEventListener('sekolahku-exam-results-updated', scheduleAutoRecalc);
+    window.addEventListener('sekolahku-cloud-sync-updated', scheduleAutoRecalc);
+
+    return () => {
+      if (timerId !== null) window.clearTimeout(timerId);
+      window.removeEventListener('sekolahku-cbt-exams-updated', scheduleAutoRecalc);
+      window.removeEventListener('sekolahku-tka-questions-updated', scheduleAutoRecalc);
+      window.removeEventListener('sekolahku-cbt-results-updated', scheduleAutoRecalc);
+      window.removeEventListener('sekolahku-exam-results-updated', scheduleAutoRecalc);
+      window.removeEventListener('sekolahku-cloud-sync-updated', scheduleAutoRecalc);
+    };
+  }, [activeUser]);
+
   // Filters State
   const [activeYear, setActiveYear] = useState<string>(initialFilters.year);
   const [activeSemester, setActiveSemester] = useState<string>(initialFilters.semester);
@@ -1723,7 +1775,7 @@ export default function App() {
                 ? () => setActiveTab('tema-dinamis')
                 : undefined
             }
-            onToggleThemeMode={!isReadOnlyRole(activeUser.role) ? handleToggleDynamicThemeMode : undefined}
+            onToggleThemeMode={canUseDarkLightMode(activeUser) ? handleToggleDynamicThemeMode : undefined}
             onOpenChangelog={() => setIsChangelogModalOpen(true)}
           />
 
@@ -2220,7 +2272,7 @@ export default function App() {
                   allowResetAdmin={activeUser.role === 'admin'}
                   onOpenChangePassword={() => setIsChangePasswordModalOpen(true)}
                   onNavigateTab={setActiveTab}
-                  onToggleThemeMode={handleToggleDynamicThemeMode}
+                  onToggleThemeMode={canUseDarkLightMode(activeUser) ? handleToggleDynamicThemeMode : undefined}
                 />
               )}
 

@@ -185,6 +185,7 @@ import {
   ALL_TKA_MAPEL_KEYS,
   canManageLockedScores,
   getEffectiveCompletedTkaMapels,
+  invalidateAutoRecalculateCache,
   unlockAndDeleteTkaForReexam,
   unlockAndRecalculateTkaSubmissions,
   unlockTkaForManualEdit,
@@ -2199,6 +2200,7 @@ export const TKATabs: React.FC<Props> = ({
       });
       const editedIdx = updated.findIndex((q) => q.id === editingTkaQuestionId);
       const editedItem = editedIdx >= 0 ? updated[editedIdx] : undefined;
+      invalidateAutoRecalculateCache();
       setTkaQuestions(updated);
       saveStoredTKAQuestions(updated);
       if (existingSavedDuration !== formDurasiMenit) {
@@ -2247,6 +2249,7 @@ export const TKATabs: React.FC<Props> = ({
       const nextBucketCount = updated.filter(
         (q) => q.jenisTka === formPaket && q.mapel === formMapel
       ).length;
+      invalidateAutoRecalculateCache();
       setTkaQuestions(updated);
       saveStoredTKAQuestions(updated);
       if (existingSavedDuration !== formDurasiMenit) {
@@ -2364,6 +2367,7 @@ export const TKATabs: React.FC<Props> = ({
         if (importedQuestions.length > 0) {
           const startIndex = tkaQuestions.length;
           const updated = [...tkaQuestions, ...importedQuestions];
+          invalidateAutoRecalculateCache();
           setTkaQuestions(updated);
           saveStoredTKAQuestions(updated);
           const uniquePakets = Array.from(new Set(importedQuestions.map((q) => q.jenisTka)));
@@ -2515,6 +2519,7 @@ export const TKATabs: React.FC<Props> = ({
 
       const startIndex = tkaQuestions.length;
       const updated = [...tkaQuestions, ...accepted];
+      invalidateAutoRecalculateCache();
       setTkaQuestions(updated);
       saveStoredTKAQuestions(updated);
 
@@ -7637,7 +7642,7 @@ export const TKATabs: React.FC<Props> = ({
                       ? Number(sub.scoresPerMapel?.[normMatrixMapel])
                       : Number(sub.skorTotal) || 0,
                     durasiDetik: sub.durasiDetik,
-                    benarHots: sub.benarHots,
+                    benarHots: (sub as any).hotsByMapel?.[normMatrixMapel]?.benar,
                   }));
 
                 return (
@@ -10336,6 +10341,22 @@ export const TKATabs: React.FC<Props> = ({
             const fallbackTeacherKeys =
               activeUser.role !== 'siswa' ? extractAnswerKeysFromQuestions(tkaQuestions) : {};
 
+            const canonicalQuestionById = new Map(
+              tkaQuestions.map((cq) => {
+                const bucketId = buildTkaExamDocId(
+                  activeExamPaket || cq.jenisTka || 'Simulasi 1',
+                  cq.mapel || 'Bahasa Indonesia'
+                );
+                const bucketKeyMap =
+                  allTkaKeys.byExamId[bucketId] && Object.keys(allTkaKeys.byExamId[bucketId]).length > 0
+                    ? allTkaKeys.byExamId[bucketId]
+                    : Object.keys(allTkaKeys.flatByQuestionId).length > 0
+                    ? allTkaKeys.flatByQuestionId
+                    : fallbackTeacherKeys;
+                return [cq.id, mergeQuestionsWithAnswerKeys([cq], bucketKeyMap)[0]] as const;
+              })
+            );
+
             const mergedDisplayQuestions = displayExamQuestions.map((q) => {
               const bucketId = buildTkaExamDocId(
                 activeExamPaket || q.jenisTka || 'Simulasi 1',
@@ -10349,7 +10370,67 @@ export const TKATabs: React.FC<Props> = ({
                   : fallbackTeacherKeys;
               return mergeQuestionsWithAnswerKeys([q], bucketKeyMap)[0];
             });
-            const mergedById = new Map(mergedDisplayQuestions.map((mq) => [mq.id, mq]));
+
+            // Normalisasi jawaban PG & PG Kompleks dari tampilan (termasuk jika Acak Jawaban aktif)
+            // ke format kanonik tahan-acak agar penilaian langsung, hasil_ujian, dan Analisis/Hitung Ulang selalu 100% identik.
+            const canonicalAnswers: Record<string, any> = { ...studentAnswers };
+            mergedDisplayQuestions.forEach((q) => {
+              const rawAns = studentAnswers[q.id];
+              if (rawAns === undefined || rawAns === null || rawAns === '') return;
+              const tipe = String(q.tipe || 'pg').toLowerCase();
+              const dispOpts = Array.isArray(q.opsi) ? q.opsi : [];
+              const shuffleMap = (q as any).optionShuffleMap as Record<string, string> | undefined;
+
+              if ((tipe === 'pg' || tipe === 'pilihan_ganda' || tipe === 'mcq') && dispOpts.length > 0) {
+                if (typeof rawAns === 'string') {
+                  const trimmed = rawAns.trim();
+                  if (/^[A-Fa-f]$/.test(trimmed)) {
+                    const dispLtr = trimmed.toUpperCase();
+                    const dispIdx = dispLtr.charCodeAt(0) - 65;
+                    const optText = dispOpts[dispIdx];
+                    const origKey = shuffleMap?.[dispLtr] || dispLtr;
+                    canonicalAnswers[q.id] = optText ? { key: origKey, text: optText } : origKey;
+                  } else {
+                    const dispIdx = dispOpts.findIndex((o) => o === trimmed);
+                    if (dispIdx >= 0) {
+                      const dispLtr = String.fromCharCode(65 + dispIdx);
+                      const origKey = shuffleMap?.[dispLtr] || dispLtr;
+                      canonicalAnswers[q.id] = { key: origKey, text: dispOpts[dispIdx] };
+                    }
+                  }
+                } else if (typeof rawAns === 'object' && !Array.isArray(rawAns)) {
+                  const dispLtr = String(rawAns.key || '').trim().toUpperCase();
+                  const origKey = (dispLtr && shuffleMap?.[dispLtr]) || dispLtr;
+                  canonicalAnswers[q.id] = {
+                    key: origKey,
+                    text: rawAns.text || (dispLtr ? dispOpts[dispLtr.charCodeAt(0) - 65] : '') || '',
+                  };
+                }
+              } else if (tipe === 'pg_kompleks' && Array.isArray(rawAns) && dispOpts.length > 0) {
+                canonicalAnswers[q.id] = rawAns.map((item) => {
+                  if (typeof item === 'string') {
+                    const trimmed = item.trim();
+                    if (/^[A-Fa-f]$/.test(trimmed)) {
+                      const dispIdx = trimmed.toUpperCase().charCodeAt(0) - 65;
+                      return dispOpts[dispIdx] || shuffleMap?.[trimmed.toUpperCase()] || trimmed;
+                    }
+                    return item;
+                  }
+                  if (item && typeof item === 'object') {
+                    if (item.text) return item.text;
+                    const dispLtr = String(item.key || '').trim().toUpperCase();
+                    const dispIdx = dispLtr ? dispLtr.charCodeAt(0) - 65 : -1;
+                    return (dispIdx >= 0 && dispOpts[dispIdx]) || shuffleMap?.[dispLtr] || dispLtr;
+                  }
+                  return item;
+                });
+              }
+            });
+
+            const evalMergedQuestions = mergedDisplayQuestions.map(
+              (dq) => canonicalQuestionById.get(dq.id) || dq
+            );
+            const mergedById = new Map(evalMergedQuestions.map((mq) => [mq.id, mq]));
 
             let totalScoreEarned = 0;
             let totalMaxScore = 0;
@@ -10362,8 +10443,8 @@ export const TKATabs: React.FC<Props> = ({
               'Koding dan Kecerdasan Artifisial (KKA)': { earned: 0, max: 0 },
             };
 
-            mergedDisplayQuestions.forEach((q) => {
-              const studentAns = studentAnswers[q.id];
+            evalMergedQuestions.forEach((q) => {
+              const studentAns = canonicalAnswers[q.id];
               const weight = q.bobot || 10;
               const res = evaluateQuestionScore(q.tipe, studentAns, q.kunciJawaban, weight, q.opsi, q);
               totalScoreEarned += res.earnedScore;
@@ -10404,8 +10485,8 @@ export const TKATabs: React.FC<Props> = ({
             const durationUsedMinutes = Math.max(1, Math.ceil(durasiDetik / 60));
 
             const { benarHots, totalHots } = computeExamHotsStats(
-              mergedDisplayQuestions,
-              studentAnswers,
+              evalMergedQuestions,
+              canonicalAnswers,
               (q, ans) =>
                 evaluateQuestionScore(q.tipe, ans, q.kunciJawaban, q.bobot || 10, q.opsi, q).isCorrect
             );
@@ -10419,7 +10500,7 @@ export const TKATabs: React.FC<Props> = ({
                 paketName: paketBase,
                 mapelScores,
                 completedMapelKeys,
-                questionAnswers: studentAnswers,
+                questionAnswers: canonicalAnswers,
                 durasiMenitUsed: durationUsedMinutes,
                 durasiDetik,
                 benarHots,
@@ -10453,13 +10534,13 @@ export const TKATabs: React.FC<Props> = ({
                 const mapelQs =
                   canonicalMapelQs.length > 0
                     ? canonicalMapelQs.map((cq) => mergedById.get(cq.id) || cq)
-                    : mergedDisplayQuestions.filter((q) => normalizeTkaMapelKey(q.mapel) === mKey);
+                    : evalMergedQuestions.filter((q) => normalizeTkaMapelKey(q.mapel) === mKey);
                 const noBetul: number[] = [];
                 const noSalah: number[] = [];
                 mapelQs.forEach((q, qIdx) => {
                   const evalRes = evaluateQuestionScore(
                     q.tipe,
-                    studentAnswers[q.id],
+                    canonicalAnswers[q.id],
                     q.kunciJawaban,
                     q.bobot || 10,
                     q.opsi,
@@ -10488,7 +10569,7 @@ export const TKATabs: React.FC<Props> = ({
                     total_soal: mapelQs.length,
                     no_soal_betul: noBetul,
                     no_soal_salah: noSalah,
-                    jawaban_siswa: studentAnswers,
+                    jawaban_siswa: canonicalAnswers,
                     waktu_selesai: new Date().toLocaleTimeString('id-ID'),
                   })
                 );
@@ -10501,7 +10582,7 @@ export const TKATabs: React.FC<Props> = ({
             }
             window.dispatchEvent(new Event('sekolahku-exam-results-updated'));
 
-            const reviewSummary = buildExamAnswerReviewItems(mergedDisplayQuestions, studentAnswers);
+            const reviewSummary = buildExamAnswerReviewItems(evalMergedQuestions, canonicalAnswers);
             const resolvedTkaKkm = resolveExamKkm({
               mapel: activeExamMapel || undefined,
               settings: examEvalSettings,
@@ -10721,16 +10802,26 @@ export const TKATabs: React.FC<Props> = ({
                     {/* PG */}
                     {(!activeQuestion?.tipe || activeQuestion?.tipe === 'pg') && (
                       <div className="space-y-2">
-                        {['A', 'B', 'C', 'D'].map((optKey, idx) => {
-                          const optText = activeQuestion?.opsi?.[idx] || `Pilihan Jawaban ${optKey}`;
+                        {(activeQuestion?.opsi && activeQuestion.opsi.length > 0
+                          ? activeQuestion.opsi
+                          : ['Pilihan Jawaban A', 'Pilihan Jawaban B', 'Pilihan Jawaban C', 'Pilihan Jawaban D']
+                        ).map((optText, idx) => {
+                          const optKey = String.fromCharCode(65 + idx);
                           const optImg = activeQuestion?.opsiGambar?.[optKey];
-                          const isSelected = studentAnswers[activeQuestion.id] === optKey;
+                          const curAns = studentAnswers[activeQuestion.id];
+                          const isSelected =
+                            curAns === optKey ||
+                            curAns === optText ||
+                            (curAns && typeof curAns === 'object' && (curAns.key === optKey || curAns.text === optText));
 
                           return (
                             <label
                               key={optKey}
                               onClick={() => {
-                                setStudentAnswers((prev) => ({ ...prev, [activeQuestion.id]: optKey }));
+                                setStudentAnswers((prev) => ({
+                                  ...prev,
+                                  [activeQuestion.id]: { key: optKey, text: optText },
+                                }));
                               }}
                               className={`p-3.5 rounded-2xl border-2 flex items-start gap-3 cursor-pointer transition ${
                                 isSelected
@@ -10773,22 +10864,31 @@ export const TKATabs: React.FC<Props> = ({
                         <div className="text-[11px] text-purple-700 font-bold">
                           ✓ Pilih satu atau lebih jawaban yang benar:
                         </div>
-                        {['A', 'B', 'C', 'D'].map((optKey, idx) => {
-                          const optText = activeQuestion?.opsi?.[idx] || `Pernyataan Pilihan ${optKey}`;
-                          const selectedArr: string[] = studentAnswers[activeQuestion.id] || [];
-                          const isChecked = selectedArr.includes(optKey);
+                        {(activeQuestion?.opsi && activeQuestion.opsi.length > 0
+                          ? activeQuestion.opsi
+                          : ['Pernyataan Pilihan A', 'Pernyataan Pilihan B', 'Pernyataan Pilihan C', 'Pernyataan Pilihan D']
+                        ).map((optText, idx) => {
+                          const optKey = String.fromCharCode(65 + idx);
+                          const optImg = activeQuestion?.opsiGambar?.[optKey];
+                          const selectedArr: string[] = Array.isArray(studentAnswers[activeQuestion.id])
+                            ? studentAnswers[activeQuestion.id]
+                            : [];
+                          const isChecked =
+                            selectedArr.includes(optText) || selectedArr.includes(optKey);
 
                           return (
                             <label
                               key={optKey}
                               onClick={() => {
-                                const currentList: string[] = studentAnswers[activeQuestion.id] || [];
+                                const currentList: string[] = Array.isArray(studentAnswers[activeQuestion.id])
+                                  ? studentAnswers[activeQuestion.id]
+                                  : [];
                                 const updated = isChecked
-                                  ? currentList.filter((k) => k !== optKey)
-                                  : [...currentList, optKey];
+                                  ? currentList.filter((k) => k !== optText && k !== optKey)
+                                  : [...currentList, optText];
                                 setStudentAnswers((prev) => ({ ...prev, [activeQuestion.id]: updated }));
                               }}
-                              className={`p-3.5 rounded-2xl border-2 flex items-center gap-3 cursor-pointer transition ${
+                              className={`p-3.5 rounded-2xl border-2 flex items-start gap-3 cursor-pointer transition ${
                                 isChecked
                                   ? 'bg-purple-50/70 border-purple-600 text-purple-950 font-bold'
                                   : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
@@ -10798,11 +10898,24 @@ export const TKATabs: React.FC<Props> = ({
                                 type="checkbox"
                                 checked={isChecked}
                                 onChange={() => {}}
-                                className="w-4 h-4 text-purple-600 rounded cursor-pointer"
+                                className="w-4 h-4 text-purple-600 rounded cursor-pointer mt-0.5 shrink-0"
                               />
-                              <span className="text-xs leading-relaxed whitespace-pre-wrap">
-                                {optKey}. <FormattedMathText text={optText} />
-                              </span>
+                              <div className="space-y-1.5 flex-1">
+                                <span className="text-xs leading-relaxed whitespace-pre-wrap">
+                                  {optKey}. <FormattedMathText text={optText} />
+                                </span>
+                                {optImg && (
+                                  <img
+                                    src={optImg}
+                                    alt={`Opsi ${optKey}`}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onOpenZoom(optImg, `Gambar Opsi ${optKey}`);
+                                    }}
+                                    className="max-h-28 rounded-lg border border-slate-200 bg-white object-contain"
+                                  />
+                                )}
+                              </div>
                             </label>
                           );
                         })}

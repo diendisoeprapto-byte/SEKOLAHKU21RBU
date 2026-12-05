@@ -21,6 +21,7 @@ import {
   DynamicThemeMode,
   DynamicThemeScheme,
   SchoolProfile,
+  canUseDarkLightMode,
 } from '../types';
 import {
   VERSION_WALLPAPER_PRESETS,
@@ -92,8 +93,9 @@ export const DynamicThemeStudio: React.FC<Props> = ({
   const [customTitle, setCustomTitle] = useState<string>(
     savedConfig?.versionKey === 'custom' ? savedConfig.versionTitle || 'Wallpaper Kustom Sekolah' : ''
   );
+  const canToggleDarkLight = canUseDarkLightMode(activeUser);
   const [previewMode, setPreviewMode] = useState<DynamicThemeMode>(
-    savedConfig?.mode || 'light'
+    canToggleDarkLight ? savedConfig?.mode || 'light' : 'light'
   );
   const [syncLoginWallpaper, setSyncLoginWallpaper] = useState<boolean>(
     savedConfig?.syncLoginWallpaper ?? true
@@ -377,7 +379,9 @@ export const DynamicThemeStudio: React.FC<Props> = ({
 
   const buildThemeConfig = (modeOverride?: DynamicThemeMode): DynamicThemeConfig | null => {
     if (!analysis) return null;
-    const mode = modeOverride || previewMode;
+    const mode: DynamicThemeMode = canToggleDarkLight
+      ? modeOverride || previewMode
+      : 'light';
     const scheme = mode === 'dark' ? analysis.darkScheme : analysis.lightScheme;
     return {
       enabled: true,
@@ -410,7 +414,11 @@ export const DynamicThemeStudio: React.FC<Props> = ({
     setIsSaving(true);
     try {
       // 1. Terapkan langsung ke seluruh halaman via CSS Variables
-      applyDynamicThemeToDocument(config);
+      applyDynamicThemeToDocument(
+        config,
+        canToggleDarkLight ? undefined : 'light',
+        { persistMode: canToggleDarkLight }
+      );
 
       // 2. Simpan ke localStorage (cepat & aktif sebelum login)
       saveDynamicThemeLocal(config, activeNpsn);
@@ -437,7 +445,11 @@ export const DynamicThemeStudio: React.FC<Props> = ({
     } catch (err: any) {
       // Tetap aktif lokal meski koneksi Firestore terbatas
       saveDynamicThemeLocal(config, activeNpsn);
-      applyDynamicThemeToDocument(config);
+      applyDynamicThemeToDocument(
+        config,
+        canToggleDarkLight ? undefined : 'light',
+        { persistMode: canToggleDarkLight }
+      );
       showToast(
         `Tema aktif secara lokal (localStorage). Sinkron Cloud tertunda: ${err?.message || 'Cek koneksi'}`,
         'error'
@@ -448,6 +460,7 @@ export const DynamicThemeStudio: React.FC<Props> = ({
   };
 
   const handleSwitchModeQuick = (nextMode: DynamicThemeMode) => {
+    if (!canToggleDarkLight) return;
     setPreviewMode(nextMode);
     setStoredThemeMode(nextMode);
     if (profile.dynamicTheme?.enabled || getDynamicThemeLocal(activeNpsn)?.enabled) {
@@ -538,33 +551,35 @@ export const DynamicThemeStudio: React.FC<Props> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {/* Mode Segmented Toggle */}
-            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl border border-slate-200">
-              <button
-                type="button"
-                onClick={() => handleSwitchModeQuick('light')}
-                className={`px-3 py-2 rounded-lg text-xs font-display font-extrabold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
-                  previewMode === 'light'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <Sun className="w-3.5 h-3.5 text-amber-500" />
-                <span>Mode Terang</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleSwitchModeQuick('dark')}
-                className={`px-3 py-2 rounded-lg text-xs font-display font-extrabold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
-                  previewMode === 'dark'
-                    ? 'bg-slate-900 text-white shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <Moon className="w-3.5 h-3.5 text-sky-400" />
-                <span>Mode Gelap</span>
-              </button>
-            </div>
+            {/* Mode Segmented Toggle (khusus Admin & Endi) */}
+            {canToggleDarkLight && (
+              <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl border border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => handleSwitchModeQuick('light')}
+                  className={`px-3 py-2 rounded-lg text-xs font-display font-extrabold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+                    previewMode === 'light'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Sun className="w-3.5 h-3.5 text-amber-500" />
+                  <span>Mode Terang</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSwitchModeQuick('dark')}
+                  className={`px-3 py-2 rounded-lg text-xs font-display font-extrabold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+                    previewMode === 'dark'
+                      ? 'bg-slate-900 text-white shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Moon className="w-3.5 h-3.5 text-sky-400" />
+                  <span>Mode Gelap</span>
+                </button>
+              </div>
+            )}
 
             {isCurrentlyApplied && (
               <button

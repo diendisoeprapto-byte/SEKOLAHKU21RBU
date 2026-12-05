@@ -3895,7 +3895,7 @@ export const StudentDashboard: React.FC<Props> = ({
                           />
                         );
                       })()
-                    ) : q.opsi && q.opsi.length > 0 ? (
+                    ) : q.tipe !== 'isian' && q.tipe !== 'uraian' && q.opsi && q.opsi.length > 0 ? (
                       q.opsi.map((opsi, oIdx) => {
                         const optKey = String.fromCharCode(65 + oIdx); // 'A', 'B', 'C', 'D'
                         const optImg = q.opsiGambar?.[optKey];

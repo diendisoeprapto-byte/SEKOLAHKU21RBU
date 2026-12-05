@@ -1333,10 +1333,12 @@ function mixHex(hexA: string, hexB: string, ratioB: number): string {
 
 export function applyDynamicThemeToDocument(
   config: DynamicThemeConfig | null,
-  explicitMode?: DynamicThemeMode
+  explicitMode?: DynamicThemeMode,
+  options?: { persistMode?: boolean }
 ): void {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
+  const shouldPersistMode = options?.persistMode !== false;
 
   const storedMode = getStoredThemeMode();
   const effectiveConfig =
@@ -1391,7 +1393,9 @@ export function applyDynamicThemeToDocument(
     root.classList.remove('dark');
   }
 
-  setStoredThemeMode(mode);
+  if (shouldPersistMode) {
+    setStoredThemeMode(mode);
+  }
 
   root.style.setProperty('--serbu-bg', scheme.bg);
   root.style.setProperty('--serbu-surface', scheme.surface);
@@ -1685,7 +1689,7 @@ export function subscribeToVersionWallpapersIndex(
 export async function syncThemeWithAppReleaseVersion(
   npsn: string | undefined,
   currentConfig?: DynamicThemeConfig | null,
-  options?: { force?: boolean; currentUserName?: string }
+  options?: { force?: boolean; currentUserName?: string; allowDarkMode?: boolean }
 ): Promise<DynamicThemeConfig | null> {
   const tenant = getActiveSchoolNpsn(npsn);
   const currentMajor = Math.min(26, Math.max(1, getMajorVersionNumber(APP_VERSION)));
@@ -1760,7 +1764,8 @@ export async function syncThemeWithAppReleaseVersion(
   }
 
   saveDynamicThemeLocal(nextConfig, tenant);
-  applyDynamicThemeToDocument(nextConfig, activeMode);
+  const canDark = options?.allowDarkMode !== false;
+  applyDynamicThemeToDocument(nextConfig, canDark ? activeMode : 'light', { persistMode: canDark });
   if (syncLogin && targetImage) {
     setCachedLoginAppearanceUrl(targetImage);
   }

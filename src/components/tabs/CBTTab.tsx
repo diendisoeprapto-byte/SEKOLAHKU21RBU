@@ -170,6 +170,7 @@ import {
 } from '../modals/UnlockScoreModal';
 import {
   canManageLockedScores,
+  invalidateAutoRecalculateCache,
   unlockAndDeleteCbtForReexam,
   unlockAndRecalculateCbtResults,
   unlockCbtForManualEdit,
@@ -1188,6 +1189,7 @@ export const CBTTab: React.FC<Props> = ({
     };
 
     const newExams = upsertExamInList(exams, updatedExam);
+    invalidateAutoRecalculateCache();
     setExams(newExams);
     saveStoredCBTExams(newExams);
     handleResetForm();
@@ -3701,7 +3703,7 @@ export const CBTTab: React.FC<Props> = ({
                         />
                       );
                     })()
-                  ) : currentQ.opsi && currentQ.opsi.length > 0 ? (
+                  ) : currentQ.tipe !== 'isian' && currentQ.tipe !== 'uraian' && currentQ.opsi && currentQ.opsi.length > 0 ? (
                     <div className="space-y-2.5 pt-2">
                       {currentQ.opsi.map((opt, oIdx) => {
                         const optLetter = String.fromCharCode(65 + oIdx);

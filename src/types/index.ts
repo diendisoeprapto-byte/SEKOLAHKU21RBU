@@ -987,6 +987,43 @@ export const canAccessWorkPerformance = (
   );
 };
 
+/**
+ * Validasi hak akses khusus untuk fungsi Mode Gelap dan Mode Terang:
+ * hanya aktif bagi akun Admin dan user Endi Soeprapto.
+ */
+export const canUseDarkLightMode = (
+  user?: { role?: string; username?: string; name?: string } | null
+): boolean => {
+  if (!user) return false;
+  const roleLower = (user.role || '').trim().toLowerCase();
+  if (roleLower === 'admin') return true;
+  if (
+    roleLower === 'siswa' ||
+    roleLower === 'guest' ||
+    roleLower === 'wali_murid' ||
+    roleLower === 'asesor' ||
+    roleLower === 'pengawas'
+  ) {
+    return false;
+  }
+
+  const normName = String(user.name || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const normUsername = String(user.username || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
+
+  return (
+    normName.includes('endi soeprapto') ||
+    normUsername === 'endisoeprapto' ||
+    normUsername === 'endi' ||
+    (normUsername.includes('endi') && normUsername.includes('soeprapto'))
+  );
+};
+
 export type WorkActivityKind = 'Utama' | 'Umum';
 export type WorkActivityValidationStatus = 'Belum validasi' | 'Disetujui' | 'Ditolak';
 export type RenkinRealizationMode = 'ABSOLUT' | 'AKUMULASI';

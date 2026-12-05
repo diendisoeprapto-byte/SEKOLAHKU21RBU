@@ -496,26 +496,95 @@ export function stripQuestionTags(text: string): string {
 export function resolveBenarSalahItems(q?: {
   benarSalahItems?: BenarSalahItem[];
   opsi?: string[];
-  kunciJawaban?: string | string[];
+  kunciJawaban?: string | string[] | Record<string, any>;
 }): BenarSalahItem[] {
   if (!q) return [];
-  const parseBsChoice = (raw: any): 'Benar' | 'Salah' => {
-    const clean = String(raw || '')
-      .replace(/^\d+\s*[\.\)\-:]\s*/, '')
+  const parseExplicitBsChoice = (raw: any): 'Benar' | 'Salah' | null => {
+    if (raw === true || raw === 1 || raw === '1') return 'Benar';
+    if (raw === false || raw === 0 || raw === '0') return 'Salah';
+    const clean = String(raw ?? '')
+      .replace(/^(?:pernyataan\s*)?\d+\s*[\.\)\-:]\s*/i, '')
+      .replace(/^[a-f]\s*[\.\)]\s*(?=(?:benar|salah|true|false|ya|tidak)\b)/i, '')
       .trim()
       .toLowerCase();
-    if (['s', 'salah', 'false', '0', 'tidak', 'no', 'f'].includes(clean)) return 'Salah';
-    return 'Benar';
+    if (!clean) return null;
+    if (['s', 'salah', 'false', '0', 'tidak', 'no', 'f', 'x', '✗'].includes(clean)) return 'Salah';
+    if (['b', 'benar', 'true', '1', 'ya', 'yes', 't', 'tul', 'betul', 'v', '✓'].includes(clean)) {
+      return 'Benar';
+    }
+    return null;
+  };
+
+  const parseBsKeySummary = (
+    kunciJawaban: string | string[] | Record<string, any> | undefined,
+    expectedLen: number
+  ): Record<number, 'Benar' | 'Salah'> => {
+    const out: Record<number, 'Benar' | 'Salah'> = {};
+    if (kunciJawaban === undefined || kunciJawaban === null) return out;
+
+    if (Array.isArray(kunciJawaban)) {
+      kunciJawaban.forEach((item, idx) => {
+        const str = String(item ?? '').trim();
+        const numMatch = str.match(/^(?:pernyataan\s*)?(\d+)\s*[\.\)\-:]/i);
+        const targetIdx = numMatch ? Math.max(0, parseInt(numMatch[1], 10) - 1) : idx;
+        const parsed = parseExplicitBsChoice(str);
+        if (parsed) out[targetIdx] = parsed;
+      });
+      return out;
+    }
+
+    if (typeof kunciJawaban === 'object') {
+      Object.entries(kunciJawaban).forEach(([k, v], idx) => {
+        const m = k.match(/(\d+)/);
+        const targetIdx = m ? Math.max(0, parseInt(m[1], 10) - 1) : idx;
+        const parsed = parseExplicitBsChoice(v);
+        if (parsed) out[targetIdx] = parsed;
+      });
+      return out;
+    }
+
+    const rawStr = String(kunciJawaban || '').trim();
+    if (!rawStr) return out;
+
+    // Format ringkas tanpa pemisah seperti "BSBS" atau "B S B S"
+    const compactLetters = rawStr.replace(/[\s,;\-|/]+/g, '').toUpperCase();
+    if (
+      compactLetters.length > 1 &&
+      /^[BS]+$/.test(compactLetters) &&
+      (expectedLen <= 0 || compactLetters.length === expectedLen)
+    ) {
+      compactLetters.split('').forEach((ch, idx) => {
+        out[idx] = ch === 'S' ? 'Salah' : 'Benar';
+      });
+      return out;
+    }
+
+    // Pisah berdasarkan koma, titik koma, baris baru, pipe, atau " - " berspasi
+    const parts = rawStr
+      .split(/[,;\n|]+|\s+-\s+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    parts.forEach((part, idx) => {
+      const numMatch = part.match(/^(?:pernyataan\s*)?(\d+)\s*[\.\)\-:]/i);
+      const targetIdx = numMatch ? Math.max(0, parseInt(numMatch[1], 10) - 1) : idx;
+      const parsed = parseExplicitBsChoice(part);
+      if (parsed) out[targetIdx] = parsed;
+    });
+    return out;
   };
 
   if (Array.isArray(q.benarSalahItems) && q.benarSalahItems.length > 0) {
-    return q.benarSalahItems
-      .filter((it) => Boolean(it && (it.pernyataan || '').trim()))
-      .map((it, idx) => ({
+    const validItems = q.benarSalahItems.filter((it) => Boolean(it && (it.pernyataan || '').trim()));
+    const fallbackKeyMap = parseBsKeySummary(q.kunciJawaban, validItems.length);
+    return validItems.map((it, idx) => {
+      const explicit = parseExplicitBsChoice(it.kunci);
+      return {
         id: it.id || `bs_${idx + 1}`,
         pernyataan: it.pernyataan,
-        kunci: parseBsChoice(it.kunci),
-      }));
+        kunci: explicit ?? fallbackKeyMap[idx] ?? 'Benar',
+      };
+    });
   }
 
   const isLegacyChoiceOpsi =
@@ -524,19 +593,13 @@ export function resolveBenarSalahItems(q?: {
     q.opsi.every((o) => /^(?:[a-b][\.\)]\s*)?(benar|salah)$/i.test((o || '').trim()));
 
   if (Array.isArray(q.opsi) && q.opsi.length > 0 && !isLegacyChoiceOpsi) {
-    const kunciArr = Array.isArray(q.kunciJawaban)
-      ? q.kunciJawaban
-      : String(q.kunciJawaban || '')
-          .split(/[,;\n]+/)
-          .map((s) => s.trim())
-          .filter(Boolean);
-    return q.opsi
-      .filter((o) => Boolean(o && o.trim()))
-      .map((text, idx) => ({
-        id: `bs_${idx + 1}`,
-        pernyataan: text,
-        kunci: parseBsChoice(kunciArr[idx]),
-      }));
+    const validOpsi = q.opsi.filter((o) => Boolean(o && o.trim()));
+    const keyMap = parseBsKeySummary(q.kunciJawaban, validOpsi.length);
+    return validOpsi.map((text, idx) => ({
+      id: `bs_${idx + 1}`,
+      pernyataan: text,
+      kunci: keyMap[idx] ?? 'Benar',
+    }));
   }
 
   const singleKey = Array.isArray(q.kunciJawaban)
@@ -553,12 +616,13 @@ export function resolveBenarSalahItems(q?: {
       },
     ];
   }
-  if (['b', 's', 'benar', 'salah', 'true', 'false'].includes(norm)) {
+  const explicitSingle = parseExplicitBsChoice(norm);
+  if (explicitSingle) {
     return [
       {
         id: 'bs_1',
         pernyataan: 'Pernyataan pada soal di atas',
-        kunci: parseBsChoice(norm),
+        kunci: explicitSingle,
       },
     ];
   }
@@ -571,7 +635,7 @@ export function formatBenarSalahKeySummary(items: BenarSalahItem[]): string[] {
 
 export function resolveMenjodohkanData(q?: {
   menjodohkanData?: MenjodohkanData;
-  kunciJawaban?: string | string[];
+  kunciJawaban?: string | string[] | Record<string, any>;
 }): MenjodohkanData | null {
   if (!q) return null;
   if (
@@ -581,10 +645,72 @@ export function resolveMenjodohkanData(q?: {
     Array.isArray(q.menjodohkanData.kolomKanan) &&
     q.menjodohkanData.kolomKanan.some((v) => v.trim())
   ) {
+    const kolomKiri = q.menjodohkanData.kolomKiri;
+    const kolomKanan = q.menjodohkanData.kolomKanan;
+    const pasangan: Record<string, string> = { ...(q.menjodohkanData.pasangan || {}) };
+
+    // Jika pasangan belum lengkap atau kosong, lengkapi otomatis dari kunciJawaban (mis. "1-B, 2-A" atau "1: B")
+    const needsFill = kolomKiri.some((_, idx) => !String(pasangan[String(idx + 1)] || '').trim());
+    if (needsFill && q.kunciJawaban) {
+      const stripNum = (s: string) => s.replace(/^\d+[\.\)]\s*/, '').trim().toLowerCase();
+      const stripLtr = (s: string) => s.replace(/^[a-zA-Z][\.\)]\s*/, '').trim().toLowerCase();
+
+      const applyPairEntry = (rawK: string, rawV: string) => {
+        const cleanK = rawK.trim();
+        const cleanV = rawV.trim();
+        if (!cleanK || !cleanV) return;
+
+        let numKey = '';
+        if (/^\d+$/.test(cleanK)) {
+          const n = parseInt(cleanK, 10);
+          numKey = n === 0 && !('1' in pasangan) && kolomKiri.length > 0 ? '1' : String(n);
+        } else {
+          const kIdx = kolomKiri.findIndex(
+            (l) => l.trim().toLowerCase() === cleanK.toLowerCase() || stripNum(l) === stripNum(cleanK)
+          );
+          if (kIdx >= 0) numKey = String(kIdx + 1);
+        }
+        if (!numKey) return;
+
+        let targetLetter = '';
+        const ltrOnly = cleanV.replace(/[\.\)]$/, '');
+        if (/^[a-zA-Z]$/.test(ltrOnly)) {
+          targetLetter = ltrOnly.toUpperCase();
+        } else {
+          const rIdx = kolomKanan.findIndex(
+            (r) => r.trim().toLowerCase() === cleanV.toLowerCase() || stripLtr(r) === stripLtr(cleanV)
+          );
+          if (rIdx >= 0) targetLetter = String.fromCharCode(65 + rIdx);
+        }
+        if (targetLetter && !pasangan[numKey]) {
+          pasangan[numKey] = targetLetter;
+        }
+      };
+
+      if (typeof q.kunciJawaban === 'object' && !Array.isArray(q.kunciJawaban)) {
+        Object.entries(q.kunciJawaban).forEach(([k, v]) => applyPairEntry(k, String(v ?? '')));
+      } else {
+        const rawKey = Array.isArray(q.kunciJawaban) ? q.kunciJawaban.join(', ') : String(q.kunciJawaban || '');
+        if (rawKey.trim() && rawKey.trim().toLowerCase() !== 'pasangan kunci benar') {
+          rawKey
+            .split(/[,;\n|]+/)
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .forEach((chunk) => {
+              const m =
+                chunk.match(/^(.+?)\s*(?:->|→|=>|[:=])\s*(.+)$/) ||
+                chunk.match(/^(\d+)\s*-\s*(.+)$/) ||
+                chunk.match(/^(.+?)\s+-\s+(.+)$/);
+              if (m) applyPairEntry(m[1], m[2]);
+            });
+        }
+      }
+    }
+
     return {
-      kolomKiri: q.menjodohkanData.kolomKiri,
-      kolomKanan: q.menjodohkanData.kolomKanan,
-      pasangan: { ...(q.menjodohkanData.pasangan || {}) },
+      kolomKiri,
+      kolomKanan,
+      pasangan,
     };
   }
 

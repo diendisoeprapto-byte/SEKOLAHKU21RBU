@@ -320,13 +320,20 @@ export function mergeQuestionsWithAnswerKeys<T extends CBTQuestion>(
     let nextBenarSalahItems = q.benarSalahItems;
     if (q.tipe === 'benar_salah') {
       const bsMap = sep?.benarSalahKunciMap;
+      const resolvedFallbackItems = resolveBenarSalahItems({
+        benarSalahItems: q.benarSalahItems,
+        opsi: q.opsi,
+        kunciJawaban: finalKunci,
+      });
       if (Array.isArray(q.benarSalahItems) && q.benarSalahItems.length > 0) {
         nextBenarSalahItems = q.benarSalahItems.map((it, idx) => {
           const fbItem = fb?.benarSalahItems?.[idx];
+          const resolvedItem = resolvedFallbackItems[idx];
           const kunci =
             bsMap?.[it.id] ||
             (it as any).kunci ||
             fbItem?.kunci ||
+            resolvedItem?.kunci ||
             'Benar';
           return {
             id: it.id,
@@ -336,12 +343,18 @@ export function mergeQuestionsWithAnswerKeys<T extends CBTQuestion>(
         });
       } else if (fb?.benarSalahItems && fb.benarSalahItems.length > 0) {
         nextBenarSalahItems = fb.benarSalahItems;
+      } else if (resolvedFallbackItems.length > 0) {
+        nextBenarSalahItems = resolvedFallbackItems;
       }
     }
 
     let nextMenjodohkanData = q.menjodohkanData;
     if (q.tipe === 'menjodohkan') {
       const sepPairs = sep?.menjodohkanPasangan;
+      const resolvedMd = resolveMenjodohkanData({
+        menjodohkanData: q.menjodohkanData || fb?.menjodohkanData,
+        kunciJawaban: finalKunci,
+      });
       const existingPairs =
         q.menjodohkanData?.pasangan && Object.keys(q.menjodohkanData.pasangan).length > 0
           ? q.menjodohkanData.pasangan
@@ -350,9 +363,13 @@ export function mergeQuestionsWithAnswerKeys<T extends CBTQuestion>(
         fb?.menjodohkanData?.pasangan && Object.keys(fb.menjodohkanData.pasangan).length > 0
           ? fb.menjodohkanData.pasangan
           : undefined;
-      const chosenPairs = sepPairs || existingPairs || fbPairs;
-      if (chosenPairs && (q.menjodohkanData || fb?.menjodohkanData)) {
-        const baseMd = q.menjodohkanData || fb!.menjodohkanData!;
+      const resolvedPairs =
+        resolvedMd?.pasangan && Object.keys(resolvedMd.pasangan).length > 0
+          ? resolvedMd.pasangan
+          : undefined;
+      const chosenPairs = sepPairs || existingPairs || fbPairs || resolvedPairs;
+      if (chosenPairs && (q.menjodohkanData || fb?.menjodohkanData || resolvedMd)) {
+        const baseMd = q.menjodohkanData || fb?.menjodohkanData || resolvedMd!;
         nextMenjodohkanData = {
           kolomKiri: [...(baseMd.kolomKiri || [])],
           kolomKanan: [...(baseMd.kolomKanan || [])],
