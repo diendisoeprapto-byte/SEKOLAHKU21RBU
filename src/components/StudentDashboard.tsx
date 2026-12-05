@@ -126,6 +126,15 @@ import {
   subscribeToTkaSessionConfig,
   subscribeToTkaSessionsByDate,
 } from '../utils/tkaSessionService';
+import { ExamResultEvaluationView } from './ExamResultEvaluationView';
+import {
+  ExamAnswerReviewItem,
+  ExamEvalSettings,
+  buildExamAnswerReviewItems,
+  getCachedExamEvalSettings,
+  resolveExamKkm,
+  subscribeToExamEvalSettings,
+} from '../utils/examResultEvaluation';
 
 
 interface Props {
@@ -419,6 +428,9 @@ export const StudentDashboard: React.FC<Props> = ({
   const [currentQIndex, setCurrentQIndex] = useState<number>(0);
   const [answers, setAnswers] = useState<Record<string, any>>({});
   const [timeLeft, setTimeLeft] = useState<number>(0);
+  const [examEvalSettings, setExamEvalSettings] = useState<ExamEvalSettings>(() =>
+    getCachedExamEvalSettings()
+  );
   const [examResult, setExamResult] = useState<{
     score: number;
     maxScore: number;
@@ -427,6 +439,11 @@ export const StudentDashboard: React.FC<Props> = ({
     totalHots?: number;
     lockedPracticeOnly?: boolean;
     lockedScore?: number;
+    correctCount?: number;
+    wrongCount?: number;
+    totalQuestions?: number;
+    kkm?: number;
+    reviewItems?: ExamAnswerReviewItem[];
   } | null>(null);
   const [firestoreSaveStatus, setFirestoreSaveStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
   const [isSavingSubmission, setIsSavingSubmission] = useState<boolean>(false);
@@ -528,6 +545,13 @@ export const StudentDashboard: React.FC<Props> = ({
       unsubFallback();
     };
   }, [profile?.npsn, tkaSessionConfig.defaultDateKey]);
+
+  useEffect(() => {
+    const unsub = subscribeToExamEvalSettings(profile?.npsn, (synced) => {
+      setExamEvalSettings(synced);
+    });
+    return () => unsub();
+  }, [profile?.npsn]);
 
   useEffect(() => {
     if (viewMode !== 'tka' && viewMode !== 'home') return;
@@ -1953,6 +1977,13 @@ export const StudentDashboard: React.FC<Props> = ({
       }
     });
 
+    const reviewSummary = buildExamAnswerReviewItems(canonicalList, sanitizedAnswers);
+    const resolvedKkm = resolveExamKkm({
+      mapel: finishedExam.mapel,
+      subjects,
+      settings: examEvalSettings,
+    });
+
     const { benarHots, totalHots } = computeExamHotsStats(
       canonicalList,
       sanitizedAnswers,
@@ -2239,8 +2270,15 @@ export const StudentDashboard: React.FC<Props> = ({
       totalHots,
       lockedPracticeOnly: tkaLockedPracticeOnly,
       lockedScore: tkaLockedScore,
+      correctCount: reviewSummary.correctCount,
+      wrongCount: reviewSummary.wrongCount,
+      totalQuestions: reviewSummary.totalQuestions,
+      kkm: resolvedKkm,
+      reviewItems: reviewSummary.items,
     });
+    setSubmittingModalState((prev) => ({ ...prev, isOpen: false }));
     setIsExamRunning(false);
+    onExamActiveChange?.(false);
     setResumedNotice(null);
     setIsSavingSubmission(false);
     isSubmittingExamRef.current = false;
@@ -3978,145 +4016,103 @@ export const StudentDashboard: React.FC<Props> = ({
 
         {/* HASIL UJIAN (MUNCUL SETELAH SELESAI / AUTO SUBMIT) */}
         {examResult && activeExamObj && (
-          <div className="p-8 rounded-3xl bg-white border-2 border-emerald-300 shadow-lg text-center space-y-4 animate-in zoom-in-95 duration-300">
-            <div className="w-16 h-16 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto">
-              <CheckCircle2 className="w-10 h-10" />
-            </div>
-            <div>
-              <span
-                className={`text-xs font-black uppercase px-3 py-1 rounded-full border ${
-                  examResult.lockedPracticeOnly
-                    ? 'text-indigo-700 bg-indigo-50 border-indigo-200'
-                    : 'text-emerald-700 bg-emerald-50 border-emerald-200'
-                }`}
-              >
-                {examResult.lockedPracticeOnly
-                  ? 'Mode Latihan Selesai • Nilai Resmi Tetap Terkunci'
-                  : 'Ujian Berhasil Diselesaikan & Tersinkronisasi'}
-              </span>
-              <h3 className="font-display font-black text-2xl text-slate-800 mt-2">
-                {examResult.lockedPracticeOnly
-                  ? `Skor Percobaan Latihan: ${examResult.score} / 100`
-                  : `Nilai Akhir: ${examResult.score} / 100`}
-              </h3>
-              <p className="text-xs text-slate-500 mt-1">
-                {activeExamObj.judul} • Peserta: {currentStudent.nama}
-              </p>
-              <div className="flex flex-wrap items-center justify-center gap-2 mt-2">
-                {typeof examResult.durasiDetik === 'number' && (
-                  <span className="text-[11px] font-bold bg-slate-100 text-slate-700 px-2.5 py-0.5 rounded-lg">
-                    Durasi: {formatDurasiDetik(examResult.durasiDetik)}
-                  </span>
-                )}
-                {typeof examResult.totalHots === 'number' && examResult.totalHots > 0 && (
-                  <span className="text-[11px] font-bold bg-purple-100 text-purple-800 px-2.5 py-0.5 rounded-lg">
-                    Benar Soal Sulit (HOTS): {examResult.benarHots ?? 0}/{examResult.totalHots}
-                  </span>
-                )}
-              </div>
-            </div>
+          <div className="animate-in zoom-in-95 duration-300">
+            <ExamResultEvaluationView
+              studentName={currentStudent.nama}
+              studentClass={currentStudent.kelas}
+              examTitle={activeExamObj.judul}
+              paketLabel={activeExamObj.paketName}
+              mapelLabel={activeExamObj.mapel}
+              score={examResult.score}
+              kkm={examResult.kkm ?? examEvalSettings.defaultKkm}
+              evalSettings={examEvalSettings}
+              correctCount={examResult.correctCount}
+              wrongCount={examResult.wrongCount}
+              totalQuestions={examResult.totalQuestions}
+              durasiLabel={
+                typeof examResult.durasiDetik === 'number'
+                  ? formatDurasiDetik(examResult.durasiDetik)
+                  : undefined
+              }
+              benarHots={examResult.benarHots}
+              totalHots={examResult.totalHots}
+              lockedPracticeOnly={examResult.lockedPracticeOnly}
+              lockedScore={examResult.lockedScore}
+              reviewItems={examResult.reviewItems}
+              allowAnswerReview={examEvalSettings.allowAnswerReview}
+              primaryBackLabel="Kembali ke Beranda / Daftar Soal"
+              onBackToList={() => {
+                setSelectedExamId('');
+                setExamResult(null);
+                setFirestoreSaveStatus('idle');
+                setRunningExamSnapshot(null);
+                setViewMode('home');
+              }}
+              onOpenReport={() => onNavigateTab('rapor')}
+              reportButtonLabel="Lihat Hasil di e-Rapor"
+              onOpenSarah={() => {
+                window.dispatchEvent(
+                  new CustomEvent('serbu21-open-tanya-sarah', {
+                    detail: {
+                      examId: activeExamObj.id,
+                      paketName: activeExamObj.paketName,
+                      mapel: activeExamObj.mapel,
+                      category: activeExamObj.category,
+                      autoRequestFeedback: true,
+                    },
+                  })
+                );
+              }}
+              statusBannerSlot={
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-left">
+                  <div
+                    className={`px-3.5 py-2.5 rounded-2xl border flex items-center gap-2.5 ${
+                      firestoreSaveStatus === 'saving' || offlineQueueNotice
+                        ? 'bg-amber-50 border-amber-200'
+                        : 'bg-emerald-50/80 border-emerald-200'
+                    }`}
+                  >
+                    <div
+                      className={`w-7 h-7 rounded-xl flex items-center justify-center shrink-0 text-white ${
+                        firestoreSaveStatus === 'saving' || offlineQueueNotice ? 'bg-amber-500' : 'bg-emerald-600'
+                      }`}
+                    >
+                      {firestoreSaveStatus === 'saving' ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Database className="w-3.5 h-3.5" />
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-[10px] font-black uppercase tracking-wide text-slate-800">
+                        1. Simpan Firestore ({offlineQueueNotice ? 'Antrean Offline' : 'Instan'})
+                      </p>
+                      <p className={`text-[11px] font-semibold truncate ${offlineQueueNotice ? 'text-amber-800' : 'text-emerald-800'}`}>
+                        {firestoreSaveStatus === 'saving'
+                          ? 'Mengirim jawaban ke Firestore...'
+                          : offlineQueueNotice
+                          ? 'Tersimpan aman lokal, otomatis terkirim saat online'
+                          : 'Jawaban & status selesai tersimpan'}
+                      </p>
+                    </div>
+                  </div>
 
-            {examResult.lockedPracticeOnly ? (
-              <div className="max-w-lg mx-auto p-3.5 rounded-2xl bg-amber-50 border border-amber-300 text-amber-950 text-xs font-bold leading-relaxed">
-                Latihan Selesai! Skor percobaan latihan Anda: <strong>{examResult.score}</strong>. Catatan: Nilai resmi TKA pertama Anda (<strong>{examResult.lockedScore ?? examResult.score}</strong>) sudah masuk &amp; terkunci di sistem Guru sehingga tidak berubah.
-              </div>
-            ) : (
-              <p className="text-xs text-slate-600 max-w-md mx-auto leading-relaxed">
-                Nilai Anda telah otomatis tersimpan ke data penilaian sekolah dan langsung terintegrasi dengan Rekap Nilai (Leger) serta e-Rapor resmi.
-              </p>
-            )}
-
-            {/* Indikator Status Terpisah: Simpan Jawaban Firestore (Instan) vs Analisis SARAH AI (Async Queue) */}
-            <div className="max-w-xl mx-auto grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-left pt-1">
-              <div
-                className={`px-3.5 py-2.5 rounded-2xl border flex items-center gap-2.5 ${
-                  firestoreSaveStatus === 'saving' || offlineQueueNotice
-                    ? 'bg-amber-50 border-amber-200'
-                    : 'bg-emerald-50/80 border-emerald-200'
-                }`}
-              >
-                <div
-                  className={`w-7 h-7 rounded-xl flex items-center justify-center shrink-0 text-white ${
-                    firestoreSaveStatus === 'saving' || offlineQueueNotice ? 'bg-amber-500' : 'bg-emerald-600'
-                  }`}
-                >
-                  {firestoreSaveStatus === 'saving' ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Database className="w-3.5 h-3.5" />
-                  )}
+                  <div className="px-3.5 py-2.5 rounded-2xl border bg-indigo-50/70 border-indigo-200 flex items-center gap-2.5">
+                    <div className="w-7 h-7 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0">
+                      <Zap className="w-3.5 h-3.5" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-[10px] font-black uppercase tracking-wide text-indigo-950">
+                        2. Analisis SARAH (Async)
+                      </p>
+                      <p className="text-[11px] font-semibold text-indigo-800 truncate">
+                        Siap via antrean AbortController &amp; Cache
+                      </p>
+                    </div>
+                  </div>
                 </div>
-                <div className="min-w-0">
-                  <p className="text-[10px] font-black uppercase tracking-wide text-slate-800">
-                    1. Simpan Firestore ({offlineQueueNotice ? 'Antrean Offline' : 'Instan'})
-                  </p>
-                  <p className={`text-[11px] font-semibold truncate ${offlineQueueNotice ? 'text-amber-800' : 'text-emerald-800'}`}>
-                    {firestoreSaveStatus === 'saving'
-                      ? 'Mengirim jawaban ke Firestore...'
-                      : offlineQueueNotice
-                      ? 'Tersimpan aman lokal, otomatis terkirim saat online'
-                      : '✓ Jawaban & status selesai tersimpan'}
-                  </p>
-                </div>
-              </div>
-
-              <div className="px-3.5 py-2.5 rounded-2xl border bg-indigo-50/70 border-indigo-200 flex items-center gap-2.5">
-                <div className="w-7 h-7 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0">
-                  <Zap className="w-3.5 h-3.5" />
-                </div>
-                <div className="min-w-0">
-                  <p className="text-[10px] font-black uppercase tracking-wide text-indigo-950">
-                    2. Analisis SARAH (Async)
-                  </p>
-                  <p className="text-[11px] font-semibold text-indigo-800 truncate">
-                    Siap via antrean AbortController &amp; Cache
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-center gap-3 pt-3">
-              <button
-                type="button"
-                onClick={() => {
-                  window.dispatchEvent(
-                    new CustomEvent('serbu21-open-tanya-sarah', {
-                      detail: {
-                        examId: activeExamObj.id,
-                        paketName: activeExamObj.paketName,
-                        mapel: activeExamObj.mapel,
-                        category: activeExamObj.category,
-                        autoRequestFeedback: true,
-                      },
-                    })
-                  );
-                }}
-                className="px-6 py-2.5 rounded-2xl bg-gradient-to-r from-rose-600 to-indigo-600 hover:from-rose-700 hover:to-indigo-700 text-white font-display font-black text-xs shadow-md transition cursor-pointer flex items-center gap-1.5"
-              >
-                <Sparkles className="w-4 h-4" />
-                <span>Tanya SARAH Soal yang Masih Salah</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedExamId('');
-                  setExamResult(null);
-                  setFirestoreSaveStatus('idle');
-                  setRunningExamSnapshot(null);
-                  setViewMode('home');
-                }}
-                className="px-6 py-2.5 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white font-display font-black text-xs shadow-md transition cursor-pointer"
-              >
-                Kembali ke Beranda Siswa
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigateTab('rapor')}
-                className="px-6 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-display font-black text-xs shadow-md shadow-emerald-600/20 transition cursor-pointer"
-              >
-                Lihat Hasil di e-Rapor
-              </button>
-            </div>
+              }
+            />
           </div>
         )}
       </div>
@@ -4145,75 +4141,6 @@ export const StudentDashboard: React.FC<Props> = ({
                   timeUpModal.status === 'submitting'
                     ? 'bg-amber-100 text-amber-900'
                     : 'bg-emerald-100 text-emerald-900'
-                }`}
-              >
-                {timeUpModal.status === 'submitting'
-                  ? `Waktu Ujian ${timeUpModal.category === 'tka' ? 'TKA' : 'CBT'} Berakhir`
-                  : 'Pengiriman Otomatis Selesai'}
-              </span>
-              <h3 className="font-display font-black text-lg sm:text-xl text-slate-900">
-                {timeUpModal.status === 'submitting'
-                  ? 'Mengirim Jawaban ke Database...'
-                  : 'Jawaban Berhasil Dikirim & Sesi Ditutup'}
-              </h3>
-              <p className="text-xs font-bold text-slate-500">{timeUpModal.examTitle}</p>
-            </div>
-
-            <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 text-xs text-slate-700 space-y-1.5">
-              {timeUpModal.status === 'submitting' ? (
-                <p className="leading-relaxed">
-                  Durasi pengerjaan ujian telah habis. Sistem sedang menyimpan dan mengirimkan{' '}
-                  <strong>
-                    {timeUpModal.answeredCount} dari {timeUpModal.totalQuestions}
-                  </strong>{' '}
-                  jawaban Anda secara otomatis ke database sekolah sebelum sesi ditutup...
-                </p>
-              ) : (
-                <>
-                  <p className="leading-relaxed">
-                    {timeUpModal.cloudSaved
-                      ? 'Seluruh jawaban Anda telah otomatis terkirim dan tersimpan aman di database sekolah sebelum sesi ujian ditutup.'
-                      : 'Seluruh jawaban Anda telah tersimpan di sistem sekolah dan masuk antrean sinkronisasi database.'}
-                  </p>
-                  <div className="flex items-center justify-center gap-4 pt-1 font-display font-black text-slate-900">
-                    <span>
-                      Terjawab: {timeUpModal.answeredCount}/{timeUpModal.totalQuestions} Soal
-                    </span>
-                    <span className="text-emerald-700">Nilai Akhir: {timeUpModal.score ?? 0}/100</span>
-                  </div>
-                </>
-              )}
-            </div>
-
-            {timeUpModal.status === 'submitting' ? (
-              <div className="flex items-center justify-center gap-2 text-xs font-bold text-amber-700 py-1">
-                <span className="w-4 h-4 border-2 border-amber-600 border-t-transparent rounded-full animate-spin inline-block" />
-                <span>Mohon tunggu sebentar, jangan tutup halaman...</span>
-              </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setTimeUpModal(null)}
-                className="w-full py-3 rounded-2xl bg-rose-600 hover:bg-rose-700 text-white font-display font-black text-xs sm:text-sm shadow-md transition cursor-pointer"
-              >
-                Tutup &amp; Lihat Hasil Ujian
-              </button>
-            )}
-          </div>
-        </div>
-      )}
-      {timeUpModal?.isOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-md w-full p-6 text-center space-y-4 shadow-2xl border border-slate-200">
-            <div className="w-12 h-12 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center mx-auto">
-              <Clock className="w-6 h-6 animate-pulse" />
-            </div>
-            <div>
-              <span
-                className={`text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full ${
-                  timeUpModal.status === 'submitting'
-                    ? 'bg-amber-100 text-amber-800'
-                    : 'bg-emerald-100 text-emerald-800'
                 }`}
               >
                 {timeUpModal.status === 'submitting'
@@ -4304,12 +4231,10 @@ export const StudentDashboard: React.FC<Props> = ({
                   setSubmittingModalState((prev) => ({ ...prev, isOpen: false }));
                   setIsExamRunning(false);
                   onExamActiveChange?.(false);
-                  setViewMode('home');
-                  setSelectedExamId('');
                 }}
                 className="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-display font-black text-xs shadow-lg cursor-pointer transition"
               >
-                Selesai &amp; Kembali ke Beranda
+                Lihat Hasil Pengerjaan Soal
               </button>
             ) : (
               <div className="text-[11px] text-amber-800 font-bold bg-amber-50 p-3 rounded-xl border border-amber-200">

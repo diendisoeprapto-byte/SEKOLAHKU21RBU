@@ -362,6 +362,12 @@ export interface TKACpTp {
 export interface TKAQuestion extends CBTQuestion {
   jenisTka: TKAJenis;
   mapel: string;
+  targetKelas?: string;
+  kodeSubKompetensi?: string;
+  subKompetensi?: string;
+  levelKognitif?: string;
+  kompetensiTka?: string;
+  waktuMenit?: number;
 }
 
 export interface TKAExam {

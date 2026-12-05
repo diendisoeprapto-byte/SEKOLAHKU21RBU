@@ -173,6 +173,16 @@ import {
   unlockAndRecalculateCbtResults,
   unlockCbtForManualEdit,
 } from '../../utils/examScoreUnlock';
+import { ExamKkmSettingsCard } from '../ExamKkmSettingsCard';
+import { ExamResultEvaluationView } from '../ExamResultEvaluationView';
+import {
+  ExamAnswerReviewItem,
+  ExamEvalSettings,
+  buildExamAnswerReviewItems,
+  getCachedExamEvalSettings,
+  resolveExamKkm,
+  subscribeToExamEvalSettings,
+} from '../../utils/examResultEvaluation';
 
 interface Props {
   activeUser: ActiveUser;
@@ -214,7 +224,21 @@ export const CBTTab: React.FC<Props> = ({
   const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
   const [studentAnswers, setStudentAnswers] = useState<Record<string, any>>({});
   const [timeLeft, setTimeLeft] = useState(3600); // 60 mins
-  const [examResult, setExamResult] = useState<{ score: number; total: number } | null>(null);
+  const [examEvalSettings, setExamEvalSettings] = useState<ExamEvalSettings>(() =>
+    getCachedExamEvalSettings()
+  );
+  const [examResult, setExamResult] = useState<{
+    score: number;
+    total: number;
+    correctCount: number;
+    wrongCount: number;
+    totalQuestions: number;
+    kkm: number;
+    durasiDetik?: number;
+    benarHots?: number;
+    totalHots?: number;
+    reviewItems: ExamAnswerReviewItem[];
+  } | null>(null);
   const [timeUpModal, setTimeUpModal] = useState<{
     isOpen: boolean;
     status: 'submitting' | 'done';
@@ -249,6 +273,13 @@ export const CBTTab: React.FC<Props> = ({
       window.removeEventListener('storage', syncExams);
     };
   }, []);
+
+  useEffect(() => {
+    const unsub = subscribeToExamEvalSettings(profile?.npsn, (synced) => {
+      setExamEvalSettings(synced);
+    });
+    return () => unsub();
+  }, [profile?.npsn]);
 
   // Tab mode for teacher: "bank-soal" (default), "pengaturan", "ujian", or "laporan-cbt"
   const [subTab, setSubTab] = useState<'bank-soal' | 'pengaturan' | 'ujian' | 'laporan-cbt'>(
@@ -1645,7 +1676,25 @@ export const CBTTab: React.FC<Props> = ({
       console.warn('Immediate CBT database flush warning:', dbErr);
     }
 
-    setExamResult({ score: finalGrade, total: 100 });
+    const reviewSummary = buildExamAnswerReviewItems(evaluatedQuestions, studentAnswers);
+    const resolvedKkm = resolveExamKkm({
+      mapel: selectedMapel,
+      subjects,
+      settings: examEvalSettings,
+    });
+
+    setExamResult({
+      score: finalGrade,
+      total: 100,
+      correctCount: reviewSummary.correctCount,
+      wrongCount: reviewSummary.wrongCount,
+      totalQuestions: reviewSummary.totalQuestions,
+      kkm: resolvedKkm,
+      durasiDetik,
+      benarHots,
+      totalHots,
+      reviewItems: reviewSummary.items,
+    });
     setIsExamRunning(false);
     setIsSavingSubmission(false);
     isSubmittingExamRef.current = false;
@@ -3434,6 +3483,14 @@ export const CBTTab: React.FC<Props> = ({
                 </label>
               </div>
             </div>
+
+            {/* 4. Setting KKM / KKTP, Predikat & Ringkasan Hasil Siswa */}
+            <ExamKkmSettingsCard
+              npsn={profile?.npsn}
+              updatedBy={activeUser.name}
+              accent="emerald"
+              showToast={showToast}
+            />
           </div>
         )}
 
@@ -3478,9 +3535,31 @@ export const CBTTab: React.FC<Props> = ({
                 </div>
 
                 {examResult && (
-                  <div className="p-4 rounded-2xl bg-emerald-100/70 border border-emerald-300 text-center space-y-1">
-                    <span className="text-xs font-bold text-emerald-800">Hasil Ujian Terakhir:</span>
-                    <h4 className="text-3xl font-display font-black text-emerald-950">{examResult.score} / 100</h4>
+                  <div className="pt-2">
+                    <ExamResultEvaluationView
+                      studentName={activeUser.name || 'Peserta CBT'}
+                      studentClass={activeUser.studentData?.kelas || targetKelas}
+                      examTitle={activeExam.judul}
+                      paketLabel={selectedPaket}
+                      mapelLabel={selectedMapel}
+                      score={examResult.score}
+                      kkm={examResult.kkm}
+                      evalSettings={examEvalSettings}
+                      correctCount={examResult.correctCount}
+                      wrongCount={examResult.wrongCount}
+                      totalQuestions={examResult.totalQuestions}
+                      durasiLabel={
+                        typeof examResult.durasiDetik === 'number'
+                          ? formatDurasiDetik(examResult.durasiDetik)
+                          : undefined
+                      }
+                      benarHots={examResult.benarHots}
+                      totalHots={examResult.totalHots}
+                      reviewItems={examResult.reviewItems}
+                      allowAnswerReview={examEvalSettings.allowAnswerReview}
+                      primaryBackLabel="Tutup Hasil & Kembali ke Daftar"
+                      onBackToList={() => setExamResult(null)}
+                    />
                   </div>
                 )}
               </div>

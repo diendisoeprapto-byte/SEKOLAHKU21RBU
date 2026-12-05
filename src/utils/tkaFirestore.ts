@@ -37,6 +37,8 @@ import { compressDataUrlImage } from './imageUtils';
 import { formatDurasiDetik } from './examRanking';
 import { writeDocWithRetry } from './cbtResultFirestore';
 import {
+  SCHOOLS_COLLECTION,
+  getActiveSchoolNpsn,
   syncSeparatedAllTkaQuestionsToTenant,
   syncSeparatedTkaBucketToTenant,
 } from './examAnswerKeyFirestore';
@@ -429,6 +431,18 @@ export async function saveSingleTkaQuestionToFirestore(
       serverTime: serverTimestamp(),
     });
     await setDoc(docRef, cleanQuestion, { merge: true });
+    try {
+      const tenantDocRef = doc(
+        db,
+        SCHOOLS_COLLECTION,
+        getActiveSchoolNpsn(),
+        TKA_QUESTIONS_COLLECTION,
+        questionId
+      );
+      await setDoc(tenantDocRef, cleanQuestion, { merge: true });
+    } catch (tenantErr) {
+      console.warn('Mirror soal TKA ke tenant warning:', tenantErr);
+    }
     const mergedBucket = [
       ...getStoredTKAQuestions().filter(
         (q) =>
@@ -461,6 +475,13 @@ export async function deleteTkaQuestionFromFirestore(questionId: string): Promis
     const localBefore = getStoredTKAQuestions();
     const targetQ = localBefore.find((q) => q.id === safeId);
     await deleteDoc(doc(db, TKA_QUESTIONS_COLLECTION, safeId));
+    try {
+      await deleteDoc(
+        doc(db, SCHOOLS_COLLECTION, getActiveSchoolNpsn(), TKA_QUESTIONS_COLLECTION, safeId)
+      );
+    } catch (tenantErr) {
+      console.warn('Hapus mirror soal TKA tenant warning:', tenantErr);
+    }
     if (targetQ) {
       const remainingBucket = localBefore.filter(
         (q) =>
@@ -491,10 +512,12 @@ export async function saveTkaQuestionsBatchToFirestore(
       const sizeSafeQuestions = await Promise.all(
         questions.map((q) => ensureTkaQuestionWithinFirestoreLimit(q))
       );
+      const activeNpsn = getActiveSchoolNpsn();
       const CHUNK_SIZE = 20;
       for (let i = 0; i < sizeSafeQuestions.length; i += CHUNK_SIZE) {
         const chunk = sizeSafeQuestions.slice(i, i + CHUNK_SIZE);
         const batch = writeBatch(db);
+        const tenantDocs: Array<{ id: string; payload: Record<string, any> }> = [];
         chunk.forEach((q, offset) => {
           const orderIndex = startOrderIndex + i + offset;
           const questionId = sanitizeQuestionId(q.id, orderIndex);
@@ -507,8 +530,22 @@ export async function saveTkaQuestionsBatchToFirestore(
             serverTime: serverTimestamp(),
           });
           batch.set(docRef, cleanQuestion, { merge: true });
+          tenantDocs.push({ id: questionId, payload: cleanQuestion });
         });
         await batch.commit();
+        try {
+          const tenantBatch = writeBatch(db);
+          tenantDocs.forEach((item) => {
+            tenantBatch.set(
+              doc(db, SCHOOLS_COLLECTION, activeNpsn, TKA_QUESTIONS_COLLECTION, item.id),
+              item.payload,
+              { merge: true }
+            );
+          });
+          await tenantBatch.commit();
+        } catch (tenantBatchErr) {
+          console.warn('Mirror batch soal TKA ke tenant warning:', tenantBatchErr);
+        }
       }
       const existingAll = getStoredTKAQuestions();
       const mapById = new Map<string, TKAQuestion>();

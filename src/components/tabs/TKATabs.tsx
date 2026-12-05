@@ -160,7 +160,15 @@ import {
   sortExamRankingsWithTieBreaker,
 } from '../../utils/examRanking';
 import { evaluateQuestionScore } from '../../utils/answerChecker';
-import { parseQuestionsFromDocx, convertToTkaQuestions } from '../../utils/docxImporter';
+import {
+  parseTkaQuestionsFromDocx,
+  downloadTkaWordTemplateDocx,
+  normalizeTkaJenisValue,
+  normalizeTkaMapelValue,
+  TkaDocxParseOutput,
+  TkaDocxParsedItem,
+} from '../../utils/tkaDocxImporter';
+import { TkaDocxPreviewModal } from '../modals/TkaDocxPreviewModal';
 import { compressQuestionImage } from '../../utils/imageUtils';
 import { formatNipLabel, resolveKepalaSekolah, resolveWaliKelas } from '../../utils/teacherSync';
 import { exportTkaAnalisisToPdf } from '../../utils/analisisReportExport';
@@ -230,6 +238,16 @@ import {
   mergeQuestionsWithAnswerKeys,
   stripAnswerKeysFromQuestion,
 } from '../../utils/examAnswerKeyFirestore';
+import { ExamKkmSettingsCard } from '../ExamKkmSettingsCard';
+import { ExamResultEvaluationView } from '../ExamResultEvaluationView';
+import {
+  ExamAnswerReviewItem,
+  ExamEvalSettings,
+  buildExamAnswerReviewItems,
+  getCachedExamEvalSettings,
+  resolveExamKkm,
+  subscribeToExamEvalSettings,
+} from '../../utils/examResultEvaluation';
 
 function slugifyTkaId(val: string): string {
   return String(val || '')
@@ -426,6 +444,11 @@ export const TKATabs: React.FC<Props> = ({
   const [editingTkaQuestionId, setEditingTkaQuestionId] = useState<string | null>(null);
   const [confirmDeleteTkaQId, setConfirmDeleteTkaQId] = useState<string | null>(null);
   const docxTkaInputRef = useRef<HTMLInputElement | null>(null);
+  const [importTargetPaket, setImportTargetPaket] = useState<'sesuai_file' | TKAJenis>('sesuai_file');
+  const [isParsingDocx, setIsParsingDocx] = useState<boolean>(false);
+  const [docxPreviewResult, setDocxPreviewResult] = useState<TkaDocxParseOutput | null>(null);
+  const [isDocxPreviewOpen, setIsDocxPreviewOpen] = useState<boolean>(false);
+  const [isImportingDocxSaving, setIsImportingDocxSaving] = useState<boolean>(false);
 
   // 4. Analisis TKA State (Dropdown Paket, Kelas, Mata Pelajaran, KKM & Tab Ringkas)
   const [analisisMapelTka, setAnalisisMapelTka] = useState<string>('all');
@@ -481,6 +504,16 @@ export const TKATabs: React.FC<Props> = ({
   const [activeExamDurationSeconds, setActiveExamDurationSeconds] = useState(3600);
   const [isExamCompleted, setIsExamCompleted] = useState(false);
   const [lastExamResult, setLastExamResult] = useState<any | null>(null);
+  const [examEvalSettings, setExamEvalSettings] = useState<ExamEvalSettings>(() =>
+    getCachedExamEvalSettings()
+  );
+  const [tkaExamReviewSummary, setTkaExamReviewSummary] = useState<{
+    correctCount: number;
+    wrongCount: number;
+    totalQuestions: number;
+    kkm: number;
+    reviewItems: ExamAnswerReviewItem[];
+  } | null>(null);
   const [tkaPracticeResultInfo, setTkaPracticeResultInfo] = useState<{
     practiceScore: number;
     lockedScore: number;
@@ -537,6 +570,13 @@ export const TKATabs: React.FC<Props> = ({
       window.removeEventListener('sekolahku-cloud-sync-updated', syncCloudAll);
     };
   }, []);
+
+  useEffect(() => {
+    const unsub = subscribeToExamEvalSettings(profile?.npsn, (synced) => {
+      setExamEvalSettings(synced);
+    });
+    return () => unsub();
+  }, [profile?.npsn]);
 
   useEffect(() => {
     if (activeViewType === 'analisis-tka' || activeViewType === 'hasil-tka' || activeViewType === 'tes-tka-siswa') {
@@ -2245,65 +2285,286 @@ export const TKATabs: React.FC<Props> = ({
     showToast('Soal TKA berhasil dihapus', 'success');
   };
 
+  const importTkaExcelFile = (file: File, resetInput?: () => void) => {
+    const reader = new FileReader();
+    reader.onload = async (evt) => {
+      try {
+        const bstr = evt.target?.result;
+        const wb = XLSX.read(bstr, { type: 'binary' });
+        const ws = wb.Sheets[wb.SheetNames[0]];
+        const data: any[] = XLSX.utils.sheet_to_json(ws);
+
+        const bucketCounts = new Map<string, number>();
+        tkaQuestions.forEach((q) => {
+          const bk = `${q.jenisTka}__${q.mapel}`;
+          bucketCounts.set(bk, (bucketCounts.get(bk) || 0) + 1);
+        });
+
+        const importedQuestions: TKAQuestion[] = [];
+        let skippedOverLimit = 0;
+
+        data.forEach((row, idx) => {
+          const fallbackPaket: TKAJenis =
+            importTargetPaket !== 'sesuai_file'
+              ? importTargetPaket
+              : filterJenisTka !== 'all'
+              ? (filterJenisTka as TKAJenis)
+              : formPaket;
+          const rawJenis = row['Jenis TKA'] || row['jenisTka'] || row['Paket TKA'] || row['paketTka'];
+          const jenis: TKAJenis =
+            importTargetPaket !== 'sesuai_file'
+              ? importTargetPaket
+              : normalizeTkaJenisValue(rawJenis ? String(rawJenis) : undefined, fallbackPaket);
+          const rawMapel = row['Mata Pelajaran'] || row['mapel'];
+          const mapel = normalizeTkaMapelValue(rawMapel ? String(rawMapel) : undefined, formMapel);
+          const tipe = (row['Tipe Soal'] || row['tipe'] || 'isian') as any;
+          const judulRaw = String(row['Judul Teks'] || row['Judul'] || row['judulTeks'] || '').trim();
+          const pertanyaan = row['Pertanyaan'] || row['pertanyaan'];
+          const kunci = row['Kunci Jawaban'] || row['kunciJawaban'];
+          const bobot = Number(row['Bobot'] || row['bobot']) || 10;
+          const pembahasan = row['Pembahasan'] || row['pembahasan'] || '';
+          const opsiRaw = row['Opsi Pilihan'] || row['opsi'];
+          const posisiRaw = String(row['Posisi Gambar'] || row['posisiGambar'] || '').toLowerCase();
+          const posisiGambar: PosisiGambar = /bawah[\s_]*pertanyaan/.test(posisiRaw)
+            ? 'bawah_pertanyaan'
+            : /kanan[\s_]*teks/.test(posisiRaw)
+            ? 'kanan_teks'
+            : 'bawah_judul';
+
+          if (pertanyaan && kunci) {
+            const bk = `${jenis}__${mapel}`;
+            const curCount = bucketCounts.get(bk) || 0;
+            if (curCount >= MAX_QUESTIONS_PER_PACKAGE) {
+              skippedOverLimit++;
+              return;
+            }
+            bucketCounts.set(bk, curCount + 1);
+
+            let opsiParsed: string[] | undefined = undefined;
+            if (opsiRaw && typeof opsiRaw === 'string') {
+              opsiParsed = opsiRaw.split(',').map((o: string) => o.trim());
+            }
+
+            importedQuestions.push({
+              id: `tka_imp_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+              jenisTka: jenis,
+              mapel,
+              tipe,
+              judulTeks: judulRaw || undefined,
+              pertanyaan,
+              opsi: opsiParsed,
+              kunciJawaban: kunci,
+              bobot,
+              posisiGambar,
+              pembahasan,
+              cpId: cpTpList[0]?.id || 'cp_tka_01',
+              tpId: cpTpList[0]?.tpList?.[0]?.id || 'tp_01',
+            });
+          }
+        });
+
+        if (importedQuestions.length > 0) {
+          const startIndex = tkaQuestions.length;
+          const updated = [...tkaQuestions, ...importedQuestions];
+          setTkaQuestions(updated);
+          saveStoredTKAQuestions(updated);
+          const uniquePakets = Array.from(new Set(importedQuestions.map((q) => q.jenisTka)));
+          const uniqueMapels = Array.from(new Set(importedQuestions.map((q) => q.mapel)));
+          if (uniquePakets.length === 1) {
+            setFilterJenisTka(uniquePakets[0]);
+            setFormPaket(uniquePakets[0]);
+          } else {
+            setFilterJenisTka('all');
+          }
+          setFilterMapelTka(uniqueMapels.length === 1 ? uniqueMapels[0] : 'all');
+          const paketSummary = uniquePakets.join(', ');
+          const cloudOk = await saveTkaQuestionsBatchToFirestore(importedQuestions, startIndex);
+          if (!cloudOk) {
+            showToast(
+              `Berhasil mengimpor ${importedQuestions.length} butir soal (${paketSummary}) secara lokal, tetapi gagal sinkron ke cloud.`,
+              'error'
+            );
+          } else if (skippedOverLimit > 0) {
+            showToast(
+              `Berhasil mengimpor ${importedQuestions.length} soal TKA ke ${paketSummary}! (${skippedOverLimit} soal dilewati karena paket telah mencapai batas ${MAX_QUESTIONS_PER_PACKAGE} soal).`,
+              'success'
+            );
+          } else {
+            showToast(`Berhasil mengimpor ${importedQuestions.length} butir soal TKA ke ${paketSummary}!`, 'success');
+          }
+        } else if (skippedOverLimit > 0) {
+          showToast(
+            `Tidak ada soal ditambahkan karena paket tujuan sudah mencapai batas maksimal ${MAX_QUESTIONS_PER_PACKAGE} soal.`,
+            'error'
+          );
+        } else {
+          showToast('Tidak ada baris soal yang valid ditemukan dalam file.', 'error');
+        }
+      } catch (err) {
+        console.error('Import error:', err);
+        showToast('Gagal mengimpor file. Pastikan format kolom sesuai.', 'error');
+      } finally {
+        resetInput?.();
+      }
+    };
+    reader.readAsBinaryString(file);
+  };
+
   const handleImportDocxTka = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const ext = file.name.split('.').pop()?.toLowerCase() || '';
+
+    if (ext === 'xlsx' || ext === 'xls' || ext === 'csv') {
+      importTkaExcelFile(file, () => {
+        if (docxTkaInputRef.current) {
+          docxTkaInputRef.current.value = '';
+        }
+      });
+      return;
+    }
+
+    setIsParsingDocx(true);
     try {
-      const existingCount = tkaQuestions.filter(
-        (q) => q.jenisTka === formPaket && q.mapel === formMapel
-      ).length;
-      const remainingSlots = Math.max(0, MAX_QUESTIONS_PER_PACKAGE - existingCount);
-      if (remainingSlots <= 0) {
+      const effectivePaket: TKAJenis =
+        importTargetPaket !== 'sesuai_file'
+          ? importTargetPaket
+          : filterJenisTka !== 'all'
+          ? (filterJenisTka as TKAJenis)
+          : formPaket;
+      const res = await parseTkaQuestionsFromDocx(file, {
+        defaultPaket: effectivePaket,
+        defaultMapel: formMapel,
+        defaultKelas: formTargetKelas,
+        cpTpList,
+        forceTargetPaket: importTargetPaket !== 'sesuai_file',
+      });
+      if (!res.success || res.items.length === 0) {
         showToast(
-          `Paket ${formPaket} • ${formMapel} sudah mencapai batas maksimal ${MAX_QUESTIONS_PER_PACKAGE} soal.`,
+          res.error || 'Gagal membaca butir soal dari berkas Word (.docx).',
+          'error'
+        );
+        return;
+      }
+      setDocxPreviewResult(res);
+      setIsDocxPreviewOpen(true);
+    } catch (err: any) {
+      showToast('Gagal memproses berkas Word (.docx): ' + (err?.message || ''), 'error');
+    } finally {
+      setIsParsingDocx(false);
+      if (docxTkaInputRef.current) {
+        docxTkaInputRef.current.value = '';
+      }
+    }
+  };
+
+  const handleConfirmDocxPreviewImport = async (selectedItems: TkaDocxParsedItem[]) => {
+    if (isImportingDocxSaving || selectedItems.length === 0) return;
+    setIsImportingDocxSaving(true);
+    try {
+      const bucketCounts = new Map<string, number>();
+      tkaQuestions.forEach((q) => {
+        const bk = `${q.jenisTka}__${q.mapel}`;
+        bucketCounts.set(bk, (bucketCounts.get(bk) || 0) + 1);
+      });
+
+      const accepted: TKAQuestion[] = [];
+      const durationPairs = new Map<string, { paket: string; mapel: string; minutes: number }>();
+      let skippedOverLimit = 0;
+
+      selectedItems.forEach((item) => {
+        const q = item.question;
+        const bk = `${q.jenisTka}__${q.mapel}`;
+        const curCount = bucketCounts.get(bk) || 0;
+        if (curCount >= MAX_QUESTIONS_PER_PACKAGE) {
+          skippedOverLimit++;
+          return;
+        }
+        bucketCounts.set(bk, curCount + 1);
+        accepted.push({
+          ...q,
+          targetKelas: item.targetKelas || q.targetKelas || formTargetKelas,
+          kodeSubKompetensi: item.kodeSubKompetensi || q.kodeSubKompetensi,
+          subKompetensi: item.subKompetensi || q.subKompetensi,
+          kompetensiTka: item.kompetensiTka || q.kompetensiTka,
+          levelKognitif: item.levelKognitif || q.levelKognitif,
+          waktuMenit: item.waktuMenit || q.waktuMenit,
+        });
+
+        const mins = Number(item.waktuMenit || q.waktuMenit || 0);
+        if (Number.isFinite(mins) && mins >= 5 && mins <= 300) {
+          durationPairs.set(bk, { paket: q.jenisTka, mapel: q.mapel, minutes: Math.round(mins) });
+        }
+      });
+
+      if (accepted.length === 0) {
+        showToast(
+          `Tidak ada soal ditambahkan karena paket tujuan sudah mencapai batas maksimal ${MAX_QUESTIONS_PER_PACKAGE} soal.`,
           'error'
         );
         return;
       }
 
-      showToast('Membaca berkas DOCX soal TKA...', 'success');
-      const res = await parseQuestionsFromDocx(file);
-      if (!res.success || res.questions.length === 0) {
-        showToast(res.error || 'Gagal membaca butir soal dari berkas Word (.docx)', 'error');
-        return;
-      }
-      const convertedAll = convertToTkaQuestions(res.questions, formMapel, formPaket);
-      const accepted = convertedAll.slice(0, remainingSlots);
       const startIndex = tkaQuestions.length;
       const updated = [...tkaQuestions, ...accepted];
       setTkaQuestions(updated);
       saveStoredTKAQuestions(updated);
-      if (filterJenisTka !== 'all' && filterJenisTka !== formPaket) {
-        setFilterJenisTka(formPaket);
+
+      // Sinkronkan filter agar soal yang baru diimpor langsung terlihat di daftar Bank Soal TKA
+      const uniquePakets = Array.from(new Set(accepted.map((q) => q.jenisTka)));
+      const uniqueMapels = Array.from(new Set(accepted.map((q) => q.mapel)));
+      if (uniquePakets.length === 1) {
+        setFilterJenisTka(uniquePakets[0]);
+        setFormPaket(uniquePakets[0]);
+      } else {
+        setFilterJenisTka('all');
       }
-      if (filterMapelTka !== 'all' && filterMapelTka !== formMapel) {
-        setFilterMapelTka(formMapel);
+      if (uniqueMapels.length === 1) {
+        setFilterMapelTka(uniqueMapels[0]);
+      } else {
+        setFilterMapelTka('all');
       }
 
-      const cloudOk = await saveTkaQuestionsBatchToFirestore(accepted, startIndex);
-      const skippedCount = convertedAll.length - accepted.length;
+      // Sinkronkan waktu pengerjaan jika tercantum pada file Word
+      durationPairs.forEach((pair) => {
+        const currentStoredDur = getTKADurationMinutes(tkaDurations, pair.paket, pair.mapel);
+        if (currentStoredDur !== pair.minutes) {
+          handleSaveTkaDuration(pair.paket, pair.mapel, pair.minutes, true);
+        }
+      });
+
+      let cloudOk = false;
+      try {
+        cloudOk = await saveTkaQuestionsBatchToFirestore(accepted, startIndex);
+      } catch (cloudErr) {
+        console.warn('Simpan batch soal TKA impor Word warning:', cloudErr);
+        cloudOk = false;
+      }
+
+      setIsDocxPreviewOpen(false);
+      setDocxPreviewResult(null);
+
+      const paketSummary = uniquePakets.join(', ');
       if (!cloudOk) {
         showToast(
-          `Berhasil mengimpor ${accepted.length} soal secara lokal, tetapi gagal sinkron ke cloud.`,
+          `Berhasil memasukkan ${accepted.length} soal TKA (${paketSummary}) ke Bank Soal secara lokal, tetapi sinkron cloud tertunda.`,
           'error'
         );
-      } else if (skippedCount > 0) {
+      } else if (skippedOverLimit > 0) {
         showToast(
-          `Berhasil mengimpor ${accepted.length} soal TKA (mencapai batas ${MAX_QUESTIONS_PER_PACKAGE} soal/paket; ${skippedCount} soal berlebih dilewati).`,
+          `Berhasil mengimpor ${accepted.length} soal TKA ke ${paketSummary} dari Word (.docx) dan menyimpannya ke cloud! (${skippedOverLimit} soal dilewati karena mencapai batas ${MAX_QUESTIONS_PER_PACKAGE} soal/paket).`,
           'success'
         );
       } else {
         showToast(
-          `Berhasil mengimpor ${accepted.length} soal TKA (${existingCount + accepted.length}/${MAX_QUESTIONS_PER_PACKAGE}) ke ${formPaket} • ${formMapel}!`,
+          `Berhasil mengimpor ${accepted.length} soal TKA ke ${paketSummary} dari Word (.docx) & Firestore!`,
           'success'
         );
       }
     } catch (err: any) {
-      showToast('Gagal memproses berkas DOCX: ' + (err?.message || ''), 'error');
+      showToast('Gagal menyimpan soal hasil impor Word: ' + (err?.message || ''), 'error');
     } finally {
-      if (docxTkaInputRef.current) {
-        docxTkaInputRef.current.value = '';
-      }
+      setIsImportingDocxSaving(false);
     }
   };
 
@@ -2394,116 +2655,21 @@ export const TKATabs: React.FC<Props> = ({
   const handleImportTkaQuestions = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-
-    const reader = new FileReader();
-    reader.onload = async (evt) => {
-      try {
-        const bstr = evt.target?.result;
-        const wb = XLSX.read(bstr, { type: 'binary' });
-        const ws = wb.Sheets[wb.SheetNames[0]];
-        const data: any[] = XLSX.utils.sheet_to_json(ws);
-
-        const bucketCounts = new Map<string, number>();
-        tkaQuestions.forEach((q) => {
-          const bk = `${q.jenisTka}__${q.mapel}`;
-          bucketCounts.set(bk, (bucketCounts.get(bk) || 0) + 1);
-        });
-
-        const importedQuestions: TKAQuestion[] = [];
-        let skippedOverLimit = 0;
-
-        data.forEach((row, idx) => {
-          const jenis = (row['Jenis TKA'] || row['jenisTka'] || formPaket) as TKAJenis;
-          const mapel = row['Mata Pelajaran'] || row['mapel'] || formMapel;
-          const tipe = (row['Tipe Soal'] || row['tipe'] || 'isian') as any;
-          const judulRaw = String(row['Judul Teks'] || row['Judul'] || row['judulTeks'] || '').trim();
-          const pertanyaan = row['Pertanyaan'] || row['pertanyaan'];
-          const kunci = row['Kunci Jawaban'] || row['kunciJawaban'];
-          const bobot = Number(row['Bobot'] || row['bobot']) || 10;
-          const pembahasan = row['Pembahasan'] || row['pembahasan'] || '';
-          const opsiRaw = row['Opsi Pilihan'] || row['opsi'];
-          const posisiRaw = String(row['Posisi Gambar'] || row['posisiGambar'] || '').toLowerCase();
-          const posisiGambar: PosisiGambar = /bawah[\s_]*pertanyaan/.test(posisiRaw)
-            ? 'bawah_pertanyaan'
-            : /kanan[\s_]*teks/.test(posisiRaw)
-            ? 'kanan_teks'
-            : 'bawah_judul';
-
-          if (pertanyaan && kunci) {
-            const bk = `${jenis}__${mapel}`;
-            const curCount = bucketCounts.get(bk) || 0;
-            if (curCount >= MAX_QUESTIONS_PER_PACKAGE) {
-              skippedOverLimit++;
-              return;
-            }
-            bucketCounts.set(bk, curCount + 1);
-
-            let opsiParsed: string[] | undefined = undefined;
-            if (opsiRaw && typeof opsiRaw === 'string') {
-              opsiParsed = opsiRaw.split(',').map((o: string) => o.trim());
-            }
-
-            importedQuestions.push({
-              id: `tka_imp_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
-              jenisTka: jenis,
-              mapel,
-              tipe,
-              judulTeks: judulRaw || undefined,
-              pertanyaan,
-              opsi: opsiParsed,
-              kunciJawaban: kunci,
-              bobot,
-              posisiGambar,
-              pembahasan,
-              cpId: cpTpList[0]?.id || 'cp_tka_01',
-              tpId: cpTpList[0]?.tpList?.[0]?.id || 'tp_01',
-            });
-          }
-        });
-
-        if (importedQuestions.length > 0) {
-          const startIndex = tkaQuestions.length;
-          const updated = [...tkaQuestions, ...importedQuestions];
-          setTkaQuestions(updated);
-          saveStoredTKAQuestions(updated);
-          setFilterJenisTka('all');
-          setFilterMapelTka('all');
-          const cloudOk = await saveTkaQuestionsBatchToFirestore(importedQuestions, startIndex);
-          if (!cloudOk) {
-            showToast(
-              `Berhasil mengimpor ${importedQuestions.length} butir soal secara lokal, tetapi gagal sinkron ke cloud.`,
-              'error'
-            );
-          } else if (skippedOverLimit > 0) {
-            showToast(
-              `Berhasil mengimpor ${importedQuestions.length} soal TKA! (${skippedOverLimit} soal dilewati karena paket telah mencapai batas ${MAX_QUESTIONS_PER_PACKAGE} soal).`,
-              'success'
-            );
-          } else {
-            showToast(`Berhasil mengimpor ${importedQuestions.length} butir soal TKA!`, 'success');
-          }
-        } else if (skippedOverLimit > 0) {
-          showToast(
-            `Tidak ada soal ditambahkan karena paket tujuan sudah mencapai batas maksimal ${MAX_QUESTIONS_PER_PACKAGE} soal.`,
-            'error'
-          );
-        } else {
-          showToast('Tidak ada baris soal yang valid ditemukan dalam file.', 'error');
-        }
-      } catch (err) {
-        console.error('Import error:', err);
-        showToast('Gagal mengimpor file. Pastikan format kolom sesuai.', 'error');
-      } finally {
-        e.target.value = '';
-      }
-    };
-    reader.readAsBinaryString(file);
+    importTkaExcelFile(file, () => {
+      e.target.value = '';
+    });
   };
 
   const handleDownloadTemplateTkaXLSX = () => {
+    const activePaket: TKAJenis =
+      importTargetPaket !== 'sesuai_file'
+        ? importTargetPaket
+        : filterJenisTka !== 'all'
+        ? (filterJenisTka as TKAJenis)
+        : formPaket;
     const templateData = [
       {
-        'Jenis TKA': 'Simulasi 1',
+        'Jenis TKA': activePaket,
         'Mata Pelajaran': 'Bahasa Indonesia',
         'Tipe Soal': 'isian',
         'Judul Teks': 'Belajar Mandiri di Rumah',
@@ -2512,10 +2678,10 @@ export const TKATabs: React.FC<Props> = ({
         'Kunci Jawaban': 'Orang tua / ayah / ibu',
         'Posisi Gambar': 'bawah_judul',
         'Bobot': 10,
-        'Pembahasan': 'Gunakan tanda / untuk opsi alternatif. Huruf besar/kecil otomatis benar.',
+        'Pembahasan': 'Gunakan tanda / atau | untuk opsi alternatif. Huruf besar/kecil otomatis benar.',
       },
       {
-        'Jenis TKA': 'Try Out 1',
+        'Jenis TKA': activePaket,
         'Mata Pelajaran': 'Matematika',
         'Tipe Soal': 'pg',
         'Judul Teks': '',
@@ -2531,8 +2697,8 @@ export const TKATabs: React.FC<Props> = ({
     const ws = XLSX.utils.json_to_sheet(templateData);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Template Soal TKA');
-    XLSX.writeFile(wb, 'Template_Import_Soal_TKA.xlsx');
-    showToast('Template Excel Soal TKA berhasil diunduh!', 'success');
+    XLSX.writeFile(wb, `Template_Import_Soal_TKA_${activePaket.replace(/\s+/g, '_')}.xlsx`);
+    showToast(`Template Excel (${activePaket}) berhasil diunduh!`, 'success');
   };
 
   // Start CBT Simulation for TKA
@@ -3476,11 +3642,37 @@ export const TKATabs: React.FC<Props> = ({
                 <FileQuestion className="w-5 h-5 text-amber-600" /> Bank Soal TKA (Simulasi 1 – 6 & Try Out 1 – 6)
               </h2>
               <p className="text-xs text-slate-500 max-w-3xl">
-                Desain form pembuatan butir soal TKA yang disinkronkan dengan data CP & TP TKA. Mendukung 6 tipe soal, konversi pecahan EYD V, toleransi alternatif tanda "/", dan import soal Excel.
+                Desain form pembuatan butir soal TKA yang disinkronkan dengan data CP &amp; TP TKA. Mendukung 6 tipe soal, konversi pecahan EYD V, toleransi alternatif tanda &quot;/&quot; atau &quot;|&quot;, serta impor langsung dari Microsoft Word (.docx) &amp; Excel.
               </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1.5 bg-indigo-50/80 border border-indigo-200 px-2.5 py-1.5 rounded-xl">
+                <span className="text-[11px] font-display font-extrabold text-indigo-950 whitespace-nowrap">
+                  Paket Impor:
+                </span>
+                <select
+                  value={importTargetPaket}
+                  onChange={(e) => {
+                    const val = e.target.value as 'sesuai_file' | TKAJenis;
+                    setImportTargetPaket(val);
+                    if (val !== 'sesuai_file') {
+                      setFormPaket(val);
+                    }
+                  }}
+                  className="bg-white border border-indigo-200 rounded-lg px-2 py-1 text-xs font-extrabold text-indigo-900 outline-none focus:ring-2 focus:ring-indigo-300 cursor-pointer"
+                  title="Pilih paket soal tujuan saat mengimpor atau mengunduh template"
+                >
+                  <option value="sesuai_file">
+                    Sesuai File (Default: {filterJenisTka !== 'all' ? filterJenisTka : formPaket})
+                  </option>
+                  {TKA_JENIS_LIST.map((p) => (
+                    <option key={p} value={p}>
+                      Paket: {p}
+                    </option>
+                  ))}
+                </select>
+              </div>
               <button
                 type="button"
                 onClick={handleDownloadTemplateTkaXLSX}
@@ -3488,17 +3680,51 @@ export const TKATabs: React.FC<Props> = ({
               >
                 <Download className="w-4 h-4 text-amber-600" /> Template Excel (.XLSX)
               </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    const activePaket: TKAJenis =
+                      importTargetPaket !== 'sesuai_file'
+                        ? importTargetPaket
+                        : filterJenisTka !== 'all'
+                        ? (filterJenisTka as TKAJenis)
+                        : formPaket;
+                    await downloadTkaWordTemplateDocx({
+                      defaultPaket: activePaket,
+                      defaultMapel: formMapel,
+                      defaultKelas: formTargetKelas,
+                    });
+                    showToast(
+                      `Template Word (.docx) 6 Tipe Soal untuk ${activePaket} berhasil diunduh!`,
+                      'success'
+                    );
+                  } catch (err: any) {
+                    showToast('Gagal mengunduh Template Word (.docx): ' + (err?.message || ''), 'error');
+                  }
+                }}
+                className="bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 font-display font-extrabold px-3.5 py-2 rounded-xl text-xs flex items-center gap-1.5 transition cursor-pointer"
+                title="Unduh template Microsoft Word (.docx) siap pakai berisi contoh 6 tipe soal TKA"
+              >
+                <Download className="w-4 h-4 text-indigo-600" /> Unduh Template Word (.docx)
+              </button>
               <label className="bg-emerald-600 hover:bg-emerald-700 text-white font-display font-black px-4 py-2 rounded-xl text-xs flex items-center gap-1.5 cursor-pointer shadow-xs transition">
                 <Upload className="w-4 h-4" /> Import Excel (.XLSX)
                 <input type="file" accept=".xlsx,.xls,.csv" onChange={handleImportTkaQuestions} className="hidden" />
               </label>
               <button
                 type="button"
+                disabled={isParsingDocx}
                 onClick={() => docxTkaInputRef.current?.click()}
-                className="bg-indigo-600 hover:bg-indigo-700 text-white font-display font-black px-4 py-2 rounded-xl text-xs flex items-center gap-1.5 cursor-pointer shadow-xs transition"
-                title="Import bank soal TKA dari dokumen Microsoft Word (.docx)"
+                className="bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white font-display font-black px-4 py-2 rounded-xl text-xs flex items-center gap-1.5 cursor-pointer shadow-xs transition"
+                title="Unggah file Microsoft Word (.docx), Excel, CSV, atau JSON untuk diuraikan otomatis ke Bank Soal TKA"
               >
-                <FileText className="w-4 h-4" /> Import Soal TKA (.DOCX)
+                {isParsingDocx ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <FileText className="w-4 h-4" />
+                )}
+                <span>{isParsingDocx ? 'Menguraikan Word...' : 'Impor dari Word (.docx)'}</span>
               </button>
               <div className="relative">
                 <button
@@ -3554,7 +3780,7 @@ export const TKATabs: React.FC<Props> = ({
               <input
                 ref={docxTkaInputRef}
                 type="file"
-                accept=".docx"
+                accept=".docx,.doc,.xlsx,.xls,.csv,.json"
                 onChange={handleImportDocxTka}
                 className="hidden"
               />
@@ -3914,7 +4140,11 @@ export const TKATabs: React.FC<Props> = ({
                 </div>
                 <select
                   value={formPaket}
-                  onChange={(e) => setFormPaket(e.target.value as TKAJenis)}
+                  onChange={(e) => {
+                    const nextPaket = e.target.value as TKAJenis;
+                    setFormPaket(nextPaket);
+                    setImportTargetPaket(nextPaket);
+                  }}
                   className="w-full px-3 py-2 rounded-xl border-2 border-rose-500 bg-white text-xs font-bold text-rose-700 outline-none focus:ring-2 focus:ring-rose-200 transition"
                 >
                   {TKA_JENIS_LIST.map((p) => (
@@ -4761,7 +4991,14 @@ export const TKATabs: React.FC<Props> = ({
                 </div>
                 <select
                   value={filterJenisTka}
-                  onChange={(e) => setFilterJenisTka(e.target.value)}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setFilterJenisTka(nextVal);
+                    if (nextVal !== 'all') {
+                      setFormPaket(nextVal as TKAJenis);
+                      setImportTargetPaket(nextVal as TKAJenis);
+                    }
+                  }}
                   className="px-3 py-1.5 rounded-xl border border-slate-300 bg-white text-xs font-bold text-amber-900"
                 >
                   <option value="all">Semua Paket TKA</option>
@@ -5032,6 +5269,26 @@ export const TKATabs: React.FC<Props> = ({
               )}
             </div>
           </div>
+
+          <TkaDocxPreviewModal
+            isOpen={isDocxPreviewOpen}
+            parseResult={docxPreviewResult}
+            activePaket={
+              importTargetPaket !== 'sesuai_file'
+                ? importTargetPaket
+                : filterJenisTka !== 'all'
+                ? (filterJenisTka as TKAJenis)
+                : formPaket
+            }
+            initialBulkPaket={importTargetPaket}
+            isSaving={isImportingDocxSaving}
+            onClose={() => {
+              if (!isImportingDocxSaving) {
+                setIsDocxPreviewOpen(false);
+              }
+            }}
+            onConfirmImport={handleConfirmDocxPreviewImport}
+          />
         </div>
       )}
 
@@ -5397,6 +5654,14 @@ export const TKATabs: React.FC<Props> = ({
                   </label>
                 </div>
               </div>
+
+              {/* Setting KKM / KKTP, Predikat & Ringkasan Hasil Siswa */}
+              <ExamKkmSettingsCard
+                npsn={profile?.npsn}
+                updatedBy={activeUser.name}
+                accent="purple"
+                showToast={showToast}
+              />
             </div>
           </div>
         </div>
@@ -9930,6 +10195,7 @@ export const TKATabs: React.FC<Props> = ({
           setActiveExamPaket(paketName);
           setActiveExamMapel(targetMapel);
           setConfirmFinishTkaExam(false);
+          setTkaExamReviewSummary(null);
           setTkaOfflineNotice(null);
           setStudentAnswers({});
           setRaguChecks({});
@@ -10220,6 +10486,19 @@ export const TKATabs: React.FC<Props> = ({
               setTkaFirestoreSaveStatus('saved');
             }
             window.dispatchEvent(new Event('sekolahku-exam-results-updated'));
+
+            const reviewSummary = buildExamAnswerReviewItems(mergedDisplayQuestions, studentAnswers);
+            const resolvedTkaKkm = resolveExamKkm({
+              mapel: activeExamMapel || undefined,
+              settings: examEvalSettings,
+            });
+            setTkaExamReviewSummary({
+              correctCount: reviewSummary.correctCount,
+              wrongCount: reviewSummary.wrongCount,
+              totalQuestions: reviewSummary.totalQuestions,
+              kkm: resolvedTkaKkm,
+              reviewItems: reviewSummary.items,
+            });
 
             setConfirmFinishTkaExam(false);
             setLastExamResult(mergedSub);
@@ -10719,255 +10998,164 @@ export const TKATabs: React.FC<Props> = ({
 
         // MODE 2: Exam Completed Celebration / Score View
         if (isExamCompleted && lastExamResult) {
+          const completedSet: string[] = Array.isArray(lastExamResult.completedMapels)
+            ? lastExamResult.completedMapels.map((m: string) => normalizeTkaMapelKey(m))
+            : [];
+          const subjectBreakdown = [
+            {
+              key: 'Bahasa Indonesia',
+              label: 'B. INDONESIA',
+              score: lastExamResult.scoresPerMapel?.['Bahasa Indonesia'] ?? lastExamResult.skorIndo ?? 0,
+            },
+            {
+              key: 'Matematika',
+              label: 'MATEMATIKA',
+              score: lastExamResult.scoresPerMapel?.['Matematika'] ?? lastExamResult.skorMtk ?? 0,
+            },
+            {
+              key: 'IPAS',
+              label: 'IPAS',
+              score: lastExamResult.scoresPerMapel?.['IPAS'] ?? lastExamResult.skorIpas ?? 0,
+            },
+            {
+              key: 'Bahasa Inggris',
+              label: 'B. INGGRIS',
+              score: lastExamResult.scoresPerMapel?.['Bahasa Inggris'] ?? lastExamResult.skorInggris ?? 0,
+            },
+            {
+              key: 'Koding dan Kecerdasan Artifisial (KKA)',
+              label: 'KKA (KODING/AI)',
+              score:
+                lastExamResult.scoresPerMapel?.['Koding dan Kecerdasan Artifisial (KKA)'] ??
+                lastExamResult.skorKka ??
+                0,
+            },
+          ].filter((card) => {
+            if (completedSet.length > 0) {
+              return completedSet.includes(card.key);
+            }
+            return Number(lastExamResult.scoresPerMapel?.[card.key] ?? 0) > 0;
+          });
+
+          const displayScore = tkaPracticeResultInfo
+            ? tkaPracticeResultInfo.practiceScore
+            : Number(lastExamResult.skorTotal ?? 0);
+          const resolvedKkm = tkaExamReviewSummary?.kkm ?? examEvalSettings.defaultKkm;
+
           return (
-            <div className="bg-white p-8 rounded-3xl shadow-sm border border-slate-200 max-w-2xl mx-auto space-y-6 text-center animate-in fade-in">
-              <div className="w-20 h-20 rounded-3xl bg-purple-100 text-purple-700 mx-auto flex items-center justify-center text-3xl shadow-sm">
-                🏆
-              </div>
-
-              <div>
-                <span className="text-xs font-black uppercase bg-purple-100 text-purple-800 px-3 py-1 rounded-full">
-                  Ujian Berhasil Diselesaikan!
-                </span>
-                <h2 className="text-2xl font-display font-black text-slate-800 mt-2">
-                  Hasil Ujian: {lastExamResult.paket}
-                </h2>
-                <p className="text-xs text-slate-500 mt-1">
-                  Selamat <strong className="text-purple-700">{lastExamResult.nama || lastExamResult.studentName}</strong> ({lastExamResult.kelas}), lembar jawaban Anda telah diperiksa otomatis dan masuk ke Analisis &amp; Rekap TKA.
-                </p>
-              </div>
-
-              {tkaPracticeResultInfo && (
-                <div className="p-4 rounded-2xl bg-amber-50 border-2 border-amber-300 text-amber-950 text-xs text-left space-y-1">
-                  <div className="font-black flex items-center gap-1.5 text-amber-900">
-                    <Lock className="w-4 h-4 text-amber-700 shrink-0" />
-                    <span>Mode Latihan — Nilai Resmi Tetap Terkunci ({tkaPracticeResultInfo.lockedScore})</span>
-                  </div>
-                  <p className="text-amber-800 leading-relaxed">
-                    Skor latihan kali ini: <strong>{tkaPracticeResultInfo.practiceScore}</strong>. Nilai resmi TKA dari pengerjaan pertama Anda tetap tersimpan dan tidak ditimpa.
-                  </p>
-                </div>
-              )}
-
-              {tkaOfflineNotice && (
-                <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-300 text-amber-900 text-xs font-semibold text-left">
-                  ⚠️ {tkaOfflineNotice}
-                </div>
-              )}
-
-              {/* Total Score Badge */}
-              <div className="p-6 rounded-3xl bg-gradient-to-br from-purple-50 via-white to-sky-50 border-2 border-purple-200 space-y-2">
-                <span className="text-xs font-black uppercase text-purple-700">Skor Akhir Komposit TKA</span>
-                <div className="text-5xl font-display font-black text-purple-900">{lastExamResult.skorTotal}</div>
-                <div className="flex flex-wrap justify-center items-center gap-2 pt-1">
-                  <span
-                    className={`px-3 py-1 rounded-full text-xs font-black ${
-                      lastExamResult.predikat === 'A'
-                        ? 'bg-emerald-100 text-emerald-800'
-                        : lastExamResult.predikat === 'B'
-                        ? 'bg-sky-100 text-sky-800'
-                        : 'bg-amber-100 text-amber-800'
-                    }`}
-                  >
-                    Predikat {lastExamResult.predikat}
-                  </span>
-                  <span
-                    className={`px-3 py-1 rounded-full text-xs font-black ${
-                      lastExamResult.status === 'Tuntas'
-                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-300'
-                        : 'bg-rose-50 text-rose-700 border border-rose-300'
-                    }`}
-                  >
-                    {lastExamResult.status} (KKTP 75)
-                  </span>
-                  <span className="px-3 py-1 rounded-full text-xs font-black bg-purple-100 text-purple-800 border border-purple-200 font-mono">
-                    HOTS: {lastExamResult.benarHots || 0}/{lastExamResult.totalHots || 0}
-                  </span>
-                  <span className="px-3 py-1 rounded-full text-xs font-black bg-slate-100 text-slate-700 border border-slate-200 font-mono">
-                    ⏱ {formatDurasiDetik(lastExamResult.durasiDetik, lastExamResult.durasiPengerjaan)}
-                  </span>
-                </div>
-              </div>
-
-              {/* Subject Breakdown (Hanya Mapel yang Ada Tes / Dikerjakan) */}
-              {(() => {
-                const completedSet: string[] = Array.isArray(lastExamResult.completedMapels)
-                  ? lastExamResult.completedMapels.map((m: string) => normalizeTkaMapelKey(m))
-                  : [];
-                const candidateCards = [
-                  {
-                    key: 'Bahasa Indonesia',
-                    label: 'B. INDONESIA',
-                    score: lastExamResult.scoresPerMapel?.['Bahasa Indonesia'] ?? lastExamResult.skorIndo,
-                    isIndigo: false,
-                  },
-                  {
-                    key: 'Matematika',
-                    label: 'MATEMATIKA',
-                    score: lastExamResult.scoresPerMapel?.['Matematika'] ?? lastExamResult.skorMtk,
-                    isIndigo: false,
-                  },
-                  {
-                    key: 'IPAS',
-                    label: 'IPAS',
-                    score: lastExamResult.scoresPerMapel?.['IPAS'] ?? lastExamResult.skorIpas,
-                    isIndigo: false,
-                  },
-                  {
-                    key: 'Bahasa Inggris',
-                    label: 'B. INGGRIS',
-                    score: lastExamResult.scoresPerMapel?.['Bahasa Inggris'] ?? lastExamResult.skorInggris,
-                    isIndigo: false,
-                  },
-                  {
-                    key: 'Koding dan Kecerdasan Artifisial (KKA)',
-                    label: 'KKA (KODING/AI)',
-                    score:
-                      lastExamResult.scoresPerMapel?.['Koding dan Kecerdasan Artifisial (KKA)'] ??
-                      lastExamResult.skorKka,
-                    isIndigo: true,
-                  },
-                ].filter((card) => {
-                  if (completedSet.length > 0) {
-                    return completedSet.includes(card.key);
-                  }
-                  return Number(lastExamResult.scoresPerMapel?.[card.key] ?? 0) > 0;
-                });
-
-                if (candidateCards.length === 0) return null;
-                return (
-                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 text-left">
-                    {candidateCards.map((card) => (
+            <div className="max-w-3xl mx-auto animate-in fade-in">
+              <ExamResultEvaluationView
+                studentName={lastExamResult.nama || lastExamResult.studentName || currentStudent?.nama || 'Peserta'}
+                studentClass={lastExamResult.kelas || currentStudent?.kelas}
+                examTitle={`Hasil Ujian TKA: ${lastExamResult.paket}`}
+                paketLabel={lastExamResult.paketDasar || extractBaseTkaPaket(lastExamResult.paket || '')}
+                mapelLabel={activeExamMapel || undefined}
+                score={displayScore}
+                kkm={resolvedKkm}
+                evalSettings={examEvalSettings}
+                correctCount={tkaExamReviewSummary?.correctCount}
+                wrongCount={tkaExamReviewSummary?.wrongCount}
+                totalQuestions={tkaExamReviewSummary?.totalQuestions}
+                durasiLabel={formatDurasiDetik(lastExamResult.durasiDetik, lastExamResult.durasiPengerjaan)}
+                benarHots={lastExamResult.benarHots || 0}
+                totalHots={lastExamResult.totalHots || 0}
+                lockedPracticeOnly={Boolean(tkaPracticeResultInfo)}
+                lockedScore={tkaPracticeResultInfo?.lockedScore}
+                subjectBreakdown={subjectBreakdown}
+                reviewItems={tkaExamReviewSummary?.reviewItems}
+                allowAnswerReview={examEvalSettings.allowAnswerReview}
+                primaryBackLabel="Kembali ke Daftar Paket Ujian"
+                reportButtonLabel="Lihat Rapor Lengkap TKA"
+                onOpenReport={() => setSelectedHasilStudent(lastExamResult)}
+                onOpenSarah={
+                  activeUser.role === 'siswa'
+                    ? () => {
+                        const targetPaket =
+                          lastExamResult.paketDasar || extractBaseTkaPaket(lastExamResult.paket || '');
+                        const firstMapel =
+                          activeExamMapel ||
+                          (Array.isArray(lastExamResult.completedMapels)
+                            ? lastExamResult.completedMapels[0]
+                            : '');
+                        window.dispatchEvent(
+                          new CustomEvent('serbu21-open-tanya-sarah', {
+                            detail: {
+                              examId:
+                                targetPaket && firstMapel
+                                  ? `tka_live_${slugifyTkaId(targetPaket)}_${slugifyTkaId(firstMapel)}`
+                                  : undefined,
+                              paketName: targetPaket,
+                              mapel: firstMapel,
+                              category: 'tka',
+                              autoRequestFeedback: true,
+                            },
+                          })
+                        );
+                      }
+                    : undefined
+                }
+                onBackToList={() => {
+                  setActiveExamPaket(null);
+                  setIsExamCompleted(false);
+                  setLastExamResult(null);
+                  setTkaExamReviewSummary(null);
+                  setTkaFirestoreSaveStatus('idle');
+                }}
+                statusBannerSlot={
+                  <div className="space-y-2.5">
+                    {tkaOfflineNotice && (
+                      <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-300 text-amber-900 text-xs font-semibold text-left">
+                        {tkaOfflineNotice}
+                      </div>
+                    )}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-left">
                       <div
-                        key={card.key}
-                        className={`p-3 rounded-2xl border ${
-                          card.isIndigo
-                            ? 'bg-indigo-50 border-indigo-200'
-                            : 'bg-slate-50 border-slate-200'
+                        className={`px-3.5 py-2.5 rounded-2xl border flex items-center gap-2.5 ${
+                          tkaFirestoreSaveStatus === 'saving'
+                            ? 'bg-amber-50 border-amber-200'
+                            : 'bg-emerald-50/80 border-emerald-200'
                         }`}
                       >
-                        <span
-                          className={`text-[10px] font-bold block ${
-                            card.isIndigo ? 'text-indigo-500' : 'text-slate-400'
+                        <div
+                          className={`w-7 h-7 rounded-xl flex items-center justify-center shrink-0 text-white ${
+                            tkaFirestoreSaveStatus === 'saving' ? 'bg-amber-500' : 'bg-emerald-600'
                           }`}
                         >
-                          {card.label}
-                        </span>
-                        <span
-                          className={`text-lg font-black font-mono ${
-                            card.isIndigo ? 'text-indigo-800' : 'text-slate-800'
-                          }`}
-                        >
-                          {card.score ?? 0}
-                        </span>
+                          {tkaFirestoreSaveStatus === 'saving' ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Database className="w-3.5 h-3.5" />
+                          )}
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-[10px] font-black uppercase tracking-wide text-slate-800">
+                            1. Simpan Firestore (Instan)
+                          </p>
+                          <p className="text-[11px] font-semibold text-emerald-800 truncate">
+                            {tkaFirestoreSaveStatus === 'saving'
+                              ? 'Mengirim jawaban TKA ke Firestore...'
+                              : 'Jawaban & status selesai tersimpan'}
+                          </p>
+                        </div>
                       </div>
-                    ))}
-                  </div>
-                );
-              })()}
 
-              {/* Indikator Status Terpisah: Simpan Jawaban Firestore (Instan) vs Analisis SARAH AI (Async Queue) */}
-              <div className="max-w-xl mx-auto grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-left pt-1">
-                <div
-                  className={`px-3.5 py-2.5 rounded-2xl border flex items-center gap-2.5 ${
-                    tkaFirestoreSaveStatus === 'saving'
-                      ? 'bg-amber-50 border-amber-200'
-                      : 'bg-emerald-50/80 border-emerald-200'
-                  }`}
-                >
-                  <div
-                    className={`w-7 h-7 rounded-xl flex items-center justify-center shrink-0 text-white ${
-                      tkaFirestoreSaveStatus === 'saving' ? 'bg-amber-500' : 'bg-emerald-600'
-                    }`}
-                  >
-                    {tkaFirestoreSaveStatus === 'saving' ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Database className="w-3.5 h-3.5" />
-                    )}
+                      <div className="px-3.5 py-2.5 rounded-2xl border bg-indigo-50/70 border-indigo-200 flex items-center gap-2.5">
+                        <div className="w-7 h-7 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0">
+                          <Zap className="w-3.5 h-3.5" />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-[10px] font-black uppercase tracking-wide text-indigo-950">
+                            2. Analisis SARAH (Async)
+                          </p>
+                          <p className="text-[11px] font-semibold text-indigo-800 truncate">
+                            Siap via antrean AbortController &amp; Cache
+                          </p>
+                        </div>
+                      </div>
+                    </div>
                   </div>
-                  <div className="min-w-0">
-                    <p className="text-[10px] font-black uppercase tracking-wide text-slate-800">
-                      1. Simpan Firestore (Instan)
-                    </p>
-                    <p className="text-[11px] font-semibold text-emerald-800 truncate">
-                      {tkaFirestoreSaveStatus === 'saving'
-                        ? 'Mengirim jawaban TKA ke Firestore...'
-                        : '✓ Jawaban & status selesai tersimpan'}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="px-3.5 py-2.5 rounded-2xl border bg-indigo-50/70 border-indigo-200 flex items-center gap-2.5">
-                  <div className="w-7 h-7 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0">
-                    <Zap className="w-3.5 h-3.5" />
-                  </div>
-                  <div className="min-w-0">
-                    <p className="text-[10px] font-black uppercase tracking-wide text-indigo-950">
-                      2. Analisis SARAH (Async)
-                    </p>
-                    <p className="text-[11px] font-semibold text-indigo-800 truncate">
-                      Siap via antrean AbortController &amp; Cache
-                    </p>
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-center gap-3 pt-3">
-                {activeUser.role === 'siswa' && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const targetPaket =
-                        lastExamResult.paketDasar || extractBaseTkaPaket(lastExamResult.paket || '');
-                      const firstMapel =
-                        activeExamMapel ||
-                        (Array.isArray(lastExamResult.completedMapels)
-                          ? lastExamResult.completedMapels[0]
-                          : '');
-                      window.dispatchEvent(
-                        new CustomEvent('serbu21-open-tanya-sarah', {
-                          detail: {
-                            examId:
-                              targetPaket && firstMapel
-                                ? `tka_live_${slugifyTkaId(targetPaket)}_${slugifyTkaId(firstMapel)}`
-                                : undefined,
-                            paketName: targetPaket,
-                            mapel: firstMapel,
-                            category: 'tka',
-                            autoRequestFeedback: true,
-                          },
-                        })
-                      );
-                    }}
-                    className="px-5 py-2.5 rounded-2xl bg-gradient-to-r from-rose-600 to-indigo-600 hover:from-rose-700 hover:to-indigo-700 text-white font-display font-black text-xs shadow-md transition cursor-pointer flex items-center gap-2"
-                  >
-                    <Sparkles className="w-4 h-4" />
-                    <span>Tanya SARAH Soal yang Masih Salah</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedHasilStudent(lastExamResult);
-                  }}
-                  className="px-5 py-2.5 rounded-2xl bg-purple-600 hover:bg-purple-700 text-white font-display font-black text-xs shadow-md transition cursor-pointer flex items-center gap-2"
-                >
-                  <Eye className="w-4 h-4" /> Lihat Rapor Lengkap TKA
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveExamPaket(null);
-                    setIsExamCompleted(false);
-                    setLastExamResult(null);
-                    setTkaFirestoreSaveStatus('idle');
-                  }}
-                  className="px-5 py-2.5 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-display font-black text-xs transition cursor-pointer"
-                >
-                  Kembali ke Daftar Paket Ujian
-                </button>
-              </div>
+                }
+              />
             </div>
           );
         }

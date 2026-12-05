@@ -683,6 +683,17 @@ service cloud.firestore {
         allow create, update: if isValidTenantId(npsn) && isValidTenantId(dateKey) && isValidTkaSessionsDateDoc(request.resource.data);
         allow delete: if isValidTenantId(npsn) && isValidTenantId(dateKey);
       }
+
+      // Bank Soal TKA per NPSN sekolah (sinkron dengan impor Word/Excel & formulir Bank Soal TKA)
+      match /tka_questions/{questionId} {
+        allow get, delete: if isValidTenantId(npsn) && isValidTenantId(questionId);
+        allow list: if isValidTenantId(npsn);
+        allow create, update: if isValidTenantId(npsn) && isValidTenantId(questionId) &&
+          request.resource.data.id is string &&
+          request.resource.data.pertanyaan is string &&
+          request.resource.data.jenisTka is string &&
+          request.resource.data.mapel is string;
+      }
     }
 
     // Pustaka Berbagi Perangkat Ajar Lintas Sekolah (Ekosistem KKG)
