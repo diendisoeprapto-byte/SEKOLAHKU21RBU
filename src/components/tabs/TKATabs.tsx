@@ -2285,14 +2285,12 @@ export const TKATabs: React.FC<Props> = ({
     showToast('Soal TKA berhasil dihapus', 'success');
   };
 
-  const importTkaExcelFile = (file: File, resetInput?: () => void) => {
-    const reader = new FileReader();
-    reader.onload = async (evt) => {
-      try {
-        const bstr = evt.target?.result;
-        const wb = XLSX.read(bstr, { type: 'binary' });
-        const ws = wb.Sheets[wb.SheetNames[0]];
-        const data: any[] = XLSX.utils.sheet_to_json(ws);
+  const importTkaExcelFile = async (file: File, resetInput?: () => void) => {
+    try {
+      const arrayBuf = await file.arrayBuffer();
+      const wb = XLSX.read(new Uint8Array(arrayBuf), { type: 'array' });
+      const ws = wb.Sheets[wb.SheetNames[0]];
+      const data: any[] = XLSX.utils.sheet_to_json(ws);
 
         const bucketCounts = new Map<string, number>();
         tkaQuestions.forEach((q) => {
@@ -2406,17 +2404,23 @@ export const TKATabs: React.FC<Props> = ({
       } finally {
         resetInput?.();
       }
-    };
-    reader.readAsBinaryString(file);
   };
 
   const handleImportDocxTka = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     const ext = file.name.split('.').pop()?.toLowerCase() || '';
+    const mime = (file.type || '').toLowerCase();
+    const looksExcel =
+      ext === 'xlsx' ||
+      ext === 'xls' ||
+      ext === 'csv' ||
+      mime.includes('spreadsheetml') ||
+      mime.includes('ms-excel') ||
+      mime === 'text/csv';
 
-    if (ext === 'xlsx' || ext === 'xls' || ext === 'csv') {
-      importTkaExcelFile(file, () => {
+    if (looksExcel) {
+      await importTkaExcelFile(file, () => {
         if (docxTkaInputRef.current) {
           docxTkaInputRef.current.value = '';
         }
@@ -2439,6 +2443,10 @@ export const TKATabs: React.FC<Props> = ({
         cpTpList,
         forceTargetPaket: importTargetPaket !== 'sesuai_file',
       });
+      if (res.detectedFormat === 'XLSX_DETECTED') {
+        await importTkaExcelFile(file);
+        return;
+      }
       if (!res.success || res.items.length === 0) {
         showToast(
           res.error || 'Gagal membaca butir soal dari berkas Word (.docx).',
@@ -3708,15 +3716,20 @@ export const TKATabs: React.FC<Props> = ({
               >
                 <Download className="w-4 h-4 text-indigo-600" /> Unduh Template Word (.docx)
               </button>
-              <label className="bg-emerald-600 hover:bg-emerald-700 text-white font-display font-black px-4 py-2 rounded-xl text-xs flex items-center gap-1.5 cursor-pointer shadow-xs transition">
+              <label className="bg-emerald-600 hover:bg-emerald-700 text-white font-display font-black px-4 py-2 rounded-xl text-xs flex items-center gap-1.5 cursor-pointer shadow-xs transition relative">
                 <Upload className="w-4 h-4" /> Import Excel (.XLSX)
-                <input type="file" accept=".xlsx,.xls,.csv" onChange={handleImportTkaQuestions} className="hidden" />
+                <input
+                  type="file"
+                  accept=".xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv"
+                  onChange={handleImportTkaQuestions}
+                  className="sr-only"
+                />
               </label>
-              <button
-                type="button"
-                disabled={isParsingDocx}
-                onClick={() => docxTkaInputRef.current?.click()}
-                className="bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white font-display font-black px-4 py-2 rounded-xl text-xs flex items-center gap-1.5 cursor-pointer shadow-xs transition"
+              <label
+                htmlFor="tka-docx-import-input"
+                className={`bg-indigo-600 hover:bg-indigo-700 text-white font-display font-black px-4 py-2 rounded-xl text-xs flex items-center gap-1.5 cursor-pointer shadow-xs transition relative ${
+                  isParsingDocx ? 'opacity-60 pointer-events-none' : ''
+                }`}
                 title="Unggah file Microsoft Word (.docx), Excel, CSV, atau JSON untuk diuraikan otomatis ke Bank Soal TKA"
               >
                 {isParsingDocx ? (
@@ -3725,7 +3738,7 @@ export const TKATabs: React.FC<Props> = ({
                   <FileText className="w-4 h-4" />
                 )}
                 <span>{isParsingDocx ? 'Menguraikan Word...' : 'Impor dari Word (.docx)'}</span>
-              </button>
+              </label>
               <div className="relative">
                 <button
                   type="button"
@@ -3778,11 +3791,12 @@ export const TKATabs: React.FC<Props> = ({
                 )}
               </div>
               <input
+                id="tka-docx-import-input"
                 ref={docxTkaInputRef}
                 type="file"
-                accept=".docx,.doc,.xlsx,.xls,.csv,.json"
+                accept=".docx,.doc,.xlsx,.xls,.csv,.json,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/msword,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv,application/json,text/plain"
                 onChange={handleImportDocxTka}
-                className="hidden"
+                className="sr-only"
               />
             </div>
           </div>

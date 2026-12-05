@@ -115,6 +115,7 @@ import {
 } from '../../utils/examRanking';
 import { evaluateQuestionScore } from '../../utils/answerChecker';
 import { parseQuestionsFromDocx } from '../../utils/docxImporter';
+import { parseTkaQuestionsFromDocx } from '../../utils/tkaDocxImporter';
 import { compressQuestionImage } from '../../utils/imageUtils';
 import {
   extractImageFilesFromClipboard,
@@ -1324,14 +1325,25 @@ export const CBTTab: React.FC<Props> = ({
       }
 
       const res = await parseQuestionsFromDocx(file);
-      if (!res.success || res.questions.length === 0) {
+      let parsedQuestions = res.success ? res.questions : [];
+      if (parsedQuestions.length === 0 || /\[MULAI_SOAL\]/i.test(res.rawText || '')) {
+        const smartRes = await parseTkaQuestionsFromDocx(file, {
+          defaultPaket: 'Simulasi 1',
+          defaultMapel: selectedMapel,
+          defaultKelas: targetKelas,
+        });
+        if (smartRes.success && smartRes.items.length > 0) {
+          parsedQuestions = smartRes.items.map((it) => it.question);
+        }
+      }
+      if (parsedQuestions.length === 0) {
         showToast(res.error || 'Tidak ditemukan butir soal di dalam berkas Word (.docx)', 'error');
         return;
       }
 
       const importSalt = Math.random().toString(36).slice(2, 6);
       const importTs = Date.now();
-      const importedWithMeta = res.questions.slice(0, remainingSlots).map((q, idx) => ({
+      const importedWithMeta = parsedQuestions.slice(0, remainingSlots).map((q, idx) => ({
         ...q,
         id: `soal_docx_${importTs}_${idx + 1}_${importSalt}`,
         cpId: currentCp.id,
@@ -1360,7 +1372,7 @@ export const CBTTab: React.FC<Props> = ({
       saveStoredCBTExams(newExams);
       const cloudOk = await saveCbtExamToFirestore(updatedExam);
 
-      const skippedCount = res.questions.length - importedWithMeta.length;
+      const skippedCount = parsedQuestions.length - importedWithMeta.length;
       if (!cloudOk) {
         showToast(
           `Berhasil mengimpor ${importedWithMeta.length} soal secara lokal, tetapi gagal sinkron ke cloud.`,
@@ -1810,11 +1822,12 @@ export const CBTTab: React.FC<Props> = ({
             {/* Top Toolbar for Bank Soal: DOCX Import & Status */}
             <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 bg-slate-50 rounded-2xl border border-slate-200">
               <input
+                id="cbt-docx-import-input"
                 type="file"
                 ref={docxInputRef}
-                accept=".docx"
+                accept=".docx,.doc,.json,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/msword,application/json,text/plain"
                 onChange={handleImportDocx}
-                className="hidden"
+                className="sr-only"
               />
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs font-bold text-slate-700">Bank Soal Aktif:</span>
@@ -1868,14 +1881,13 @@ export const CBTTab: React.FC<Props> = ({
                     </>
                   )}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => docxInputRef.current?.click()}
-                  className="bg-emerald-600 hover:bg-emerald-700 text-white font-display font-extrabold px-3.5 py-2 rounded-xl text-xs flex items-center gap-1.5 shadow-xs transition cursor-pointer"
+                <label
+                  htmlFor="cbt-docx-import-input"
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white font-display font-extrabold px-3.5 py-2 rounded-xl text-xs flex items-center gap-1.5 shadow-xs transition cursor-pointer relative"
                   title="Import butir soal dari dokumen Microsoft Word (.docx)"
                 >
                   <FileUp className="w-4 h-4" /> Import Soal (.DOCX)
-                </button>
+                </label>
                 <div className="relative">
                   <button
                     type="button"

@@ -18,12 +18,17 @@ verifySystemOwnershipIntegrity();
 restoreSavedCustomPwaIcon();
 
 if (typeof window !== 'undefined' && 'caches' in window) {
-  const CACHE_BUST_FLAG = 'serbu21_pwa_icon_cache_busted_v571';
+  const CACHE_BUST_FLAG = 'serbu21_pwa_cache_busted_v60_import';
   try {
     if (!window.localStorage.getItem(CACHE_BUST_FLAG)) {
       void window.caches.keys().then((cacheNames) => {
         cacheNames.forEach((name) => {
-          if (name.includes('images') || name.includes('pwa-icons') || name.includes('manifest')) {
+          if (
+            name.includes('images') ||
+            name.includes('pwa-icons') ||
+            name.includes('manifest') ||
+            name.includes('workbox-precache')
+          ) {
             void window.caches.delete(name);
           }
         });
@@ -36,11 +41,34 @@ if (typeof window !== 'undefined' && 'caches' in window) {
 }
 
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
+  let hasTriggeredReload = false;
+  const hadControllerOnBoot = Boolean(navigator.serviceWorker.controller);
+
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadControllerOnBoot || hasTriggeredReload) return;
+    try {
+      const reloadKey = 'serbu21_sw_reloaded_v60';
+      if (window.sessionStorage.getItem(reloadKey)) return;
+      window.sessionStorage.setItem(reloadKey, '1');
+    } catch {
+      // ignore sessionStorage failure
+    }
+    hasTriggeredReload = true;
+    window.location.reload();
+  });
+
   registerSW({
     immediate: true,
     onRegisteredSW(_swUrl, registration) {
       if (registration) {
         void registration.update();
+        const checkUpdate = () => {
+          if (document.visibilityState === 'visible') {
+            void registration.update();
+          }
+        };
+        document.addEventListener('visibilitychange', checkUpdate);
+        window.addEventListener('focus', checkUpdate);
       }
     },
     onRegisterError(error) {

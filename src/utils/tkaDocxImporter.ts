@@ -1175,9 +1175,10 @@ export async function parseTkaQuestionsFromDocx(
   try {
     const buffer = await file.arrayBuffer();
     const lowerName = (file.name || '').toLowerCase();
+    const lowerType = (file.type || '').toLowerCase();
 
     // JSON support if uploaded through the universal TKA importer
-    if (lowerName.endsWith('.json')) {
+    if (lowerName.endsWith('.json') || lowerType === 'application/json') {
       const text = new TextDecoder('utf-8').decode(buffer);
       const parsedJson = JSON.parse(text);
       const arr = Array.isArray(parsedJson)
@@ -1310,6 +1311,16 @@ export async function parseTkaQuestionsFromDocx(
 
     const docXmlFile = zip.file('word/document.xml');
     if (!docXmlFile) {
+      if (zip.file('xl/workbook.xml')) {
+        return {
+          success: false,
+          fileName: file.name,
+          items: [],
+          extractedImagesCount: 0,
+          detectedFormat: 'XLSX_DETECTED',
+          error: 'File terdeteksi sebagai lembar kerja Excel (.xlsx).',
+        };
+      }
       // Fallback to mammoth raw text extraction
       const { value: rawText } = await mammoth.extractRawText({ arrayBuffer: buffer });
       const items = extractBlocksFromTextLines(
@@ -1841,8 +1852,15 @@ export async function downloadTkaWordTemplateDocx(templateOpts?: {
   const a = document.createElement('a');
   a.href = url;
   a.download = `Template_Impor_Soal_TKA_${targetPaket.replace(/\s+/g, '_')}.docx`;
+  a.style.display = 'none';
   document.body.appendChild(a);
   a.click();
-  document.body.removeChild(a);
-  setTimeout(() => URL.revokeObjectURL(url), 1500);
+  setTimeout(() => {
+    try {
+      if (a.parentNode) a.parentNode.removeChild(a);
+      URL.revokeObjectURL(url);
+    } catch {
+      // ignore cleanup error
+    }
+  }, 10000);
 }
