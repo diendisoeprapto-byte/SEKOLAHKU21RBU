@@ -260,6 +260,7 @@ export const DynamicThemeStudio: React.FC<Props> = ({
         const synced = await syncThemeWithAppReleaseVersion(activeNpsn, profile.dynamicTheme, {
           force: true,
           currentUserName: activeUser.name,
+          allowDarkMode: canToggleDarkLight,
         });
         if (synced) {
           onSaveProfile({
@@ -298,6 +299,7 @@ export const DynamicThemeStudio: React.FC<Props> = ({
         const synced = await syncThemeWithAppReleaseVersion(activeNpsn, profile.dynamicTheme, {
           force: true,
           currentUserName: activeUser.name,
+          allowDarkMode: canToggleDarkLight,
         });
         if (synced) {
           onSaveProfile({
@@ -482,7 +484,11 @@ export const DynamicThemeStudio: React.FC<Props> = ({
   const handleResetDefaultTheme = async () => {
     setIsSaving(true);
     try {
-      applyDynamicThemeToDocument(null);
+      applyDynamicThemeToDocument(
+        null,
+        canToggleDarkLight ? undefined : 'light',
+        { persistMode: canToggleDarkLight }
+      );
       saveDynamicThemeLocal(null, activeNpsn);
       await saveDynamicThemeToSchoolFirestore(null, activeNpsn);
       const nextProfile: SchoolProfile = { ...profile };
@@ -490,7 +496,11 @@ export const DynamicThemeStudio: React.FC<Props> = ({
       onSaveProfile(nextProfile);
       showToast('Tema dikembalikan ke tampilan standar SERBU 21.', 'success');
     } catch {
-      applyDynamicThemeToDocument(null);
+      applyDynamicThemeToDocument(
+        null,
+        canToggleDarkLight ? undefined : 'light',
+        { persistMode: canToggleDarkLight }
+      );
       saveDynamicThemeLocal(null, activeNpsn);
       showToast('Tema lokal dikembalikan ke tampilan standar SERBU 21.', 'success');
     } finally {

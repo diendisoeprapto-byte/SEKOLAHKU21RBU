@@ -3,6 +3,7 @@
 
 @layer base {
   :root {
+    color-scheme: light;
     --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
     --font-display: 'Nunito', system-ui, -apple-system, sans-serif;
 
@@ -359,6 +360,10 @@ html body {
     radial-gradient(color-mix(in srgb, var(--serbu-primary) 16%, transparent) 1px, var(--serbu-bg) 1px);
   background-size: 36px 36px;
   background-position: 0 0, 18px 18px;
+}
+
+:where(html[data-serbu-theme-mode="dark"], html.dark) {
+  color-scheme: dark;
 }
 
 :where(html[data-serbu-theme-mode="dark"], html.dark) body {

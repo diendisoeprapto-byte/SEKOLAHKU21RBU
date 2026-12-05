@@ -1113,6 +1113,7 @@ export default function App() {
 
   const initialSession = getInitialSession();
   const [activeUser, setActiveUser] = useState<ActiveUser | null>(initialSession.user);
+  activeUserRef.current = activeUser;
 
   useEffect(() => {
     activeUserRef.current = activeUser;
