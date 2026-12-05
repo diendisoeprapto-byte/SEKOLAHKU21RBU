@@ -1324,20 +1324,26 @@ export const CBTTab: React.FC<Props> = ({
         return;
       }
 
-      const res = await parseQuestionsFromDocx(file);
-      let parsedQuestions = res.success ? res.questions : [];
-      if (parsedQuestions.length === 0 || /\[MULAI_SOAL\]/i.test(res.rawText || '')) {
-        const smartRes = await parseTkaQuestionsFromDocx(file, {
-          defaultPaket: 'Simulasi 1',
-          defaultMapel: selectedMapel,
-          defaultKelas: targetKelas,
-        });
-        if (smartRes.success && smartRes.items.length > 0) {
-          parsedQuestions = smartRes.items.map((it) => it.question);
+      const smartRes = await parseTkaQuestionsFromDocx(file, {
+        defaultPaket: 'Simulasi 1',
+        defaultMapel: selectedMapel,
+        defaultKelas: targetKelas,
+      });
+      let parsedQuestions: CBTQuestion[] =
+        smartRes.success && smartRes.items.length > 0
+          ? smartRes.items.map((it) => it.question)
+          : [];
+      let fallbackError = smartRes.error;
+      if (parsedQuestions.length === 0) {
+        const res = await parseQuestionsFromDocx(file);
+        if (res.success && res.questions.length > 0) {
+          parsedQuestions = res.questions;
+        } else {
+          fallbackError = res.error || fallbackError;
         }
       }
       if (parsedQuestions.length === 0) {
-        showToast(res.error || 'Tidak ditemukan butir soal di dalam berkas Word (.docx)', 'error');
+        showToast(fallbackError || 'Tidak ditemukan butir soal di dalam berkas Word (.docx)', 'error');
         return;
       }
 

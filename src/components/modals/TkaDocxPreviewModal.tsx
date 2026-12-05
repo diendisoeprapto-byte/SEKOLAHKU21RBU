@@ -70,7 +70,10 @@ function revalidateItem(item: TkaDocxParsedItem): TkaDocxParsedItem {
       errors.push('Kunci jawaban Isian Singkat wajib diisi.');
     }
   } else if (q.tipe === 'benar_salah') {
-    if (!Array.isArray(q.benarSalahItems) || q.benarSalahItems.length === 0) {
+    const validBs = Array.isArray(q.benarSalahItems)
+      ? q.benarSalahItems.filter((it) => String(it?.pernyataan || '').trim())
+      : [];
+    if (validBs.length === 0) {
       errors.push('Benar/Salah minimal membutuhkan 1 pernyataan.');
     }
   } else if (q.tipe === 'menjodohkan') {
@@ -531,13 +534,40 @@ export const TkaDocxPreviewModal: React.FC<TkaDocxPreviewModalProps> = ({
                           value={q.tipe}
                           onChange={(e) => {
                             const nextTipe = normalizeTkaTipeSoal(e.target.value);
-                            updateItem(item.tempId, (prev) => ({
-                              ...prev,
-                              question: {
-                                ...prev.question,
-                                tipe: nextTipe,
-                              },
-                            }));
+                            updateItem(item.tempId, (prev) => {
+                              const prevQ = prev.question;
+                              if (nextTipe === 'benar_salah') {
+                                const existingBs =
+                                  Array.isArray(prevQ.benarSalahItems) && prevQ.benarSalahItems.length > 0
+                                    ? prevQ.benarSalahItems
+                                    : Array.isArray(prevQ.opsi) && prevQ.opsi.length > 0
+                                    ? prevQ.opsi.map((op, i) => ({
+                                        id: `bs_${i + 1}`,
+                                        pernyataan: op,
+                                        kunci: 'Benar' as const,
+                                      }))
+                                    : [{ id: 'bs_1', pernyataan: '', kunci: 'Benar' as const }];
+                                return {
+                                  ...prev,
+                                  question: {
+                                    ...prevQ,
+                                    tipe: nextTipe,
+                                    benarSalahItems: existingBs,
+                                    opsi: existingBs.map((b) => b.pernyataan),
+                                    kunciJawaban: existingBs
+                                      .map((b, i) => `${i + 1}: ${b.kunci}`)
+                                      .join(', '),
+                                  },
+                                };
+                              }
+                              return {
+                                ...prev,
+                                question: {
+                                  ...prevQ,
+                                  tipe: nextTipe,
+                                },
+                              };
+                            });
                           }}
                           className="w-full px-2.5 py-1.5 rounded-xl border border-slate-300 bg-white font-bold text-slate-800"
                         >
@@ -657,45 +687,160 @@ export const TkaDocxPreviewModal: React.FC<TkaDocxPreviewModalProps> = ({
                       </div>
                     )}
 
-                    <div>
-                      <label className="block font-bold text-slate-700 mb-1">
-                        {q.tipe === 'uraian'
-                          ? 'Rubrik / Pedoman Penskoran Uraian'
-                          : q.tipe === 'pg_kompleks'
-                          ? 'Kunci Jawaban (pisahkan koma, misal: A, B, D)'
-                          : q.tipe === 'isian'
-                          ? 'Kunci Jawaban (pisahkan alternatif dengan tanda | )'
-                          : 'Kunci Jawaban'}
-                      </label>
-                      <input
-                        type="text"
-                        value={
-                          Array.isArray(q.kunciJawaban)
-                            ? q.kunciJawaban.join(', ')
-                            : String(q.kunciJawaban || '')
-                        }
-                        onChange={(e) => {
-                          const raw = e.target.value;
-                          const nextVal =
-                            q.tipe === 'pg_kompleks'
-                              ? raw
-                                  .toUpperCase()
-                                  .split(/[,;\s]+/)
-                                  .map((s) => s.replace(/[^A-E]/g, ''))
-                                  .filter(Boolean)
-                              : raw;
-                          updateItem(item.tempId, (prev) => ({
-                            ...prev,
-                            question: {
-                              ...prev.question,
-                              kunciJawaban: nextVal,
-                              ...(q.tipe === 'uraian' ? { rubrik: raw } : {}),
-                            },
-                          }));
-                        }}
-                        className="w-full px-3 py-1.5 rounded-xl border border-slate-300 bg-white font-bold text-slate-900"
-                      />
-                    </div>
+                    {q.tipe === 'benar_salah' && (
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="block font-bold text-slate-700">
+                            Daftar Pernyataan &amp; Kunci Benar/Salah
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const currentBs = Array.isArray(q.benarSalahItems) ? q.benarSalahItems : [];
+                              const nextBs = [
+                                ...currentBs,
+                                {
+                                  id: `bs_${currentBs.length + 1}`,
+                                  pernyataan: '',
+                                  kunci: 'Benar' as const,
+                                },
+                              ];
+                              updateItem(item.tempId, (prev) => ({
+                                ...prev,
+                                question: {
+                                  ...prev.question,
+                                  benarSalahItems: nextBs,
+                                  opsi: nextBs.map((b) => b.pernyataan),
+                                  kunciJawaban: nextBs
+                                    .map((b, i) => `${i + 1}: ${b.kunci}`)
+                                    .join(', '),
+                                },
+                              }));
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 font-bold cursor-pointer transition"
+                          >
+                            + Tambah Pernyataan
+                          </button>
+                        </div>
+
+                        {(q.benarSalahItems || []).map((bs, bsIdx) => {
+                          const syncBs = (nextBs: NonNullable<TKAQuestion['benarSalahItems']>) => {
+                            updateItem(item.tempId, (prev) => ({
+                              ...prev,
+                              question: {
+                                ...prev.question,
+                                benarSalahItems: nextBs,
+                                opsi: nextBs.map((b) => b.pernyataan),
+                                kunciJawaban: nextBs
+                                  .map((b, i) => `${i + 1}: ${b.kunci}`)
+                                  .join(', '),
+                              },
+                            }));
+                          };
+
+                          return (
+                            <div
+                              key={bs.id || bsIdx}
+                              className="p-2.5 rounded-xl bg-white border border-slate-200 flex flex-col sm:flex-row sm:items-center gap-2"
+                            >
+                              <span className="font-mono font-black text-slate-500 shrink-0 tabular-nums">
+                                {bsIdx + 1}.
+                              </span>
+                              <input
+                                type="text"
+                                value={bs.pernyataan}
+                                placeholder={`Tulis pernyataan ke-${bsIdx + 1}...`}
+                                onChange={(e) => {
+                                  const nextBs = [...(q.benarSalahItems || [])];
+                                  nextBs[bsIdx] = { ...bs, pernyataan: e.target.value };
+                                  syncBs(nextBs);
+                                }}
+                                className="flex-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-900"
+                              />
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {(['Benar', 'Salah'] as const).map((choice) => (
+                                  <button
+                                    key={choice}
+                                    type="button"
+                                    onClick={() => {
+                                      const nextBs = [...(q.benarSalahItems || [])];
+                                      nextBs[bsIdx] = { ...bs, kunci: choice };
+                                      syncBs(nextBs);
+                                    }}
+                                    className={`px-2.5 py-1 rounded-lg border font-extrabold cursor-pointer transition ${
+                                      bs.kunci === choice
+                                        ? choice === 'Benar'
+                                          ? 'bg-emerald-600 text-white border-emerald-600'
+                                          : 'bg-rose-600 text-white border-rose-600'
+                                        : 'bg-slate-50 text-slate-600 border-slate-300 hover:bg-slate-100'
+                                    }`}
+                                  >
+                                    {choice}
+                                  </button>
+                                ))}
+                                {(q.benarSalahItems || []).length > 1 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const nextBs = (q.benarSalahItems || []).filter(
+                                        (_, i) => i !== bsIdx
+                                      );
+                                      syncBs(nextBs);
+                                    }}
+                                    className="p-1.5 rounded-lg text-slate-400 hover:text-rose-700 hover:bg-rose-50 cursor-pointer transition"
+                                    title="Hapus pernyataan"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {q.tipe !== 'benar_salah' && (
+                      <div>
+                        <label className="block font-bold text-slate-700 mb-1">
+                          {q.tipe === 'uraian'
+                            ? 'Rubrik / Pedoman Penskoran Uraian'
+                            : q.tipe === 'pg_kompleks'
+                            ? 'Kunci Jawaban (pisahkan koma, misal: A, B, D)'
+                            : q.tipe === 'isian'
+                            ? 'Kunci Jawaban (pisahkan alternatif dengan tanda | )'
+                            : 'Kunci Jawaban'}
+                        </label>
+                        <input
+                          type="text"
+                          value={
+                            Array.isArray(q.kunciJawaban)
+                              ? q.kunciJawaban.join(', ')
+                              : String(q.kunciJawaban || '')
+                          }
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            const nextVal =
+                              q.tipe === 'pg_kompleks'
+                                ? raw
+                                    .toUpperCase()
+                                    .split(/[,;\s]+/)
+                                    .map((s) => s.replace(/[^A-E]/g, ''))
+                                    .filter(Boolean)
+                                : raw;
+                            updateItem(item.tempId, (prev) => ({
+                              ...prev,
+                              question: {
+                                ...prev.question,
+                                kunciJawaban: nextVal,
+                                ...(q.tipe === 'uraian' ? { rubrik: raw } : {}),
+                              },
+                            }));
+                          }}
+                          className="w-full px-3 py-1.5 rounded-xl border border-slate-300 bg-white font-bold text-slate-900"
+                        />
+                      </div>
+                    )}
                   </div>
                 ) : (
                   /* Read-Only Preview Body */
@@ -781,7 +926,7 @@ export const TkaDocxPreviewModal: React.FC<TkaDocxPreviewModalProps> = ({
                           >
                             <span className="text-slate-800">
                               <strong className="mr-1.5 tabular-nums">{idx + 1}.</strong>
-                              {bs.pernyataan}
+                              <MathRenderer text={bs.pernyataan} />
                             </span>
                             <span
                               className={`font-display font-black shrink-0 ${
