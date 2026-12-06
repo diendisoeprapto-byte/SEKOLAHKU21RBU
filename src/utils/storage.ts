@@ -1989,6 +1989,257 @@ export const deleteSingleCbtResultFromStorage = (target: {
   return remaining;
 };
 
+export const deleteBatchTkaSubmissionsFromStorage = (
+  targets: Array<{
+    id?: string;
+    studentId?: string;
+    nisn?: string;
+    studentName?: string;
+    paket?: string;
+  }>
+): TKASubmissionItem[] => {
+  if (!Array.isArray(targets) || targets.length === 0) {
+    return getStoredTKASubmissions();
+  }
+  if (targets.length === 1) {
+    return deleteSingleTkaSubmissionFromStorage(targets[0]);
+  }
+
+  const now = Date.now();
+  const nowIso = new Date(now).toISOString();
+  const actor = getActiveActorNameForLog();
+
+  const normalizedTargets = targets.map((t) => ({
+    id: t.id,
+    studentId: t.studentId,
+    nisn: t.nisn && t.nisn !== '-' ? t.nisn : '',
+    targetName: String(t.studentName || '').trim().toLowerCase(),
+    baseTargetPaket: t.paket ? extractBaseTkaPaket(t.paket) : '',
+    rawPaket: t.paket || '',
+  }));
+
+  const matchesAnySubmission = (sub: TKASubmissionItem): boolean => {
+    const subName = String(sub.studentName || '').trim().toLowerCase();
+    const subBase = sub.paketDasar || extractBaseTkaPaket(sub.paket);
+    return normalizedTargets.some((t) => {
+      if (t.id && sub.id === t.id) return true;
+      const sameStudent =
+        (t.studentId && sub.studentId === t.studentId) ||
+        (t.nisn && sub.nisn === t.nisn) ||
+        (t.targetName && subName === t.targetName);
+      if (!sameStudent) return false;
+      if (!t.baseTargetPaket) return true;
+      return subBase === t.baseTargetPaket || sub.paket === t.rawPaket;
+    });
+  };
+
+  const matchesAnyTkaRes = (r: CBTExamResult): boolean => {
+    if (!isTkaResultEntry(r)) return false;
+    const rName = String(r.studentName || '').trim().toLowerCase();
+    return normalizedTargets.some((t) => {
+      const sameStudent =
+        (t.studentId && r.studentId === t.studentId) ||
+        (t.nisn && r.nisn === t.nisn) ||
+        (t.targetName && rName === t.targetName);
+      if (!sameStudent) return false;
+      return !t.baseTargetPaket || doesExamResultMatchTarget(r, t.baseTargetPaket);
+    });
+  };
+
+  const currentSubs = getStoredTKASubmissions();
+  const tkaResults = getStoredTKAResults();
+  const cbtResults = getStoredCBTResults();
+
+  const matchedSubs: TKASubmissionItem[] = [];
+  const remainingSubs: TKASubmissionItem[] = [];
+  currentSubs.forEach((s) => {
+    if (matchesAnySubmission(s)) {
+      matchedSubs.push(s);
+    } else {
+      remainingSubs.push(s);
+    }
+  });
+
+  const matchedTkaRes = tkaResults.filter((r) => matchesAnyTkaRes(r));
+  const remainingTkaRes = tkaResults.filter((r) => !matchesAnyTkaRes(r));
+  const remainingCbtRes = cbtResults.filter((r) => !matchesAnyTkaRes(r));
+
+  const deletedIds = new Set<string>();
+  normalizedTargets.forEach((t) => {
+    if (t.id) deletedIds.add(t.id);
+  });
+  matchedSubs.forEach((s) => {
+    if (s.id) deletedIds.add(s.id);
+  });
+
+  runWithoutStorageSync(() => {
+    if (deletedIds.size > 0) {
+      markExamResultsResetMeta({
+        deletedTkaIds: Array.from(deletedIds),
+        timestamp: now,
+      });
+    }
+
+    if (matchedSubs.length > 0) {
+      const logs: ExamDeletionLogEntry[] = matchedSubs.map((sub, idx) => ({
+        logId: `del_tka_single_${now}_${idx}_${sub.studentId || 'unknown'}`,
+        category: 'tka',
+        actionType: matchedSubs.length > 1 ? 'paket' : 'single',
+        studentId: sub.studentId || '',
+        studentName: sub.studentName || '-',
+        nisn: sub.nisn || '',
+        kelas: sub.kelas || '-',
+        paket: sub.paketDasar || extractBaseTkaPaket(sub.paket),
+        skorRingkas: sub.skorTotal,
+        deletedAt: now,
+        deletedAtIso: nowIso,
+        deletedBy: actor,
+        targetKey: sub.id,
+        snapshotTkaSubmission: makeLeanTkaSnapshot(sub),
+        snapshotTkaResults: matchedTkaRes
+          .filter(
+            (r) =>
+              (sub.studentId && r.studentId === sub.studentId) ||
+              (sub.nisn && r.nisn === sub.nisn)
+          )
+          .map(makeLeanCbtSnapshot),
+      }));
+      appendExamDeletionLogEntries(logs);
+    }
+
+    saveHeavyCollection(STORAGE_KEYS.TKA_SUBMISSIONS, sanitizeTkaSubmissionsList(remainingSubs));
+    if (remainingTkaRes.length !== tkaResults.length) {
+      saveHeavyCollection(STORAGE_KEYS.TKA_RESULTS, remainingTkaRes);
+    }
+    if (remainingCbtRes.length !== cbtResults.length) {
+      saveHeavyCollection(STORAGE_KEYS.CBT_RESULTS, remainingCbtRes);
+    }
+  });
+
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event('sekolahku-exam-results-updated'));
+  }
+  notifyStorageMutation(STORAGE_KEYS.TKA_SUBMISSIONS);
+  return remainingSubs;
+};
+
+export const deleteBatchCbtResultsFromStorage = (
+  targets: Array<{
+    examId?: string;
+    studentId?: string;
+    recordedAt?: number;
+    tanggal?: string;
+    waktuSelesai?: string;
+    studentName?: string;
+    mapel?: string;
+    paketName?: string;
+  }>
+): CBTExamResult[] => {
+  if (!Array.isArray(targets) || targets.length === 0) {
+    return getStoredCBTResults();
+  }
+  if (targets.length === 1) {
+    return deleteSingleCbtResultFromStorage(targets[0]);
+  }
+
+  const now = Date.now();
+  const nowIso = new Date(now).toISOString();
+  const actor = getActiveActorNameForLog();
+  const current = getStoredCBTResults();
+
+  const targetExactKeys = new Set<string>();
+  const remainingFallbackTargets: Array<{
+    examId?: string;
+    studentId?: string;
+    targetName: string;
+    mapel?: string;
+    paketName?: string;
+  }> = [];
+
+  targets.forEach((t) => {
+    if (t.examId !== undefined && t.studentId !== undefined) {
+      targetExactKeys.add(getCbtResultDeleteKey(t));
+    }
+    remainingFallbackTargets.push({
+      examId: t.examId,
+      studentId: t.studentId,
+      targetName: String(t.studentName || '').trim().toLowerCase(),
+      mapel: t.mapel,
+      paketName: t.paketName,
+    });
+  });
+
+  const deletedKeys: string[] = [];
+  const removedItems: CBTExamResult[] = [];
+  const usedFallbackIndices = new Set<number>();
+
+  const remaining = current.filter((res) => {
+    if (isTkaResultEntry(res)) return true;
+
+    const resKey = getCbtResultDeleteKey(res);
+    if (targetExactKeys.has(resKey)) {
+      deletedKeys.push(resKey);
+      removedItems.push(res);
+      return false;
+    }
+
+    const resName = String(res.studentName || '').trim().toLowerCase();
+    const fallbackIdx = remainingFallbackTargets.findIndex((t, idx) => {
+      if (usedFallbackIndices.has(idx)) return false;
+      return (
+        (!t.examId || res.examId === t.examId) &&
+        ((t.studentId && res.studentId === t.studentId) ||
+          (t.targetName && resName === t.targetName)) &&
+        (!t.mapel || !res.mapel || res.mapel === t.mapel) &&
+        (!t.paketName || doesExamResultMatchTarget(res, t.paketName, t.mapel))
+      );
+    });
+
+    if (fallbackIdx >= 0) {
+      usedFallbackIndices.add(fallbackIdx);
+      deletedKeys.push(resKey);
+      removedItems.push(res);
+      return false;
+    }
+
+    return true;
+  });
+
+  runWithoutStorageSync(() => {
+    if (deletedKeys.length > 0) {
+      markExamResultsResetMeta({ deletedCbtKeys: deletedKeys, timestamp: now });
+    }
+    if (removedItems.length > 0) {
+      const logs: ExamDeletionLogEntry[] = removedItems.map((res, idx) => ({
+        logId: `del_cbt_single_${now}_${idx}_${res.studentId || 'unknown'}`,
+        category: 'cbt',
+        actionType: removedItems.length > 1 ? 'paket' : 'single',
+        studentId: res.studentId || '',
+        studentName: res.studentName || '-',
+        nisn: res.nisn || '',
+        kelas: res.kelas || '-',
+        paket: res.paketName || res.judul || 'CBT',
+        mapel: res.mapel || '-',
+        skorRingkas: typeof res.nilai === 'number' ? res.nilai : res.skor,
+        deletedAt: now,
+        deletedAtIso: nowIso,
+        deletedBy: actor,
+        targetKey: getCbtResultDeleteKey(res),
+        snapshotCbtResult: makeLeanCbtSnapshot(res),
+      }));
+      appendExamDeletionLogEntries(logs);
+    }
+    saveHeavyCollection(STORAGE_KEYS.CBT_RESULTS, remaining);
+  });
+
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event('sekolahku-exam-results-updated'));
+    window.dispatchEvent(new Event('sekolahku-cbt-results-updated'));
+  }
+  notifyStorageMutation(STORAGE_KEYS.CBT_RESULTS);
+  return remaining;
+};
+
 export const getStoredActiveUser = (): ActiveUser => {
   const data = localStorage.getItem(STORAGE_KEYS.ACTIVE_USER);
   if (!data) {

@@ -1262,21 +1262,56 @@ export async function replaceTkaSubmissionsInFirestore(
   }
 }
 
+const withTkaFirestoreTimeout = async <T,>(
+  promise: Promise<T>,
+  ms: number,
+  fallback: T
+): Promise<T> => {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((resolve) => {
+        timer = setTimeout(() => resolve(fallback), ms);
+      }),
+    ]);
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+};
+
+const commitTkaDeleteChunksParallel = async (ids: string[]): Promise<void> => {
+  if (ids.length === 0) return;
+  const uniqueIds = Array.from(new Set(ids.filter(Boolean)));
+  const chunks: string[][] = [];
+  for (let i = 0; i < uniqueIds.length; i += 250) {
+    chunks.push(uniqueIds.slice(i, i + 250));
+  }
+  for (let i = 0; i < chunks.length; i += 3) {
+    const group = chunks.slice(i, i + 3);
+    await Promise.all(
+      group.map((chunk) => {
+        const batch = writeBatch(db);
+        chunk.forEach((id) => batch.delete(doc(db, TKA_SUBMISSIONS_COLLECTION, id)));
+        return withTkaFirestoreTimeout(batch.commit().catch(() => undefined), 4500, undefined);
+      })
+    );
+  }
+};
+
 export async function clearTkaSubmissionsInFirestore(): Promise<boolean> {
   guardReadOnlyFirestore('Kosongkan Hasil TKA');
   try {
     clearPendingTkaSubmissions();
-    const snap = await getDocs(collection(db, TKA_SUBMISSIONS_COLLECTION));
-    const ids: string[] = [];
-    snap.forEach((d) => ids.push(d.id));
-    if (ids.length > 0) {
-      const CHUNK_SIZE = 350;
-      for (let i = 0; i < ids.length; i += CHUNK_SIZE) {
-        const chunk = ids.slice(i, i + CHUNK_SIZE);
-        const batch = writeBatch(db);
-        chunk.forEach((id) => batch.delete(doc(db, TKA_SUBMISSIONS_COLLECTION, id)));
-        await batch.commit();
-      }
+    const snap = await withTkaFirestoreTimeout(
+      getDocs(collection(db, TKA_SUBMISSIONS_COLLECTION)),
+      4500,
+      null
+    );
+    if (snap) {
+      const ids: string[] = [];
+      snap.forEach((d) => ids.push(d.id));
+      await commitTkaDeleteChunksParallel(ids);
     }
     safeSetLocalStorage('sekolahku_tka_submissions_seeded', 'true');
     return true;
@@ -1290,23 +1325,21 @@ export async function deleteTkaSubmissionsByPaketInFirestore(paketName: string):
   guardReadOnlyFirestore('Hapus Hasil TKA per Paket');
   try {
     const baseTarget = extractBaseTkaPaket(paketName);
-    const snap = await getDocs(collection(db, TKA_SUBMISSIONS_COLLECTION));
-    const idsToDelete: string[] = [];
-    snap.forEach((d) => {
-      const data = d.data() as any;
-      const subPaketBase = data?.paketDasar || extractBaseTkaPaket(data?.paket);
-      if (subPaketBase === baseTarget || data?.paket === paketName) {
-        idsToDelete.push(d.id);
-      }
-    });
-    if (idsToDelete.length > 0) {
-      const CHUNK_SIZE = 350;
-      for (let i = 0; i < idsToDelete.length; i += CHUNK_SIZE) {
-        const chunk = idsToDelete.slice(i, i + CHUNK_SIZE);
-        const batch = writeBatch(db);
-        chunk.forEach((id) => batch.delete(doc(db, TKA_SUBMISSIONS_COLLECTION, id)));
-        await batch.commit();
-      }
+    const snap = await withTkaFirestoreTimeout(
+      getDocs(collection(db, TKA_SUBMISSIONS_COLLECTION)),
+      4500,
+      null
+    );
+    if (snap) {
+      const idsToDelete: string[] = [];
+      snap.forEach((d) => {
+        const data = d.data() as any;
+        const subPaketBase = data?.paketDasar || extractBaseTkaPaket(data?.paket);
+        if (subPaketBase === baseTarget || data?.paket === paketName) {
+          idsToDelete.push(d.id);
+        }
+      });
+      await commitTkaDeleteChunksParallel(idsToDelete);
     }
     safeSetLocalStorage('sekolahku_tka_submissions_seeded', 'true');
     return true;
@@ -1321,7 +1354,11 @@ export async function deleteSingleTkaSubmissionFromFirestore(docId: string): Pro
   if (!docId) return false;
   try {
     removePendingTkaSubmission(docId);
-    await deleteDoc(doc(db, TKA_SUBMISSIONS_COLLECTION, docId));
+    await withTkaFirestoreTimeout(
+      deleteDoc(doc(db, TKA_SUBMISSIONS_COLLECTION, docId)).catch(() => undefined),
+      4500,
+      undefined
+    );
     safeSetLocalStorage('sekolahku_tka_submissions_seeded', 'true');
     return true;
   } catch (error) {

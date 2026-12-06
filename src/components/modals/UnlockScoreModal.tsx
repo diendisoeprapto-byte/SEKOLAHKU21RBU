@@ -131,8 +131,8 @@ export const UnlockScoreModal: React.FC<UnlockScoreModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-[1200] bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="bg-white rounded-3xl border border-amber-200 shadow-2xl max-w-xl w-full overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+    <div className="fixed inset-0 z-[1200] bg-slate-950/75 flex items-center justify-center p-4">
+      <div className="bg-white rounded-3xl border border-amber-200 shadow-2xl max-w-xl w-full overflow-hidden">
         {/* Header */}
         <div className="bg-gradient-to-r from-amber-500 via-orange-500 to-rose-600 px-6 py-4 text-white flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">

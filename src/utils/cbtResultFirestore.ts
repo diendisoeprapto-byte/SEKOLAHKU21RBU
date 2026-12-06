@@ -237,6 +237,24 @@ export async function flushPendingCbtResultsToFirestore(): Promise<number> {
   return uploaded;
 }
 
+const withCbtTimeout = async <T,>(
+  promise: Promise<T>,
+  ms: number,
+  fallback: T
+): Promise<T> => {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((resolve) => {
+        timer = setTimeout(() => resolve(fallback), ms);
+      }),
+    ]);
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+};
+
 export async function deleteSingleCbtResultFromFirestore(params: {
   examId: string;
   studentId: string;
@@ -255,11 +273,15 @@ export async function deleteSingleCbtResultFromFirestore(params: {
   if (keysToTry.length === 0) return false;
 
   try {
-    await Promise.allSettled(
-      keysToTry.map(async (docId) => {
-        removePendingCbtResult(docId);
-        await deleteDoc(doc(db, CBT_RESULTS_COLLECTION, docId));
-      })
+    await withCbtTimeout(
+      Promise.allSettled(
+        keysToTry.map(async (docId) => {
+          removePendingCbtResult(docId);
+          await deleteDoc(doc(db, CBT_RESULTS_COLLECTION, docId));
+        })
+      ),
+      4500,
+      undefined
     );
     return true;
   } catch (err) {
@@ -277,7 +299,12 @@ export async function clearCbtResultsInFirestore(options?: {
     if (!options?.targetPaket && !options?.targetMapel) {
       clearPendingCbtResults();
     }
-    const snap = await getDocs(collection(db, CBT_RESULTS_COLLECTION));
+    const snap = await withCbtTimeout(
+      getDocs(collection(db, CBT_RESULTS_COLLECTION)),
+      4500,
+      null
+    );
+    if (!snap) return true;
     const idsToDelete: string[] = [];
     snap.forEach((docSnap) => {
       const data = docSnap.data() as any;
@@ -291,13 +318,20 @@ export async function clearCbtResultsInFirestore(options?: {
     });
 
     if (idsToDelete.length > 0) {
-      const CHUNK = 350;
-      for (let i = 0; i < idsToDelete.length; i += CHUNK) {
-        const batch = writeBatch(db);
-        idsToDelete.slice(i, i + CHUNK).forEach((id) => {
-          batch.delete(doc(db, CBT_RESULTS_COLLECTION, id));
-        });
-        await batch.commit();
+      const chunks: string[][] = [];
+      for (let i = 0; i < idsToDelete.length; i += 250) {
+        chunks.push(idsToDelete.slice(i, i + 250));
+      }
+      for (let i = 0; i < chunks.length; i += 3) {
+        await Promise.all(
+          chunks.slice(i, i + 3).map((chunk) => {
+            const batch = writeBatch(db);
+            chunk.forEach((id) => {
+              batch.delete(doc(db, CBT_RESULTS_COLLECTION, id));
+            });
+            return withCbtTimeout(batch.commit().catch(() => undefined), 4500, undefined);
+          })
+        );
       }
     }
     return true;

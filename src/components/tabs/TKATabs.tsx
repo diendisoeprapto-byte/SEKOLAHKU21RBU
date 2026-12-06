@@ -88,6 +88,7 @@ import {
   getStoredCBTResults,
   clearTKAResultsFromStorage,
   deleteSingleTkaSubmissionFromStorage,
+  getStoredExamResultsResetMeta,
   notifyStorageMutation,
   TKASubmissionItem,
   TKAMapelScoreKey,
@@ -1439,7 +1440,7 @@ export const TKATabs: React.FC<Props> = ({
     if (scope === 'paket' && targetPaket !== 'all') {
       const remaining = clearTKAResultsFromStorage({ scope: 'paket', targetPaket });
       deleteTkaSubmissionsByPaketInFirestore(targetPaket).catch(() => {});
-      syncAllLocalToCloud(actor).catch(() => {});
+      pushAllDataToCloud({ examResultsResetMeta: getStoredExamResultsResetMeta() }, actor).catch(() => false);
 
       setTkaSubmissions(remaining);
       setConfirmClearLockedTka(false);
@@ -1450,7 +1451,7 @@ export const TKATabs: React.FC<Props> = ({
 
     clearTKAResultsFromStorage({ scope: 'all' });
     clearTkaSubmissionsInFirestore().catch(() => {});
-    syncAllLocalToCloud(actor).catch(() => {});
+    pushAllDataToCloud({ examResultsResetMeta: getStoredExamResultsResetMeta() }, actor).catch(() => false);
 
     setTkaSubmissions([]);
     setConfirmClearLockedTka(false);
@@ -1542,7 +1543,10 @@ export const TKATabs: React.FC<Props> = ({
         setSelectedHasilStudent(null);
       }
       await deleteSingleTkaSubmissionFromFirestore(record.id).catch(() => false);
-      syncAllLocalToCloud(activeUser.name || 'admin').catch(() => {});
+      pushAllDataToCloud(
+        { examResultsResetMeta: getStoredExamResultsResetMeta() },
+        activeUser.name || 'admin'
+      ).catch(() => false);
       showToast(
         `Data nilai TKA milik "${record.nama || record.studentName || 'Siswa'}" (${record.paket || 'TKA'}) berhasil dihapus!`,
         'success'

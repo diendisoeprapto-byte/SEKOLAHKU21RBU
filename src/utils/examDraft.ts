@@ -249,6 +249,31 @@ export const clearStudentExamDraft = (studentId: string, examId: string) => {
   writeAllStudentDraftBuckets(buckets, true);
 };
 
+export const clearBatchStudentExamDrafts = (
+  entries: Array<{ studentId: string; examId: string }>
+) => {
+  if (!Array.isArray(entries) || entries.length === 0) return;
+  const buckets = readAllStudentDraftBuckets();
+  let changed = false;
+  entries.forEach(({ studentId, examId }) => {
+    if (!studentId || !examId) return;
+    const bucket = buckets[studentId];
+    if (!bucket) return;
+    if (bucket.draftsByExam && examId in bucket.draftsByExam) {
+      delete bucket.draftsByExam[examId];
+      changed = true;
+    }
+    if (bucket.lastActiveExamId === examId) {
+      delete bucket.lastActiveExamId;
+      delete bucket.lastActiveCategory;
+      changed = true;
+    }
+  });
+  if (changed) {
+    writeAllStudentDraftBuckets(buckets, false);
+  }
+};
+
 // ============================================================================
 // 2. TKA TAB EXAM ROOM DRAFTS (tes-tka-siswa DI TKATabs.tsx)
 // ============================================================================

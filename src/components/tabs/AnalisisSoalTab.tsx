@@ -37,11 +37,12 @@ import {
   clearCBTResultsFromStorage,
   deleteSingleCbtResultFromStorage,
   doesExamResultMatchTarget,
+  getStoredExamResultsResetMeta,
   isTkaResultEntry,
 } from '../../utils/storage';
 import { evaluateQuestionScore } from '../../utils/answerChecker';
 import { stripQuestionTags } from '../../utils/questionFormat';
-import { syncAllLocalToCloud } from '../../utils/cloudSync';
+import { pushAllDataToCloud } from '../../utils/cloudSync';
 import { formatNipLabel, resolveKepalaSekolah, resolveWaliKelas } from '../../utils/teacherSync';
 import { doesRecordMatchTerm, isSemesterOneLabel } from '../../utils/semesterUtils';
 import { findLiveStudentForRecord } from '../../utils/tkaFirestore';
@@ -379,7 +380,7 @@ export const AnalisisSoalTab: React.FC<Props> = ({
         });
       });
       void Promise.allSettled(targetIds.map((item) => deleteSingleCbtResultFromFirestore(item)));
-      syncAllLocalToCloud('admin').catch(() => {});
+      pushAllDataToCloud({ examResultsResetMeta: getStoredExamResultsResetMeta() }, 'admin').catch(() => false);
       setCbtResults(getStoredCBTResults().filter((r) => !isTkaResultEntry(r)));
       setIsClearModalOpen(false);
       showToast?.(
@@ -391,7 +392,7 @@ export const AnalisisSoalTab: React.FC<Props> = ({
 
     clearCBTResultsFromStorage({ scope: 'all' });
     void clearCbtResultsInFirestore();
-    syncAllLocalToCloud('admin').catch(() => {});
+    pushAllDataToCloud({ examResultsResetMeta: getStoredExamResultsResetMeta() }, 'admin').catch(() => false);
     setCbtResults([]);
     setIsClearModalOpen(false);
     showToast?.(
@@ -418,7 +419,7 @@ export const AnalisisSoalTab: React.FC<Props> = ({
     });
     setCbtResults(remaining.filter((r) => !isTkaResultEntry(r)));
     setConfirmDeleteStudentRowKey(null);
-    syncAllLocalToCloud('admin').catch(() => {});
+    pushAllDataToCloud({ examResultsResetMeta: getStoredExamResultsResetMeta() }, 'admin').catch(() => false);
     showToast?.(`Data nilai CBT milik "${studentName}" berhasil dihapus!`, 'success');
   };
 

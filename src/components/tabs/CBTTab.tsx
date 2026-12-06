@@ -90,6 +90,7 @@ import {
   saveStoredSubjectsForClass,
   getSiblingClassesForGrade,
   isTkaResultEntry,
+  getStoredExamResultsResetMeta,
   notifyStorageMutation,
   MAX_QUESTIONS_PER_PACKAGE,
 } from '../../utils/storage';
@@ -4155,7 +4156,10 @@ export const CBTTab: React.FC<Props> = ({
               studentId: row.raw.studentId,
               nisn: row.raw.nisn || row.nisn,
             });
-            syncAllLocalToCloud(activeUser.name || 'admin').catch(() => {});
+            pushAllDataToCloud(
+              { examResultsResetMeta: getStoredExamResultsResetMeta() },
+              activeUser.name || 'admin'
+            ).catch(() => false);
             showToast(
               `Data nilai CBT milik "${row.nama}" (${row.mapel}) berhasil dihapus!`,
               'success'
