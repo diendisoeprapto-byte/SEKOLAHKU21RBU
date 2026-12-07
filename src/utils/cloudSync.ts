@@ -2,6 +2,7 @@ import {
   doc,
   getDoc,
   setDoc,
+  writeBatch,
   onSnapshot,
   serverTimestamp,
   deleteField,
@@ -153,6 +154,7 @@ export interface CloudBackupDocMeta {
   updatedBy?: string;
   totalKeys?: number;
   chunkCount?: number;
+  chunkRevision?: number | string;
   dataJson?: string;
   studentsStoredInCollection?: boolean;
 }
@@ -197,42 +199,60 @@ function dispatchCloudSyncEvents() {
   }
 }
 
+let chunkedWriteLock: Promise<unknown> = Promise.resolve();
+
+function runSerializedCloudWrite<T>(task: () => Promise<T>): Promise<T> {
+  const run = chunkedWriteLock.then(task, task);
+  chunkedWriteLock = run.catch(() => undefined);
+  return run;
+}
+
 /**
  * Memecah objek JSON besar menjadi dokumen chunk Firestore agar selalu aman di bawah batas 1 MiB.
+ * Setiap chunk ditandai dengan `revision` dan ditulis secara berkelompok via `writeBatch` agar konsisten.
  */
 async function writeChunkedJsonDocs(
   collectionName: string,
   prefix: string,
-  dataObj: Record<string, any>
+  dataObj: Record<string, any>,
+  revision?: number | string
 ): Promise<number> {
   guardReadOnlyFirestore('Tulis Chunk Data Cloud');
   const jsonStr = JSON.stringify(dataObj || {});
   const totalChunks = Math.max(1, Math.ceil(jsonStr.length / CHUNK_CHAR_LIMIT));
-  const writes: Promise<void>[] = [];
+  const chunkRevision = String(revision ?? Date.now());
+  const nowIso = new Date().toISOString();
+  const MAX_CHUNKS_PER_BATCH = 3; // 3 * 250k chars ~= 750KB, aman di bawah batas request Firestore
 
-  for (let i = 0; i < totalChunks; i++) {
-    const slice = jsonStr.slice(i * CHUNK_CHAR_LIMIT, (i + 1) * CHUNK_CHAR_LIMIT);
-    writes.push(
-      setDoc(doc(db, collectionName, `${prefix}_${i}`), {
+  for (let start = 0; start < totalChunks; start += MAX_CHUNKS_PER_BATCH) {
+    const batch = writeBatch(db);
+    const end = Math.min(totalChunks, start + MAX_CHUNKS_PER_BATCH);
+    for (let i = start; i < end; i++) {
+      const slice = jsonStr.slice(i * CHUNK_CHAR_LIMIT, (i + 1) * CHUNK_CHAR_LIMIT);
+      batch.set(doc(db, collectionName, `${prefix}_${i}`), {
         index: i,
         totalChunks,
+        revision: chunkRevision,
         data: slice,
-        updatedAt: new Date().toISOString(),
-      })
-    );
+        updatedAt: nowIso,
+      });
+    }
+    await batch.commit();
   }
 
-  await Promise.all(writes);
   return totalChunks;
 }
 
 /**
- * Membaca dan menggabungkan kembali dokumen chunk JSON dari Firestore.
+ * Membaca dan menggabungkan kembali dokumen chunk JSON dari Firestore secara aman.
+ * Memverifikasi `index`, `totalChunks`, dan kesamaan `revision` antar-chunk agar tidak
+ * menggabungkan potongan dari penulisan berbeda.
  */
 export async function readChunkedJsonDocs(
   collectionName: string,
   prefix: string,
-  chunkCount: number
+  chunkCount: number,
+  expectedRevision?: number | string
 ): Promise<Record<string, any> | null> {
   if (!chunkCount || chunkCount <= 0) return null;
   try {
@@ -241,26 +261,77 @@ export async function readChunkedJsonDocs(
         getDoc(doc(db, collectionName, `${prefix}_${i}`))
       )
     );
+
     let combined = '';
-    for (const snap of snaps) {
+    let firstRevision: string | null = null;
+    const expectedRevStr =
+      expectedRevision !== undefined && expectedRevision !== null && String(expectedRevision) !== ''
+        ? String(expectedRevision)
+        : null;
+
+    for (let i = 0; i < snaps.length; i++) {
+      const snap = snaps[i];
       if (!snap.exists()) return null;
-      const chunkData = snap.data()?.data;
+      const snapData = snap.data() as Record<string, any> | undefined;
+      const chunkData = snapData?.data;
       if (typeof chunkData !== 'string') return null;
+
+      if (typeof snapData?.index === 'number' && snapData.index !== i) {
+        return null;
+      }
+      if (typeof snapData?.totalChunks === 'number' && snapData.totalChunks !== chunkCount) {
+        console.warn(
+          `Chunk ${collectionName}/${prefix} tidak sinkron (totalChunks=${snapData.totalChunks}, diharapkan=${chunkCount}).`
+        );
+        return null;
+      }
+
+      const chunkRev =
+        snapData?.revision !== undefined && snapData?.revision !== null
+          ? String(snapData.revision)
+          : null;
+      if (chunkRev) {
+        if (firstRevision === null) {
+          firstRevision = chunkRev;
+        } else if (firstRevision !== chunkRev) {
+          console.warn(
+            `Chunk ${collectionName}/${prefix} tercampur antar revisi (${firstRevision} vs ${chunkRev}).`
+          );
+          return null;
+        }
+        if (expectedRevStr && chunkRev !== expectedRevStr) {
+          console.warn(
+            `Revisi chunk ${collectionName}/${prefix} (${chunkRev}) belum cocok dengan metadata (${expectedRevStr}).`
+          );
+          return null;
+        }
+      }
+
       combined += chunkData;
     }
+
     if (!combined) return null;
-    const parsed = JSON.parse(combined);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+    try {
+      const parsed = JSON.parse(combined);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+    } catch (parseErr) {
+      console.warn(
+        `Chunk JSON ${collectionName}/${prefix} tidak valid dan akan dilewati/dipulihkan otomatis:`,
+        parseErr instanceof Error ? parseErr.message : parseErr
+      );
+      return null;
+    }
   } catch (err) {
-    console.error(`Gagal membaca chunk ${collectionName}/${prefix}:`, err);
+    console.warn(`Gagal membaca chunk ${collectionName}/${prefix}:`, err);
     return null;
   }
 }
 
 export async function pullSnapshotChunksFromCloud(
-  chunkCount: number
+  chunkCount: number,
+  expectedRevision?: number | string
 ): Promise<Record<string, any> | null> {
-  return readChunkedJsonDocs(PRIMARY_DOC_PATH, SNAPSHOT_CHUNK_PREFIX, chunkCount);
+  return readChunkedJsonDocs(PRIMARY_DOC_PATH, SNAPSHOT_CHUNK_PREFIX, chunkCount, expectedRevision);
 }
 
 /**
@@ -765,37 +836,43 @@ async function writeCloudBackupDocs(
   username: string
 ): Promise<void> {
   guardReadOnlyFirestore('Tulis Cadangan Cloud');
-  const jsonStr = JSON.stringify(backupMap || {});
-  const totalKeys = Object.keys(backupMap || {}).length;
+  return runSerializedCloudWrite(async () => {
+    const jsonStr = JSON.stringify(backupMap || {});
+    const totalKeys = Object.keys(backupMap || {}).length;
+    const chunkRevision = Date.now();
 
-  if (jsonStr.length <= CHUNK_CHAR_LIMIT) {
-    await setDoc(doc(db, BACKUP_DOC_PATH, BACKUP_DOC_ID), {
-      id: BACKUP_DOC_ID,
-      timestamp: new Date().toISOString(),
-      version: '3.0',
-      updatedBy: username,
-      totalKeys,
-      chunkCount: 0,
-      studentsStoredInCollection: true,
-      dataJson: jsonStr,
-    });
-  } else {
-    const chunkCount = await writeChunkedJsonDocs(
-      BACKUP_DOC_PATH,
-      BACKUP_CHUNK_PREFIX,
-      backupMap
-    );
-    await setDoc(doc(db, BACKUP_DOC_PATH, BACKUP_DOC_ID), {
-      id: BACKUP_DOC_ID,
-      timestamp: new Date().toISOString(),
-      version: '3.0',
-      updatedBy: username,
-      totalKeys,
-      chunkCount,
-      studentsStoredInCollection: true,
-      dataJson: '',
-    });
-  }
+    if (jsonStr.length <= CHUNK_CHAR_LIMIT) {
+      await setDoc(doc(db, BACKUP_DOC_PATH, BACKUP_DOC_ID), {
+        id: BACKUP_DOC_ID,
+        timestamp: new Date().toISOString(),
+        version: '3.0',
+        updatedBy: username,
+        totalKeys,
+        chunkCount: 0,
+        chunkRevision,
+        studentsStoredInCollection: true,
+        dataJson: jsonStr,
+      });
+    } else {
+      const chunkCount = await writeChunkedJsonDocs(
+        BACKUP_DOC_PATH,
+        BACKUP_CHUNK_PREFIX,
+        backupMap,
+        chunkRevision
+      );
+      await setDoc(doc(db, BACKUP_DOC_PATH, BACKUP_DOC_ID), {
+        id: BACKUP_DOC_ID,
+        timestamp: new Date().toISOString(),
+        version: '3.0',
+        updatedBy: username,
+        totalKeys,
+        chunkCount,
+        chunkRevision,
+        studentsStoredInCollection: true,
+        dataJson: '',
+      });
+    }
+  });
 }
 
 /**
@@ -806,96 +883,99 @@ async function pushSnapshotAndPrimaryDocs(
   options?: { restoreVersion?: number }
 ): Promise<number> {
   guardReadOnlyFirestore('Sinkronisasi Snapshot Cloud');
-  const profile = getStoredProfile();
-  const teachers = getStoredTeachers();
-  const subjects = getStoredSubjects();
-  const kaldikDays = getStoredKaldik();
-  const reportNotes = getStoredReportNotes();
-  const tkaDurations = getStoredTKADurations();
-  const cbtDurations = getStoredCBTDurations();
-  const cbtActivePackages = getStoredCBTActivePackages();
-  const tkaActivePackages = getStoredTKAActivePackages();
-  const examResultsResetMeta = getStoredExamResultsResetMeta();
+  return runSerializedCloudWrite(async () => {
+    const profile = getStoredProfile();
+    const teachers = getStoredTeachers();
+    const subjects = getStoredSubjects();
+    const kaldikDays = getStoredKaldik();
+    const reportNotes = getStoredReportNotes();
+    const tkaDurations = getStoredTKADurations();
+    const cbtDurations = getStoredCBTDurations();
+    const cbtActivePackages = getStoredCBTActivePackages();
+    const tkaActivePackages = getStoredTKAActivePackages();
+    const examResultsResetMeta = getStoredExamResultsResetMeta();
 
-  let ekskulList: any = [];
-  try {
-    const ek = localStorage.getItem('sekolahku_ekskul_list');
-    if (ek) ekskulList = JSON.parse(ek);
-  } catch {}
+    let ekskulList: any = [];
+    try {
+      const ek = localStorage.getItem('sekolahku_ekskul_list');
+      if (ek) ekskulList = JSON.parse(ek);
+    } catch {}
 
-  let penilaianEkskul: any = {};
-  try {
-    const pe = localStorage.getItem('sekolahku_penilaian_ekskul');
-    if (pe) penilaianEkskul = JSON.parse(pe);
-  } catch {}
+    let penilaianEkskul: any = {};
+    try {
+      const pe = localStorage.getItem('sekolahku_penilaian_ekskul');
+      if (pe) penilaianEkskul = JSON.parse(pe);
+    } catch {}
 
-  let subjectsByClass: any = {};
-  try {
-    const sbc = localStorage.getItem('sekolahku_subjects_by_class');
-    if (sbc) subjectsByClass = syncSubjectsByClassPerGrade(JSON.parse(sbc));
-  } catch {}
+    let subjectsByClass: any = {};
+    try {
+      const sbc = localStorage.getItem('sekolahku_subjects_by_class');
+      if (sbc) subjectsByClass = syncSubjectsByClassPerGrade(JSON.parse(sbc));
+    } catch {}
 
-  const cbtAcakSoal = localStorage.getItem('sekolahku_cbt_acak_soal') === 'true';
-  const cbtAcakJawaban = localStorage.getItem('sekolahku_cbt_acak_jawaban') === 'true';
-  const tkaAcakSoal = localStorage.getItem('sekolahku_tka_acak_soal') === 'true';
-  const tkaAcakJawaban = localStorage.getItem('sekolahku_tka_acak_jawaban') === 'true';
+    const cbtAcakSoal = localStorage.getItem('sekolahku_cbt_acak_soal') === 'true';
+    const cbtAcakJawaban = localStorage.getItem('sekolahku_cbt_acak_jawaban') === 'true';
+    const tkaAcakSoal = localStorage.getItem('sekolahku_tka_acak_soal') === 'true';
+    const tkaAcakJawaban = localStorage.getItem('sekolahku_tka_acak_jawaban') === 'true';
 
-  const slimSnapshot = collectPersistentLocalBackup({ excludeLargeCollections: true });
-  const snapshotChunkCount = await writeChunkedJsonDocs(
-    PRIMARY_DOC_PATH,
-    SNAPSHOT_CHUNK_PREFIX,
-    slimSnapshot
-  );
+    const prevRev = Number(localStorage.getItem(LAST_SNAPSHOT_REV_KEY) || 0);
+    const revision = Math.max(Date.now(), prevRev + 1);
+    safeSetLocalStorage(LAST_SNAPSHOT_REV_KEY, String(revision));
+    safeSetLocalStorage(LAST_PUSHED_VERSION_KEY, String(revision));
+    if (options?.restoreVersion) {
+      safeSetLocalStorage(LAST_RESTORE_VERSION_KEY, String(options.restoreVersion));
+    }
 
-  const prevRev = Number(localStorage.getItem(LAST_SNAPSHOT_REV_KEY) || 0);
-  const revision = Math.max(Date.now(), prevRev + 1);
-  safeSetLocalStorage(LAST_SNAPSHOT_REV_KEY, String(revision));
-  safeSetLocalStorage(LAST_PUSHED_VERSION_KEY, String(revision));
-  if (options?.restoreVersion) {
-    safeSetLocalStorage(LAST_RESTORE_VERSION_KEY, String(options.restoreVersion));
-  }
+    const slimSnapshot = collectPersistentLocalBackup({ excludeLargeCollections: true });
+    const snapshotChunkCount = await writeChunkedJsonDocs(
+      PRIMARY_DOC_PATH,
+      SNAPSHOT_CHUNK_PREFIX,
+      slimSnapshot,
+      revision
+    );
 
-  const primaryPayload = buildSizeSafePrimaryPayload({
-    profile,
-    teachers,
-    subjects,
-    subjectsByClass,
-    kaldikDays,
-    reportNotes,
-    ekskulList,
-    penilaianEkskul,
-    cbtAcakSoal,
-    cbtAcakJawaban,
-    tkaAcakSoal,
-    tkaAcakJawaban,
-    tkaDurations,
-    cbtDurations,
-    cbtActivePackages,
-    tkaActivePackages,
-    examResultsResetMeta,
-    snapshotChunkCount,
-    snapshotRevision: revision,
-    ...(options?.restoreVersion ? { restoreVersion: options.restoreVersion } : {}),
-    version: revision,
-    lastUpdated: new Date().toISOString(),
-    updatedBy: username,
+    const primaryPayload = buildSizeSafePrimaryPayload({
+      profile,
+      teachers,
+      subjects,
+      subjectsByClass,
+      kaldikDays,
+      reportNotes,
+      ekskulList,
+      penilaianEkskul,
+      cbtAcakSoal,
+      cbtAcakJawaban,
+      tkaAcakSoal,
+      tkaAcakJawaban,
+      tkaDurations,
+      cbtDurations,
+      cbtActivePackages,
+      tkaActivePackages,
+      examResultsResetMeta,
+      snapshotChunkCount,
+      snapshotRevision: revision,
+      ...(options?.restoreVersion ? { restoreVersion: options.restoreVersion } : {}),
+      version: revision,
+      lastUpdated: new Date().toISOString(),
+      updatedBy: username,
+    });
+
+    await setDoc(
+      doc(db, PRIMARY_DOC_PATH, PRIMARY_DOC_ID),
+      {
+        ...primaryPayload,
+        students: deleteField(),
+        teachers: deleteField(),
+        attendance: deleteField(),
+        localStorageSnapshot: deleteField(),
+        serverTime: serverTimestamp(),
+      },
+      { merge: true }
+    );
+
+    safeSetLocalStorage('sekolahku_last_cloud_sync', new Date().toISOString());
+    return revision;
   });
-
-  await setDoc(
-    doc(db, PRIMARY_DOC_PATH, PRIMARY_DOC_ID),
-    {
-      ...primaryPayload,
-      students: deleteField(),
-      teachers: deleteField(),
-      attendance: deleteField(),
-      localStorageSnapshot: deleteField(),
-      serverTime: serverTimestamp(),
-    },
-    { merge: true }
-  );
-
-  safeSetLocalStorage('sekolahku_last_cloud_sync', new Date().toISOString());
-  return revision;
 }
 
 /**
@@ -1101,7 +1181,8 @@ export async function pullBackupFromCloudRealtime(): Promise<{
       parsedBackup = await readChunkedJsonDocs(
         BACKUP_DOC_PATH,
         BACKUP_CHUNK_PREFIX,
-        bData.chunkCount
+        bData.chunkCount,
+        bData.chunkRevision
       );
     } else if (bData?.dataJson) {
       try {
@@ -1114,7 +1195,10 @@ export async function pullBackupFromCloudRealtime(): Promise<{
   }
 
   if (primaryCloud?.snapshotChunkCount && primaryCloud.snapshotChunkCount > 0) {
-    const snapshotMap = await pullSnapshotChunksFromCloud(primaryCloud.snapshotChunkCount);
+    const snapshotMap = await pullSnapshotChunksFromCloud(
+      primaryCloud.snapshotChunkCount,
+      primaryCloud.snapshotRevision
+    );
     if (snapshotMap) {
       restoredKeysCount += applyBackupMapToLocalStorage(snapshotMap);
     }
@@ -1283,7 +1367,8 @@ export async function reconcileTkaFromCloudBackup(options?: {
         parsedBackup = await readChunkedJsonDocs(
           BACKUP_DOC_PATH,
           BACKUP_CHUNK_PREFIX,
-          bData.chunkCount
+          bData.chunkCount,
+          bData.chunkRevision
         );
       } else if (bData?.dataJson) {
         try {
@@ -1294,7 +1379,10 @@ export async function reconcileTkaFromCloudBackup(options?: {
 
     let snapshotMap: Record<string, any> | null = null;
     if (primaryCloud?.snapshotChunkCount && primaryCloud.snapshotChunkCount > 0) {
-      snapshotMap = await pullSnapshotChunksFromCloud(primaryCloud.snapshotChunkCount);
+      snapshotMap = await pullSnapshotChunksFromCloud(
+        primaryCloud.snapshotChunkCount,
+        primaryCloud.snapshotRevision
+      );
     }
 
     let effectiveResetMeta: ExamResultsResetMeta = {};
@@ -1433,7 +1521,8 @@ export async function syncDeletionLogFromCloud(): Promise<ExamDeletionLogEntry[]
         parsedBackup = await readChunkedJsonDocs(
           BACKUP_DOC_PATH,
           BACKUP_CHUNK_PREFIX,
-          bData.chunkCount
+          bData.chunkCount,
+          bData.chunkRevision
         );
       } else if (bData?.dataJson) {
         try {
@@ -1446,7 +1535,10 @@ export async function syncDeletionLogFromCloud(): Promise<ExamDeletionLogEntry[]
     }
 
     if (primaryCloud?.snapshotChunkCount && primaryCloud.snapshotChunkCount > 0) {
-      const snapshotMap = await pullSnapshotChunksFromCloud(primaryCloud.snapshotChunkCount);
+      const snapshotMap = await pullSnapshotChunksFromCloud(
+        primaryCloud.snapshotChunkCount,
+        primaryCloud.snapshotRevision
+      );
       if (Array.isArray(snapshotMap?.sekolahku_exam_deletion_log)) {
         incomingLogs = [...incomingLogs, ...snapshotMap!.sekolahku_exam_deletion_log];
       }
@@ -1665,7 +1757,8 @@ export async function recoverDeletedExamDataByStudentId(params: {
         parsedBackup = await readChunkedJsonDocs(
           BACKUP_DOC_PATH,
           BACKUP_CHUNK_PREFIX,
-          bData.chunkCount
+          bData.chunkCount,
+          bData.chunkRevision
         );
       } else if (bData?.dataJson) {
         try {
@@ -1676,7 +1769,10 @@ export async function recoverDeletedExamDataByStudentId(params: {
 
     let snapshotMap: Record<string, any> | null = null;
     if (primaryCloud?.snapshotChunkCount && primaryCloud.snapshotChunkCount > 0) {
-      snapshotMap = await pullSnapshotChunksFromCloud(primaryCloud.snapshotChunkCount);
+      snapshotMap = await pullSnapshotChunksFromCloud(
+        primaryCloud.snapshotChunkCount,
+        primaryCloud.snapshotRevision
+      );
     }
 
     if (category === 'all' || category === 'tka') {

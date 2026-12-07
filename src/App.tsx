@@ -495,7 +495,7 @@ export default function App() {
 
       if (chunkCount > 0 && incomingSnapRev && !isLocalEcho && incomingSnapRev !== lastSnapRev) {
         try {
-          const snapshotMap = await pullSnapshotChunksFromCloud(chunkCount);
+          const snapshotMap = await pullSnapshotChunksFromCloud(chunkCount, incomingSnapRev);
           if (snapshotMap && Object.keys(snapshotMap).length > 0) {
             const incomingRestoreVer = cloudData.restoreVersion ? String(cloudData.restoreVersion) : '';
             const lastRestoreVer = localStorage.getItem(LAST_RESTORE_VERSION_KEY) || '';
@@ -512,6 +512,17 @@ export default function App() {
               }
             });
             didMutateFromRemote = true;
+          } else {
+            // Chunk di Firestore tidak valid / tercampur: tandai agar tidak diulang terus-menerus
+            // dan jadwalkan pemulihan bersih otomatis bila sesi staff/admin aktif.
+            safeSetLocalStorage(LAST_SNAPSHOT_REV_KEY, incomingSnapRev);
+            if (
+              activeUserRef.current &&
+              activeUserRef.current.role !== 'siswa' &&
+              !isReadOnlyRole(activeUserRef.current.role)
+            ) {
+              scheduleRealtimeModuleSync(activeUserRef.current.name || 'admin');
+            }
           }
         } catch (err) {
           console.warn('Gagal mengambil snapshot chunked dari Firestore:', err);

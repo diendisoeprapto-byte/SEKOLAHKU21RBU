@@ -748,12 +748,12 @@ export function subscribeToTkaQuestionsCollection(
 // ============================================================================
 
 export function makeSubmissionDocId(studentId: string, basePaket: string, fallbackId?: string): string {
-  const cleanStudent = (studentId || '').trim().replace(/[^a-zA-Z0-9_-]+/g, '_');
-  const cleanPaket = (basePaket || '').trim().replace(/[^a-zA-Z0-9_-]+/g, '_');
+  const cleanStudent = (studentId || '').trim().replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 90);
+  const cleanPaket = (basePaket || '').trim().replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 120);
   if (cleanStudent && cleanPaket) {
-    return `sub_${cleanStudent}_${cleanPaket}`;
+    return `sub_${cleanStudent}_${cleanPaket}`.slice(0, 220);
   }
-  return sanitizeQuestionId(fallbackId, 0);
+  return sanitizeQuestionId(fallbackId, 0).slice(0, 220);
 }
 
 function estimateJsonBytes(obj: unknown): number {
@@ -765,8 +765,12 @@ function sanitizeSubmissionForStorage(
   submission: TKASubmissionItem,
   fallbackId?: string
 ): Record<string, any> {
-  const basePaket = submission.paketDasar || extractBaseTkaPaket(submission.paket);
-  const docId = makeSubmissionDocId(submission.studentId, basePaket, fallbackId || submission.id);
+  const rawBasePaket = submission.paketDasar || extractBaseTkaPaket(submission.paket);
+  const basePaket = (String(rawBasePaket || 'Paket TKA').trim() || 'Paket TKA').slice(0, 160);
+  const safeStudentId = (
+    String(submission.studentId || submission.nisn || 'siswa_anon').trim() || 'siswa_anon'
+  ).slice(0, 120);
+  const docId = makeSubmissionDocId(safeStudentId, basePaket, fallbackId || submission.id).slice(0, 220);
 
   // Jangan gandakan base64 foto siswa berukuran besar ke setiap dokumen hasil TKA;
   // UI Report TKA akan mengambil foto asli siswa secara dinamis dari koleksi students.
@@ -784,15 +788,34 @@ function sanitizeSubmissionForStorage(
     }
   });
 
+  const rawTotal = Number(submission.skorTotal);
+  const safeSkorTotal = Number.isFinite(rawTotal) ? Math.max(0, Math.min(100, rawTotal)) : 0;
+
   const candidate = stripUndefinedDeep({
     ...submission,
     id: docId,
+    studentId: safeStudentId,
     fotoUrl: safeFotoUrl,
     paket: basePaket,
     paketDasar: basePaket,
+    skorTotal: safeSkorTotal,
     answers: safeAnswers,
     updatedAt: submission.updatedAt || new Date().toISOString(),
   });
+
+  // Jaga konsistensi lockedMapels dan scoresPerMapel terhadap aturan Firestore
+  if (candidate.lockedMapels && typeof candidate.lockedMapels === 'object') {
+    const nextScores = { ...(candidate.scoresPerMapel || {}) };
+    ALL_TKA_MAPEL_KEYS.forEach((mKey) => {
+      const entry = candidate.lockedMapels?.[mKey];
+      if (entry && entry.sumberNilai === 'UJIAN_TKA') {
+        const safeScore = Number.isFinite(Number(entry.score)) ? Number(entry.score) : 0;
+        entry.score = safeScore;
+        nextScores[mKey] = safeScore;
+      }
+    });
+    candidate.scoresPerMapel = nextScores;
+  }
 
   // Pengaman batas 1 MiB dokumen Firestore (target <= 800 KB)
   if (estimateJsonBytes(candidate) > 800_000) {
@@ -902,17 +925,39 @@ export function mergeTwoTkaSubmissions(
 
   const mergedLockedMapels: NonNullable<TKASubmissionItem['lockedMapels']> = {};
   ALL_TKA_MAPEL_KEYS.forEach((key) => {
+    const olderExplicit = older.lockedMapels?.[key];
+    const newerExplicit = newer.lockedMapels?.[key];
     const olderLocked = isTkaMapelLocked(older, key);
     const newerLocked = isTkaMapelLocked(newer, key);
-    if (olderLocked) {
-      mergedLockedMapels[key] = older.lockedMapels?.[key] || {
-        score: Number(older.scoresPerMapel?.[key] ?? 0),
+    if (olderExplicit?.sumberNilai === 'UJIAN_TKA') {
+      const exactScore = Number.isFinite(Number(olderExplicit.score))
+        ? Number(olderExplicit.score)
+        : Number(older.scoresPerMapel?.[key] ?? 0);
+      mergedLockedMapels[key] = {
+        ...olderExplicit,
+        score: exactScore,
+        waktuTerkunci: olderExplicit.waktuTerkunci || older.waktuTerkunci || older.updatedAt || new Date().toISOString(),
+        sumberNilai: 'UJIAN_TKA',
+      };
+    } else if (olderLocked) {
+      mergedLockedMapels[key] = {
+        score: Number.isFinite(Number(older.scoresPerMapel?.[key])) ? Number(older.scoresPerMapel?.[key]) : 0,
         waktuTerkunci: older.waktuTerkunci || older.updatedAt || new Date().toISOString(),
         sumberNilai: 'UJIAN_TKA',
       };
+    } else if (newerExplicit?.sumberNilai === 'UJIAN_TKA') {
+      const exactScore = Number.isFinite(Number(newerExplicit.score))
+        ? Number(newerExplicit.score)
+        : Number(newer.scoresPerMapel?.[key] ?? 0);
+      mergedLockedMapels[key] = {
+        ...newerExplicit,
+        score: exactScore,
+        waktuTerkunci: newerExplicit.waktuTerkunci || newer.waktuTerkunci || newer.updatedAt || new Date().toISOString(),
+        sumberNilai: 'UJIAN_TKA',
+      };
     } else if (newerLocked) {
-      mergedLockedMapels[key] = newer.lockedMapels?.[key] || {
-        score: Number(newer.scoresPerMapel?.[key] ?? 0),
+      mergedLockedMapels[key] = {
+        score: Number.isFinite(Number(newer.scoresPerMapel?.[key])) ? Number(newer.scoresPerMapel?.[key]) : 0,
         waktuTerkunci: newer.waktuTerkunci || newer.updatedAt || new Date().toISOString(),
         sumberNilai: 'UJIAN_TKA',
       };
@@ -921,7 +966,7 @@ export function mergeTwoTkaSubmissions(
 
   const pickMapelScore = (key: TKAMapelScoreKey): number => {
     if (mergedLockedMapels[key]) {
-      return Number.isFinite(mergedLockedMapels[key].score) ? mergedLockedMapels[key].score : 0;
+      return Number.isFinite(mergedLockedMapels[key]!.score) ? mergedLockedMapels[key]!.score : 0;
     }
     const newerAttempted = newerSet.has(key);
     const olderAttempted = olderSet.has(key);
@@ -947,7 +992,10 @@ export function mergeTwoTkaSubmissions(
     ),
   };
 
-  const hasAnyLock = Object.keys(mergedLockedMapels).length > 0;
+  const hasAnyLock =
+    Object.keys(mergedLockedMapels).length > 0 ||
+    (older.isLocked === true && older.sumberNilai === 'UJIAN_TKA') ||
+    (newer.isLocked === true && newer.sumberNilai === 'UJIAN_TKA');
 
   function pickValSafe(v: number): number {
     return Number.isFinite(v) ? v : 0;
@@ -1055,6 +1103,20 @@ export function mergeTkaSubmissionLists(
   );
 }
 
+function isRemoteSubmissionAlreadyCoveringLocal(
+  remoteSub: TKASubmissionItem,
+  localSub: TKASubmissionItem
+): boolean {
+  if (!(remoteSub.isLocked === true && remoteSub.sumberNilai === 'UJIAN_TKA')) {
+    return false;
+  }
+  const localCompleted: TKAMapelScoreKey[] = Array.isArray(localSub.completedMapels)
+    ? (localSub.completedMapels.map((m) => normalizeTkaMapelKey(m)) as TKAMapelScoreKey[])
+    : ALL_TKA_MAPEL_KEYS.filter((k) => Number(localSub.scoresPerMapel?.[k] || 0) > 0);
+  if (localCompleted.length === 0) return true;
+  return localCompleted.every((mKey) => isTkaMapelLocked(remoteSub, mKey));
+}
+
 export async function saveTkaSubmissionToFirestore(submission: TKASubmissionItem): Promise<boolean> {
   guardReadOnlyFirestore('Simpan Hasil TKA');
   let activeSub = sanitizeSubmissionForStorage(submission) as TKASubmissionItem;
@@ -1076,20 +1138,23 @@ export async function saveTkaSubmissionToFirestore(submission: TKASubmissionItem
   enqueuePendingTkaSubmission(activeSub);
 
   const buildPayload = (subItem: TKASubmissionItem): Record<string, any> => {
-    const rawScore = Number(subItem.skorTotal);
+    const sanitized = sanitizeSubmissionForStorage(subItem, docId);
+    const rawScore = Number(sanitized.skorTotal);
     const safeTotal = Number.isFinite(rawScore) ? Math.max(0, Math.min(100, rawScore)) : 0;
     return Object.fromEntries(
       Object.entries({
-        ...subItem,
+        ...sanitized,
         skorTotal: safeTotal,
         statusPengerjaan: 'selesai',
-        updatedAt: subItem.updatedAt || new Date().toISOString(),
+        updatedAt: sanitized.updatedAt || new Date().toISOString(),
         serverTime: serverTimestamp(),
       }).filter(([, v]) => v !== undefined)
     );
   };
 
   const docRef = doc(db, TKA_SUBMISSIONS_COLLECTION, docId);
+  let coveredByLockedRemote = false;
+
   const ok = await writeDocWithRetry(async () => {
     try {
       await setDoc(docRef, buildPayload(activeSub), { merge: true });
@@ -1098,9 +1163,16 @@ export async function saveTkaSubmissionToFirestore(submission: TKASubmissionItem
       const errMsg = String(err?.message || '').toLowerCase();
       if (errCode.includes('permission') || errMsg.includes('permission')) {
         // Re-sync with remote lockedMapels if another device locked a mapel first
-        const snap = await withTkaFirestoreTimeout(getDoc(docRef).catch(() => null), 3500, null);
+        const snap = await withTkaFirestoreTimeout(getDoc(docRef).catch(() => null), 4000, null);
         if (snap && snap.exists()) {
           const remoteSub = { ...(snap.data() as TKASubmissionItem), id: snap.id };
+          if (isRemoteSubmissionAlreadyCoveringLocal(remoteSub, activeSub)) {
+            coveredByLockedRemote = true;
+            runWithoutStorageSync(() => {
+              saveStoredTKASubmissions(mergeTkaSubmissionLists(getStoredTKASubmissions(), [remoteSub]));
+            });
+            return;
+          }
           const healed = mergeTwoTkaSubmissions(remoteSub, activeSub);
           activeSub = sanitizeSubmissionForStorage(healed, docId) as TKASubmissionItem;
           enqueuePendingTkaSubmission(activeSub);
@@ -1113,14 +1185,16 @@ export async function saveTkaSubmissionToFirestore(submission: TKASubmissionItem
       }
       throw err;
     }
-  }, 5500);
+  }, 9000);
 
-  if (ok) {
+  if (ok || coveredByLockedRemote) {
     removePendingTkaSubmission(docId);
     safeSetLocalStorage('sekolahku_tka_submissions_seeded', 'true');
     return true;
   }
-  console.error('Gagal menyimpan hasil TKA ke Firestore setelah 4x percobaan.');
+  console.warn(
+    `Penyimpanan hasil TKA (${docId}) ditunda ke antrean lokal untuk sinkronisasi otomatis.`
+  );
   return false;
 }
 
@@ -1231,6 +1305,15 @@ export async function flushPendingTkaSubmissionsToFirestore(): Promise<number> {
       );
       if (snap && snap.exists()) {
         const remote = { ...(snap.data() as TKASubmissionItem), id: snap.id };
+        if (isRemoteSubmissionAlreadyCoveringLocal(remote, item)) {
+          removePendingTkaSubmission(docId);
+          removePendingTkaSubmission(item.id);
+          runWithoutStorageSync(() => {
+            saveStoredTKASubmissions(mergeTkaSubmissionLists(getStoredTKASubmissions(), [remote]));
+          });
+          uploaded++;
+          continue;
+        }
         finalItem = mergeTwoTkaSubmissions(remote, item);
       }
       const ok = await saveTkaSubmissionToFirestore(finalItem);
