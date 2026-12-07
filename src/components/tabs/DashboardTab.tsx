@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Users,
   QrCode,
@@ -65,69 +65,100 @@ export const DashboardTab: React.FC<Props> = ({
   activeUser,
 }) => {
   const [isSyncing, setIsSyncing] = useState(false);
-  const [storageStats, setStorageStats] = useState(getStorageStats());
+  const [storageStats, setStorageStats] = useState(() => getStorageStats());
 
   useEffect(() => {
-    setStorageStats(getStorageStats());
+    const timer = window.setTimeout(() => {
+      setStorageStats(getStorageStats());
+    }, 250);
+    return () => window.clearTimeout(timer);
   }, [students, teachers, attendanceRecords]);
 
-  // 1. Total Siswa (Seluruh 12 Rombel 1A - 6B)
+  // 1. Total Siswa & Rombel (Single pass memoized metrics)
   const totalSiswaAll = students.length;
-
-  // 2. Total Guru & Tenaga Kependidikan
   const totalGuruAll = teachers.length;
 
-  // 3. Jumlah Siswa Laki-Laki dan Perempuan dari Kelas 1A - 6B
-  const totalLaki = students.filter(
-    (s) => s.jenisKelamin === 'L' || s.jenisKelamin?.toUpperCase().startsWith('L')
-  ).length;
-  const totalPerempuan = students.filter(
-    (s) => s.jenisKelamin === 'P' || s.jenisKelamin?.toUpperCase().startsWith('P')
-  ).length;
-  const pctLaki = totalSiswaAll > 0 ? Math.round((totalLaki / totalSiswaAll) * 100) : 0;
-  const pctPerempuan = totalSiswaAll > 0 ? Math.round((totalPerempuan / totalSiswaAll) * 100) : 0;
+  const {
+    totalLaki,
+    totalPerempuan,
+    pctLaki,
+    pctPerempuan,
+    totalInklusi,
+    totalReguler,
+    isTodayInActiveSemester,
+    isTodayHoliday,
+    holidayName,
+    totalHadirHariIni,
+    persentaseKehadiranTotal,
+    activeClassStudents,
+    activeClassHadir,
+    activeClassPct,
+    homeroomTeacher,
+  } = useMemo(() => {
+    let laki = 0;
+    let perempuan = 0;
+    let inklusi = 0;
+    const classStudents: Student[] = [];
 
-  // Jumlah Siswa Inklusi / Kebutuhan Khusus dari Kelas 1A - 6B
-  const siswaInklusiList = students.filter((s) => isSiswaInklusi(s.kebutuhanKhusus));
-  const totalInklusi = siswaInklusiList.length;
-  const totalReguler = totalSiswaAll - totalInklusi;
+    for (const s of students) {
+      const jk = s.jenisKelamin?.toUpperCase() || '';
+      if (s.jenisKelamin === 'L' || jk.startsWith('L')) laki++;
+      else if (s.jenisKelamin === 'P' || jk.startsWith('P')) perempuan++;
 
-  // Persentase Kehadiran Hari Ini (disesuaikan dengan rentang semester aktif)
-  const isTodayInActiveSemester = isDateInSemester(todayDate, activeYear, activeSemester);
-  const todayKaldik = kaldikDays.find((k) => k.date === todayDate);
-  const isTodaySunday = parseLocalDate(todayDate).getDay() === 0;
-  const isTodayHoliday = isTodaySunday || (todayKaldik ? todayKaldik.isHoliday : false);
-  const holidayName = isTodaySunday
-    ? 'Hari Minggu (Libur)'
-    : todayKaldik?.keterangan || 'Hari Libur Nasional / Cuti Bersama';
+      if (isSiswaInklusi(s.kebutuhanKhusus)) inklusi++;
+      if (s.kelas === activeClass) classStudents.push(s);
+    }
 
-  let totalHadirHariIni = 0;
-  if (!isTodayHoliday && isTodayInActiveSemester) {
-    students.forEach((s) => {
-      const rec = attendanceRecords[`${todayDate}_${s.id}`];
-      if (rec && rec.status === 'H') totalHadirHariIni++;
-    });
-  }
-  const persentaseKehadiranTotal =
-    totalSiswaAll > 0 && !isTodayHoliday && isTodayInActiveSemester
-      ? Math.round((totalHadirHariIni / totalSiswaAll) * 100)
-      : 0;
+    const pLaki = totalSiswaAll > 0 ? Math.round((laki / totalSiswaAll) * 100) : 0;
+    const pPerempuan = totalSiswaAll > 0 ? Math.round((perempuan / totalSiswaAll) * 100) : 0;
+    const reguler = totalSiswaAll - inklusi;
 
-  // Kehadiran Rombel Aktif
-  const activeClassStudents = students.filter((s) => s.kelas === activeClass);
-  let activeClassHadir = 0;
-  if (!isTodayHoliday && isTodayInActiveSemester) {
-    activeClassStudents.forEach((s) => {
-      const rec = attendanceRecords[`${todayDate}_${s.id}`];
-      if (rec && rec.status === 'H') activeClassHadir++;
-    });
-  }
-  const activeClassPct =
-    activeClassStudents.length > 0 && !isTodayHoliday && isTodayInActiveSemester
-      ? Math.round((activeClassHadir / activeClassStudents.length) * 100)
-      : 0;
+    const inSem = isDateInSemester(todayDate, activeYear, activeSemester);
+    const todayKaldik = kaldikDays.find((k) => k.date === todayDate);
+    const isSunday = parseLocalDate(todayDate).getDay() === 0;
+    const holiday = isSunday || (todayKaldik ? todayKaldik.isHoliday : false);
+    const hName = isSunday
+      ? 'Hari Minggu (Libur)'
+      : todayKaldik?.keterangan || 'Hari Libur Nasional / Cuti Bersama';
 
-  const homeroomTeacher = teachers.find((t) => t.penugasan === activeClass);
+    let hadirTotal = 0;
+    let hadirClass = 0;
+    if (!holiday && inSem) {
+      for (const s of students) {
+        const rec = attendanceRecords[`${todayDate}_${s.id}`];
+        if (rec && rec.status === 'H') {
+          hadirTotal++;
+          if (s.kelas === activeClass) hadirClass++;
+        }
+      }
+    }
+
+    const pctTotal =
+      totalSiswaAll > 0 && !holiday && inSem ? Math.round((hadirTotal / totalSiswaAll) * 100) : 0;
+    const pctClass =
+      classStudents.length > 0 && !holiday && inSem
+        ? Math.round((hadirClass / classStudents.length) * 100)
+        : 0;
+    const wali = teachers.find((t) => t.penugasan === activeClass);
+
+    return {
+      totalLaki: laki,
+      totalPerempuan: perempuan,
+      pctLaki: pLaki,
+      pctPerempuan: pPerempuan,
+      totalInklusi: inklusi,
+      totalReguler: reguler,
+      isTodayInActiveSemester: inSem,
+      isTodayHoliday: holiday,
+      holidayName: hName,
+      totalHadirHariIni: hadirTotal,
+      persentaseKehadiranTotal: pctTotal,
+      activeClassStudents: classStudents,
+      activeClassHadir: hadirClass,
+      activeClassPct: pctClass,
+      homeroomTeacher: wali,
+    };
+  }, [students, teachers, attendanceRecords, activeClass, activeYear, activeSemester, todayDate, kaldikDays, totalSiswaAll]);
 
   // Manual Trigger Sync
   const handleManualSync = async () => {

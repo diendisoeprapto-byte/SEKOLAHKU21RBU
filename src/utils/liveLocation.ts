@@ -8,7 +8,7 @@
  * serta kalkulasi jadwal sholat 5 waktu realtime terhubung ke Aladhan API.
  */
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 
 export interface PrayerScheduleTimes {
   Subuh: string;
@@ -484,6 +484,8 @@ export function useLiveLocation(): {
   const [isLoading, setIsLoading] = useState(false);
   const [isCalibrating, setIsCalibrating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const locationRef = useRef<LiveLocationData>(location);
+  locationRef.current = location;
 
   const refreshLocation = useCallback(async (forceGps = true): Promise<LiveLocationData> => {
     setIsCalibrating(true);
@@ -494,11 +496,11 @@ export function useLiveLocation(): {
       return data;
     } catch (err: any) {
       setError(err?.message || 'Gagal memperbarui lokasi');
-      return location;
+      return locationRef.current;
     } finally {
       setIsCalibrating(false);
     }
-  }, [location]);
+  }, []);
 
   // Listener event perubahan lokasi antar-tab / komponen
   useEffect(() => {
@@ -515,49 +517,59 @@ export function useLiveLocation(): {
     return () => window.removeEventListener(EVENT_NAME, handleCustomEvent);
   }, []);
 
-  // Inisialisasi awal & pendaftaran live watchPosition
+  // Inisialisasi awal & pendaftaran live watchPosition (ditunda agar tidak membebani startup UI)
   useEffect(() => {
     let isMounted = true;
-    setIsLoading(true);
-
-    getLiveLocationData(false)
-      .then((data) => {
-        if (isMounted) setLocation(data);
-      })
-      .catch((err) => {
-        if (isMounted) setError(err?.message || null);
-      })
-      .finally(() => {
-        if (isMounted) setIsLoading(false);
-      });
-
-    // Pasang watchPosition untuk live update otomatis saat berpindah tempat
     let watchId: number | null = null;
-    if (typeof navigator !== 'undefined' && navigator.geolocation) {
-      try {
-        watchId = navigator.geolocation.watchPosition(
-          async (pos) => {
-            if (!isMounted) return;
-            const deltaLat = Math.abs(pos.coords.latitude - location.latitude);
-            const deltaLng = Math.abs(pos.coords.longitude - location.longitude);
-            // Perbarui hanya jika perpindahan signifikan (> 0.0005 deg atau ~50m)
-            if (deltaLat > 0.0005 || deltaLng > 0.0005 || !location.isLive) {
-              const fresh = await getLiveLocationData(true);
-              if (isMounted) setLocation(fresh);
-            }
-          },
-          () => {
-            // Watch silent error, keep fallback
-          },
-          { enableHighAccuracy: true, maximumAge: 30000, timeout: 15000 }
-        );
-      } catch {
-        // Watch not supported
+
+    const initTimer = window.setTimeout(() => {
+      if (!isMounted) return;
+      getLiveLocationData(false)
+        .then((data) => {
+          if (isMounted) setLocation(data);
+        })
+        .catch((err) => {
+          if (isMounted) setError(err?.message || null);
+        })
+        .finally(() => {
+          if (isMounted) setIsLoading(false);
+        });
+    }, 1200);
+
+    const watchTimer = window.setTimeout(() => {
+      if (!isMounted) return;
+      if (typeof navigator !== 'undefined' && navigator.geolocation) {
+        try {
+          watchId = navigator.geolocation.watchPosition(
+            async (pos) => {
+              if (!isMounted) return;
+              const current = locationRef.current;
+              const elapsedMs = Date.now() - (current.updatedTimestamp || 0);
+              if (elapsedMs < 120_000 && current.isLive) return;
+
+              const deltaLat = Math.abs(pos.coords.latitude - current.latitude);
+              const deltaLng = Math.abs(pos.coords.longitude - current.longitude);
+              // Perbarui hanya jika perpindahan signifikan (> 0.001 deg ~100m) atau belum live
+              if (deltaLat > 0.001 || deltaLng > 0.001 || !current.isLive) {
+                const fresh = await getLiveLocationData(true);
+                if (isMounted) setLocation(fresh);
+              }
+            },
+            () => {
+              // Watch silent error, keep fallback
+            },
+            { enableHighAccuracy: false, maximumAge: 120000, timeout: 15000 }
+          );
+        } catch {
+          // Watch not supported
+        }
       }
-    }
+    }, 2500);
 
     return () => {
       isMounted = false;
+      window.clearTimeout(initTimer);
+      window.clearTimeout(watchTimer);
       if (watchId !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
         navigator.geolocation.clearWatch(watchId);
       }

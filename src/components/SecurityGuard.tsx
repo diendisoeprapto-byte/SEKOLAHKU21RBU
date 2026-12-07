@@ -57,23 +57,27 @@ function isAllowedIframeNode(el: HTMLIFrameElement): boolean {
 }
 
 function scrubUnsafeNode(node: Node): void {
-  if (!(node instanceof Element)) return;
+  if (node.nodeType !== Node.ELEMENT_NODE) return;
+  const el = node as Element;
+  if (el instanceof SVGElement) return;
 
-  if (node.tagName === 'SCRIPT') {
-    if (!isAllowedScriptNode(node as HTMLScriptElement)) {
-      node.remove();
+  if (el.tagName === 'SCRIPT') {
+    if (!isAllowedScriptNode(el as HTMLScriptElement)) {
+      el.remove();
     }
     return;
   }
 
-  if (node.tagName === 'IFRAME') {
-    if (!isAllowedIframeNode(node as HTMLIFrameElement)) {
-      node.remove();
+  if (el.tagName === 'IFRAME') {
+    if (!isAllowedIframeNode(el as HTMLIFrameElement)) {
+      el.remove();
     }
     return;
   }
 
-  const nested = node.querySelectorAll('script, iframe');
+  if (el.childElementCount === 0) return;
+
+  const nested = el.querySelectorAll('script, iframe');
   nested.forEach((child) => {
     if (child.tagName === 'SCRIPT' && !isAllowedScriptNode(child as HTMLScriptElement)) {
       child.remove();

@@ -9,7 +9,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, Suspense } from 'react';
 import {
   SchoolProfile,
   Teacher,
@@ -27,8 +27,6 @@ import {
   hasAdminMenuAccess,
   isReadOnlyRole,
 } from './types';
-import { InputNilaiAkhirTab } from './components/tabs/InputNilaiAkhirTab';
-import { InputAktivitasKinerjaTab } from './components/tabs/InputAktivitasKinerjaTab';
 import {
   getStoredProfile,
   saveStoredProfile,
@@ -83,8 +81,6 @@ import { Header } from './components/Header';
 import { Sidebar, TabId } from './components/Sidebar';
 import { LoginScreen } from './components/LoginScreen';
 import { SecurityGuard } from './components/SecurityGuard';
-import { EndiSuperAccessPanel } from './components/EndiSuperAccessPanel';
-import { DynamicThemeStudio } from './components/DynamicThemeStudio';
 import {
   applyDynamicThemeToDocument,
   getDynamicThemeLocal,
@@ -95,15 +91,7 @@ import {
   toggleThemeMode,
 } from './utils/dynamicThemeEngine';
 
-// Modals
-import { ImageZoomModal } from './components/modals/ImageZoomModal';
-import { CustomHolidayModal } from './components/modals/CustomHolidayModal';
 import { Info } from 'lucide-react';
-import { MonthlyAttendanceModal } from './components/modals/MonthlyAttendanceModal';
-import { ChangePasswordModal } from './components/modals/ChangePasswordModal';
-import { AdminProfilePhotoModal } from './components/modals/AdminProfilePhotoModal';
-import { OwnershipCertificateModal } from './components/modals/OwnershipCertificateModal';
-import { ChangelogModal } from './components/ChangelogModal';
 import { OfflineIndicator } from './components/pwa/PWAInstallButton';
 import { APP_VERSION_FOOTER_TEXT, checkAndBumpAppVersionCache } from './utils/appVersion';
 import {
@@ -111,37 +99,6 @@ import {
   SYSTEM_CREDIT_TEXT,
   verifySystemOwnershipIntegrity,
 } from './utils/ownershipWatermark';
-
-// Tabs
-import { DashboardTab } from './components/tabs/DashboardTab';
-import { ProfilSekolahTab } from './components/tabs/ProfilSekolahTab';
-import { GuruTab } from './components/tabs/GuruTab';
-import { RombelTab } from './components/tabs/RombelTab';
-import { SiswaTab } from './components/tabs/SiswaTab';
-import { AbsensiTab } from './components/tabs/AbsensiTab';
-import { KalenderTab } from './components/tabs/KalenderTab';
-import { LaporanAbsensiTab } from './components/tabs/LaporanAbsensiTab';
-import { KurikulumTabs } from './components/tabs/KurikulumTabs';
-import { PenilaianTab } from './components/tabs/PenilaianTab';
-import { CatatanWaliTab } from './components/tabs/CatatanWaliTab';
-import { LegerAnalisisTab } from './components/tabs/LegerAnalisisTab';
-import { CBTTab } from './components/tabs/CBTTab';
-import { ERaporTab } from './components/tabs/ERaporTab';
-import { BackupTab } from './components/tabs/BackupTab';
-import { TKATabs } from './components/tabs/TKATabs';
-import { PenilaianEkskulTab } from './components/tabs/PenilaianEkskulTab';
-import { DashboardKebiasaanTab } from './components/tabs/DashboardKebiasaanTab';
-import { StudentIncidentsTab } from './components/tabs/StudentIncidentsTab';
-import { ManajemenASAJTab } from './components/tabs/ManajemenASAJTab';
-import { PortalAlumniTab } from './components/tabs/PortalAlumniTab';
-import { PerpustakaanTab } from './components/tabs/PerpustakaanTab';
-import { MediaAjarTab } from './components/tabs/MediaAjarTab';
-import { AdministrasiPembelajaranTab } from './components/tabs/AdministrasiPembelajaranTab';
-import { InventoryTab } from './components/tabs/InventoryTab';
-import { KkgLibraryTab } from './components/tabs/KkgLibraryTab';
-import { SarahAssistantTab } from './components/tabs/SarahAssistantTab';
-import { SarahStudentWidget } from './components/SarahStudentWidget';
-import { StudentDashboard } from './components/StudentDashboard';
 import { testConnection } from './utils/firebase';
 import {
   applyBackupMapToLocalStorage,
@@ -180,7 +137,6 @@ import { flushPendingAssessmentsToFirestore } from './utils/assessmentFirestore'
 import {
   subscribeToTkaQuestionsCollection,
   saveTkaQuestionsBatchToFirestore,
-  fetchTkaQuestionsFromFirestore,
   subscribeToTkaSubmissionsCollection,
   saveTkaSubmissionsBatchToFirestore,
   getPendingTkaSubmissions,
@@ -193,7 +149,6 @@ import {
 import {
   subscribeToCbtExamsCollection,
   saveCbtExamsBatchToFirestore,
-  fetchCbtExamsFromFirestore,
 } from './utils/cbtFirestore';
 import {
   stripAnswerKeysFromCbtExam,
@@ -214,7 +169,82 @@ import {
 import { getLocalTodayStr } from './utils/dateUtils';
 import { ensureFirebaseSessionUser } from './utils/authSession';
 import { isEndiSoepraptoUser } from './utils/sarahAttachments';
-import { autoRecalculateAllSubmittedTests } from './utils/examScoreUnlock';
+
+const lazyNamed = <
+  M extends Record<string, any>,
+  K extends keyof M
+>(
+  loader: () => Promise<M>,
+  exportName: K
+) =>
+  React.lazy(() =>
+    loader().then((m) => ({
+      default: m[exportName] as M[K] extends React.ComponentType<any> ? M[K] : React.ComponentType<any>,
+    }))
+  );
+
+// Lazy-loaded Modals & Special Panels
+const EndiSuperAccessPanel = lazyNamed(() => import('./components/EndiSuperAccessPanel'), 'EndiSuperAccessPanel');
+const DynamicThemeStudio = lazyNamed(() => import('./components/DynamicThemeStudio'), 'DynamicThemeStudio');
+const ImageZoomModal = lazyNamed(() => import('./components/modals/ImageZoomModal'), 'ImageZoomModal');
+const CustomHolidayModal = lazyNamed(() => import('./components/modals/CustomHolidayModal'), 'CustomHolidayModal');
+const MonthlyAttendanceModal = lazyNamed(() => import('./components/modals/MonthlyAttendanceModal'), 'MonthlyAttendanceModal');
+const ChangePasswordModal = lazyNamed(() => import('./components/modals/ChangePasswordModal'), 'ChangePasswordModal');
+const AdminProfilePhotoModal = lazyNamed(() => import('./components/modals/AdminProfilePhotoModal'), 'AdminProfilePhotoModal');
+const OwnershipCertificateModal = lazyNamed(() => import('./components/modals/OwnershipCertificateModal'), 'OwnershipCertificateModal');
+const ChangelogModal = lazyNamed(() => import('./components/ChangelogModal'), 'ChangelogModal');
+
+// Lazy-loaded Tabs & Student Portal
+const DashboardTab = lazyNamed(() => import('./components/tabs/DashboardTab'), 'DashboardTab');
+const ProfilSekolahTab = lazyNamed(() => import('./components/tabs/ProfilSekolahTab'), 'ProfilSekolahTab');
+const GuruTab = lazyNamed(() => import('./components/tabs/GuruTab'), 'GuruTab');
+const RombelTab = lazyNamed(() => import('./components/tabs/RombelTab'), 'RombelTab');
+const SiswaTab = lazyNamed(() => import('./components/tabs/SiswaTab'), 'SiswaTab');
+const AbsensiTab = lazyNamed(() => import('./components/tabs/AbsensiTab'), 'AbsensiTab');
+const KalenderTab = lazyNamed(() => import('./components/tabs/KalenderTab'), 'KalenderTab');
+const LaporanAbsensiTab = lazyNamed(() => import('./components/tabs/LaporanAbsensiTab'), 'LaporanAbsensiTab');
+const KurikulumTabs = lazyNamed(() => import('./components/tabs/KurikulumTabs'), 'KurikulumTabs');
+const PenilaianTab = lazyNamed(() => import('./components/tabs/PenilaianTab'), 'PenilaianTab');
+const PenilaianEkskulTab = lazyNamed(() => import('./components/tabs/PenilaianEkskulTab'), 'PenilaianEkskulTab');
+const InputNilaiAkhirTab = lazyNamed(() => import('./components/tabs/InputNilaiAkhirTab'), 'InputNilaiAkhirTab');
+const InputAktivitasKinerjaTab = lazyNamed(() => import('./components/tabs/InputAktivitasKinerjaTab'), 'InputAktivitasKinerjaTab');
+const CatatanWaliTab = lazyNamed(() => import('./components/tabs/CatatanWaliTab'), 'CatatanWaliTab');
+const LegerAnalisisTab = lazyNamed(() => import('./components/tabs/LegerAnalisisTab'), 'LegerAnalisisTab');
+const CBTTab = lazyNamed(() => import('./components/tabs/CBTTab'), 'CBTTab');
+const ERaporTab = lazyNamed(() => import('./components/tabs/ERaporTab'), 'ERaporTab');
+const BackupTab = lazyNamed(() => import('./components/tabs/BackupTab'), 'BackupTab');
+const TKATabs = lazyNamed(() => import('./components/tabs/TKATabs'), 'TKATabs');
+const DashboardKebiasaanTab = lazyNamed(() => import('./components/tabs/DashboardKebiasaanTab'), 'DashboardKebiasaanTab');
+const StudentIncidentsTab = lazyNamed(() => import('./components/tabs/StudentIncidentsTab'), 'StudentIncidentsTab');
+const ManajemenASAJTab = lazyNamed(() => import('./components/tabs/ManajemenASAJTab'), 'ManajemenASAJTab');
+const PortalAlumniTab = lazyNamed(() => import('./components/tabs/PortalAlumniTab'), 'PortalAlumniTab');
+const PerpustakaanTab = lazyNamed(() => import('./components/tabs/PerpustakaanTab'), 'PerpustakaanTab');
+const MediaAjarTab = lazyNamed(() => import('./components/tabs/MediaAjarTab'), 'MediaAjarTab');
+const AdministrasiPembelajaranTab = lazyNamed(() => import('./components/tabs/AdministrasiPembelajaranTab'), 'AdministrasiPembelajaranTab');
+const InventoryTab = lazyNamed(() => import('./components/tabs/InventoryTab'), 'InventoryTab');
+const KkgLibraryTab = lazyNamed(() => import('./components/tabs/KkgLibraryTab'), 'KkgLibraryTab');
+const SarahAssistantTab = lazyNamed(() => import('./components/tabs/SarahAssistantTab'), 'SarahAssistantTab');
+const SarahStudentWidget = lazyNamed(() => import('./components/SarahStudentWidget'), 'SarahStudentWidget');
+const StudentDashboard = lazyNamed(() => import('./components/StudentDashboard'), 'StudentDashboard');
+
+const TabLoadingFallback: React.FC = () => (
+  <div className="bg-white/90 dark:bg-slate-900/80 rounded-3xl border border-slate-200/80 dark:border-slate-800 p-8 shadow-sm flex flex-col items-center justify-center gap-3 min-h-[240px]">
+    <div className="w-8 h-8 rounded-full border-3 border-rose-200 border-t-rose-600 animate-spin" />
+    <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">Memuat modul...</span>
+  </div>
+);
+
+const buildExamCollectionSignature = (items: Array<{ id?: string; updatedAt?: string; soalList?: any[] }>): string => {
+  if (!items || items.length === 0) return '0';
+  let latest = '';
+  let totalSoal = 0;
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    if (it?.updatedAt && it.updatedAt > latest) latest = it.updatedAt;
+    if (Array.isArray(it?.soalList)) totalSoal += it.soalList.length;
+  }
+  return `${items.length}:${totalSoal}:${items[0]?.id || ''}:${items[items.length - 1]?.id || ''}:${latest}`;
+};
 
 export default function App() {
   // Database States
@@ -232,6 +262,9 @@ export default function App() {
   const cbtExamsCollectionLoadedRef = React.useRef(false);
   const adminTkaReconciledRef = React.useRef(false);
   const separatedExamsSyncedRef = React.useRef(false);
+  const lastTkaQuestionsSigRef = React.useRef<string>('');
+  const lastCbtExamsSigRef = React.useRef<string>('');
+  const lastTkaStudentsReconcileRef = React.useRef<number>(0);
   const activeUserRef = React.useRef<ActiveUser | null>(null);
   const [restoreTick, setRestoreTick] = useState(0);
   const [activeExamStatus, setActiveExamStatus] = useState<ActiveExamHeaderStatus | null>(null);
@@ -859,9 +892,13 @@ export default function App() {
           const storedPayload = isStaffUser
             ? firestoreTkaQuestions
             : firestoreTkaQuestions.map((q) => stripAnswerKeysFromQuestion(q));
-          runWithoutStorageSync(() => {
-            saveStoredTKAQuestions(storedPayload);
-          });
+          const nextSig = `${isStaffUser ? 'staff' : 'stu'}:${buildExamCollectionSignature(storedPayload)}`;
+          if (lastTkaQuestionsSigRef.current !== nextSig) {
+            lastTkaQuestionsSigRef.current = nextSig;
+            runWithoutStorageSync(() => {
+              saveStoredTKAQuestions(storedPayload);
+            });
+          }
         } else if (!tkaQuestionsCollectionLoadedRef.current && !alreadySeeded && isStaffUser) {
           const hasStoredLocal = hasStoredTKAQuestionsLocal();
           if (hasStoredLocal) {
@@ -995,9 +1032,13 @@ export default function App() {
           const storedPayload = isStaffUser
             ? firestoreCbtExams
             : firestoreCbtExams.map((ex) => stripAnswerKeysFromCbtExam(ex));
-          runWithoutStorageSync(() => {
-            saveStoredCBTExams(storedPayload);
-          });
+          const nextSig = `${isStaffUser ? 'staff' : 'stu'}:${buildExamCollectionSignature(storedPayload)}`;
+          if (lastCbtExamsSigRef.current !== nextSig) {
+            lastCbtExamsSigRef.current = nextSig;
+            runWithoutStorageSync(() => {
+              saveStoredCBTExams(storedPayload);
+            });
+          }
         } else if (!cbtExamsCollectionLoadedRef.current && !alreadySeeded && isStaffUser) {
           const hasStoredLocal = hasStoredCBTExamsLocal();
           if (hasStoredLocal) {
@@ -1145,37 +1186,47 @@ export default function App() {
     flushPendingAssessmentsToFirestore().catch(() => {});
     flushPendingTkaSubmissionsToFirestore().catch(() => {});
     flushPendingCbtResultsToFirestore().catch(() => {});
-    if (students.length > 0) {
-      reconcileAndSyncLocalTkaSubmissions(students).catch(() => {});
+
+    if (activeUser.role === 'siswa' || activeUser.role === 'guest' || activeUser.role === 'wali_murid') {
+      return;
     }
-    if (activeUser.role !== 'siswa') {
+
+    const bgTimer = window.setTimeout(() => {
       if (!adminTkaReconciledRef.current) {
         adminTkaReconciledRef.current = true;
         reconcileTkaFromCloudBackup().catch(() => {});
       }
       if (!separatedExamsSyncedRef.current) {
         separatedExamsSyncedRef.current = true;
-        Promise.all([
-          fetchCbtExamsFromFirestore().catch(() => []),
-          fetchTkaQuestionsFromFirestore().catch(() => []),
-        ])
-          .then(([cloudCbt, cloudTka]) => {
-            const cbtToUse = cloudCbt.length > 0 ? cloudCbt : getStoredCBTExams();
-            const tkaToUse = cloudTka.length > 0 ? cloudTka : getStoredTKAQuestions();
-            runWithoutStorageSync(() => {
-              if (cloudCbt.length > 0) saveStoredCBTExams(cloudCbt);
-              if (cloudTka.length > 0) saveStoredTKAQuestions(cloudTka);
-            });
-            window.dispatchEvent(new Event('sekolahku-cbt-exams-updated'));
-            window.dispatchEvent(new Event('sekolahku-tka-questions-updated'));
-            return syncAllExamsSeparatedToTenant({
+        const alreadySeparatedSynced = localStorage.getItem('sekolahku_separated_exams_synced_v1') === 'true';
+        if (!alreadySeparatedSynced) {
+          const cbtToUse = getStoredCBTExams();
+          const tkaToUse = getStoredTKAQuestions();
+          if (cbtToUse.length > 0 || tkaToUse.length > 0) {
+            syncAllExamsSeparatedToTenant({
               cbtExams: cbtToUse,
               tkaQuestions: tkaToUse,
-            });
-          })
-          .catch(() => {});
+            })
+              .then(() => {
+                safeSetLocalStorage('sekolahku_separated_exams_synced_v1', 'true');
+              })
+              .catch(() => {});
+          }
+        }
       }
-    }
+    }, 3200);
+
+    return () => window.clearTimeout(bgTimer);
+  }, [activeUser]);
+
+  useEffect(() => {
+    if (!activeUser || students.length === 0) return;
+    if (lastTkaStudentsReconcileRef.current === students.length) return;
+    const timer = window.setTimeout(() => {
+      lastTkaStudentsReconcileRef.current = students.length;
+      reconcileAndSyncLocalTkaSubmissions(students).catch(() => {});
+    }, 1500);
+    return () => window.clearTimeout(timer);
   }, [activeUser, students]);
 
   // Sinkronisasi & Penerapan Tema Dinamis Global (localStorage + Firestore schools/{npsn})
@@ -1192,7 +1243,7 @@ export default function App() {
     );
   }, [profile.dynamicTheme, profile.npsn, activeUser]);
 
-  // Proses hitung ulang otomatis untuk seluruh tes CBT & TKA yang sudah masuk
+  // Proses hitung ulang otomatis untuk seluruh tes CBT & TKA yang sudah masuk (lazy-loaded)
   useEffect(() => {
     if (
       !activeUser ||
@@ -1203,30 +1254,35 @@ export default function App() {
       return;
     }
     let timerId: number | null = null;
-    const scheduleAutoRecalc = () => {
+    const scheduleAutoRecalc = (delayMs = 1800) => {
       if (timerId !== null) window.clearTimeout(timerId);
       timerId = window.setTimeout(() => {
         timerId = null;
-        autoRecalculateAllSubmittedTests({
-          activeUser: activeUserRef.current,
-        }).catch(() => {});
-      }, 650);
+        import('./utils/examScoreUnlock')
+          .then(({ autoRecalculateAllSubmittedTests }) =>
+            autoRecalculateAllSubmittedTests({
+              activeUser: activeUserRef.current,
+            })
+          )
+          .catch(() => {});
+      }, delayMs);
     };
 
-    scheduleAutoRecalc();
-    window.addEventListener('sekolahku-cbt-exams-updated', scheduleAutoRecalc);
-    window.addEventListener('sekolahku-tka-questions-updated', scheduleAutoRecalc);
-    window.addEventListener('sekolahku-cbt-results-updated', scheduleAutoRecalc);
-    window.addEventListener('sekolahku-exam-results-updated', scheduleAutoRecalc);
-    window.addEventListener('sekolahku-cloud-sync-updated', scheduleAutoRecalc);
+    const handleEventRecalc = () => scheduleAutoRecalc(1800);
+    scheduleAutoRecalc(3500);
+    window.addEventListener('sekolahku-cbt-exams-updated', handleEventRecalc);
+    window.addEventListener('sekolahku-tka-questions-updated', handleEventRecalc);
+    window.addEventListener('sekolahku-cbt-results-updated', handleEventRecalc);
+    window.addEventListener('sekolahku-exam-results-updated', handleEventRecalc);
+    window.addEventListener('sekolahku-cloud-sync-updated', handleEventRecalc);
 
     return () => {
       if (timerId !== null) window.clearTimeout(timerId);
-      window.removeEventListener('sekolahku-cbt-exams-updated', scheduleAutoRecalc);
-      window.removeEventListener('sekolahku-tka-questions-updated', scheduleAutoRecalc);
-      window.removeEventListener('sekolahku-cbt-results-updated', scheduleAutoRecalc);
-      window.removeEventListener('sekolahku-exam-results-updated', scheduleAutoRecalc);
-      window.removeEventListener('sekolahku-cloud-sync-updated', scheduleAutoRecalc);
+      window.removeEventListener('sekolahku-cbt-exams-updated', handleEventRecalc);
+      window.removeEventListener('sekolahku-tka-questions-updated', handleEventRecalc);
+      window.removeEventListener('sekolahku-cbt-results-updated', handleEventRecalc);
+      window.removeEventListener('sekolahku-exam-results-updated', handleEventRecalc);
+      window.removeEventListener('sekolahku-cloud-sync-updated', handleEventRecalc);
     };
   }, [activeUser]);
 
@@ -1294,16 +1350,38 @@ export default function App() {
     return () => window.removeEventListener('beforeunload', handleBeforeUnload);
   }, [activeUser?.role, isExamActive, activeExamStatus?.isRunning]);
 
-  // Activity tracking and 30-minute inactivity auto-logout
+  // Activity tracking and 30-minute inactivity auto-logout (throttled to avoid synchronous localStorage writes on mousemove/scroll)
   useEffect(() => {
     if (!activeUser) return;
 
+    let lastMemActivity = Date.now();
+    let lastFlushedAt = lastMemActivity;
+    try {
+      localStorage.setItem('sekolahku_last_activity', String(lastFlushedAt));
+    } catch {}
+
     const recordActivity = () => {
-      localStorage.setItem('sekolahku_last_activity', String(Date.now()));
+      const now = Date.now();
+      lastMemActivity = now;
+      if (now - lastFlushedAt >= 15000) {
+        lastFlushedAt = now;
+        try {
+          localStorage.setItem('sekolahku_last_activity', String(now));
+        } catch {}
+      }
+    };
+
+    const flushOnHide = () => {
+      if (document.visibilityState === 'hidden') {
+        try {
+          localStorage.setItem('sekolahku_last_activity', String(lastMemActivity));
+        } catch {}
+      }
     };
 
     const checkInactivity = () => {
-      const lastActivity = Number(localStorage.getItem('sekolahku_last_activity') || 0);
+      const storedActivity = Number(localStorage.getItem('sekolahku_last_activity') || 0);
+      const lastActivity = Math.max(lastMemActivity, storedActivity);
       const THIRTY_MINUTES = 30 * 60 * 1000;
       if (lastActivity && Date.now() - lastActivity > THIRTY_MINUTES) {
         setActiveUser(null);
@@ -1313,14 +1391,15 @@ export default function App() {
       }
     };
 
-    recordActivity();
-    const interval = setInterval(checkInactivity, 15000);
+    const interval = setInterval(checkInactivity, 30000);
     const events = ['mousemove', 'keydown', 'click', 'scroll', 'touchstart'];
     events.forEach((evt) => window.addEventListener(evt, recordActivity, { passive: true }));
+    document.addEventListener('visibilitychange', flushOnHide);
 
     return () => {
       clearInterval(interval);
       events.forEach((evt) => window.removeEventListener(evt, recordActivity));
+      document.removeEventListener('visibilitychange', flushOnHide);
     };
   }, [activeUser]);
 
@@ -1680,49 +1759,65 @@ export default function App() {
         ))}
       </div>
 
-      {/* Modals */}
-      <ImageZoomModal
-        isOpen={zoomModal.isOpen}
-        imageUrl={zoomModal.url}
-        title={zoomModal.title}
-        onClose={() => setZoomModal({ isOpen: false, url: '', title: '' })}
-      />
+      {/* Lazy Modals wrapped in Suspense */}
+      <Suspense fallback={null}>
+        {zoomModal.isOpen && (
+          <ImageZoomModal
+            isOpen={zoomModal.isOpen}
+            imageUrl={zoomModal.url}
+            title={zoomModal.title}
+            onClose={() => setZoomModal({ isOpen: false, url: '', title: '' })}
+          />
+        )}
 
-      <CustomHolidayModal
-        isOpen={isCustomHolidayOpen}
-        onClose={() => setIsCustomHolidayOpen(false)}
-        kaldikDays={kaldikDays}
-        onSaveDays={handleSaveKaldik}
-        showToast={showToast}
-      />
+        {isCustomHolidayOpen && (
+          <CustomHolidayModal
+            isOpen={isCustomHolidayOpen}
+            onClose={() => setIsCustomHolidayOpen(false)}
+            kaldikDays={kaldikDays}
+            onSaveDays={handleSaveKaldik}
+            showToast={showToast}
+          />
+        )}
 
-      {monthlyModalYm && (
-        <MonthlyAttendanceModal
-          isOpen={true}
-          onClose={() => setMonthlyModalYm(null)}
-          yearMonth={monthlyModalYm}
-          students={students.filter((s) => s.kelas === activeClass)}
-          attendanceRecords={attendanceRecords}
-          kaldikDays={kaldikDays}
-        />
-      )}
+        {monthlyModalYm && (
+          <MonthlyAttendanceModal
+            isOpen={true}
+            onClose={() => setMonthlyModalYm(null)}
+            yearMonth={monthlyModalYm}
+            students={students.filter((s) => s.kelas === activeClass)}
+            attendanceRecords={attendanceRecords}
+            kaldikDays={kaldikDays}
+          />
+        )}
 
-      {/* Change Password Modal for Administrator */}
-      <ChangePasswordModal
-        isOpen={isChangePasswordModalOpen}
-        onClose={() => setIsChangePasswordModalOpen(false)}
-        showToast={showToast}
-        allowResetAdmin={activeUser?.role === 'admin'}
-      />
+        {isChangePasswordModalOpen && (
+          <ChangePasswordModal
+            isOpen={isChangePasswordModalOpen}
+            onClose={() => setIsChangePasswordModalOpen(false)}
+            showToast={showToast}
+            allowResetAdmin={activeUser?.role === 'admin'}
+          />
+        )}
 
-      {/* Change Admin Logo & Profile Photo Modal */}
-      <AdminProfilePhotoModal
-        isOpen={isAdminProfileModalOpen}
-        onClose={() => setIsAdminProfileModalOpen(false)}
-        profile={profile}
-        onSaveProfile={handleSaveProfile}
-        showToast={showToast}
-      />
+        {isAdminProfileModalOpen && (
+          <AdminProfilePhotoModal
+            isOpen={isAdminProfileModalOpen}
+            onClose={() => setIsAdminProfileModalOpen(false)}
+            profile={profile}
+            onSaveProfile={handleSaveProfile}
+            showToast={showToast}
+          />
+        )}
+
+        {isOwnershipModalOpen && (
+          <OwnershipCertificateModal
+            isOpen={isOwnershipModalOpen}
+            onClose={() => setIsOwnershipModalOpen(false)}
+            ownershipStatus={ownershipStatus}
+          />
+        )}
+      </Suspense>
 
       {/* Google Sites Guide Modal */}
       {isGoogleSitesModalOpen && (
@@ -1758,13 +1853,6 @@ export default function App() {
           </div>
         </div>
       )}
-
-      {/* Secret Proof of Ownership Certificate Modal */}
-      <OwnershipCertificateModal
-        isOpen={isOwnershipModalOpen}
-        onClose={() => setIsOwnershipModalOpen(false)}
-        ownershipStatus={ownershipStatus}
-      />
 
       {/* If Not Logged In -> Show Login Screen */}
       {!activeUser ? (
@@ -1858,6 +1946,7 @@ export default function App() {
                   </button>
                 </div>
               )}
+              <Suspense fallback={<TabLoadingFallback />}>
               <React.Fragment key={`restore_${restoreTick}`}>
               {/* Portal Siswa Khusus: Dashboard Cards, Alur Ujian (CBT & TKA), & Form Laporan 7 Kebiasaan */}
               {activeUser.role === 'siswa' &&
@@ -2393,19 +2482,22 @@ export default function App() {
                   onBackupRestored={handleRefreshStateAfterRestore}
                 />
               )}
+              </Suspense>
             </main>
           </div>
 
           {/* Widget Mengambang Tanya SARAH (Khusus Portal Siswa dengan Kunci Ujian CBT Otomatis) */}
           {activeUser.role === 'siswa' && !isExamActive && (
-            <SarahStudentWidget
-              activeUser={activeUser}
-              students={students}
-              subjects={subjects}
-              profile={profile}
-              activeExamStatus={activeExamStatus}
-              showToast={showToast}
-            />
+            <Suspense fallback={null}>
+              <SarahStudentWidget
+                activeUser={activeUser}
+                students={students}
+                subjects={subjects}
+                profile={profile}
+                activeExamStatus={activeExamStatus}
+                showToast={showToast}
+              />
+            </Suspense>
           )}
 
           {/* Minimalist App Credit Footer with Interactive Version Button */}
@@ -2429,10 +2521,14 @@ export default function App() {
           </footer>
 
           {/* Changelog / Riwayat Pembaruan Modal Responsif */}
-          <ChangelogModal
-            isOpen={isChangelogModalOpen}
-            onClose={() => setIsChangelogModalOpen(false)}
-          />
+          {isChangelogModalOpen && (
+            <Suspense fallback={null}>
+              <ChangelogModal
+                isOpen={isChangelogModalOpen}
+                onClose={() => setIsChangelogModalOpen(false)}
+              />
+            </Suspense>
+          )}
         </div>
       )}
       <OfflineIndicator />

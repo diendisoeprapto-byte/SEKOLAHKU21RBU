@@ -943,7 +943,7 @@ export function scheduleRealtimeModuleSync(username?: string) {
     } catch (err) {
       console.warn('Auto module realtime sync warning:', err);
     }
-  }, 1000);
+  }, 2500);
 }
 
 export interface RestoreCloudResult {
