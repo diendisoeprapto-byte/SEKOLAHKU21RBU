@@ -591,6 +591,7 @@ export interface AttendanceRecordItem {
   date: string;
   status: 'H' | 'S' | 'I' | 'A';
   time: string;
+  updatedAt?: string;
 }
 
 const buildInitialAttendance = (): Record<string, AttendanceRecordItem> => {

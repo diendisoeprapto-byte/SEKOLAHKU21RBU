@@ -36,7 +36,7 @@ interface Props {
   selectedDateProp?: string;
   onChangeSelectedDate?: (date: string) => void;
   liveTodayStr: string;
-  onDeleteAttendanceRecords: (records: AttendanceRecordItem[]) => Promise<void>;
+  onDeleteAttendanceRecords: (records: AttendanceRecordItem[]) => Promise<boolean | void>;
   onOpenAttendanceForDate: (dateStr: string) => void;
   kaldikDays: KaldikDay[];
   onSaveKaldik: (days: KaldikDay[]) => void;

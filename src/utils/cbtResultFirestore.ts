@@ -28,11 +28,20 @@ const RETRY_DELAYS_MS = [500, 1000, 2000]; // 4 attempts total (initial + 3 retr
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-export async function writeDocWithRetry(writeFn: () => Promise<void>): Promise<boolean> {
+export async function writeDocWithRetry(
+  writeFn: () => Promise<void>,
+  timeoutMs: number = 5500
+): Promise<boolean> {
   const maxAttempts = RETRY_DELAYS_MS.length + 1;
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    let timer: ReturnType<typeof setTimeout> | null = null;
     try {
-      await writeFn();
+      await Promise.race([
+        writeFn(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Firestore write timeout')), timeoutMs);
+        }),
+      ]);
       return true;
     } catch (err) {
       if (attempt >= RETRY_DELAYS_MS.length) {
@@ -40,6 +49,8 @@ export async function writeDocWithRetry(writeFn: () => Promise<void>): Promise<b
         return false;
       }
       await sleep(RETRY_DELAYS_MS[attempt]);
+    } finally {
+      if (timer !== null) clearTimeout(timer);
     }
   }
   return false;

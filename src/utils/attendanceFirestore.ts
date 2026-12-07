@@ -8,39 +8,314 @@ import {
   getDoc,
   getDocs,
 } from 'firebase/firestore';
-import { db, guardReadOnlyFirestore } from './firebase';
-import { AttendanceRecordItem, saveStoredAttendance } from './storage';
+import { db, guardReadOnlyFirestore, isCurrentSessionReadOnly } from './firebase';
+import { AttendanceRecordItem, saveStoredAttendance, safeSetLocalStorage } from './storage';
 import { KaldikDay } from '../types';
 
 export const ATTENDANCE_COLLECTION = 'attendance';
 export const KALDIK_DOC_COLLECTION = 'settings';
 export const KALDIK_DOC_ID = 'kaldik_days';
 
+const PENDING_ATTENDANCE_UPSERTS_KEY = 'sekolahku_pending_attendance_upserts_v1';
+const PENDING_ATTENDANCE_DELETES_KEY = 'sekolahku_pending_attendance_deletes_v1';
+const ATTENDANCE_WRITE_TIMEOUT_MS = 5000;
+
+async function withAttendanceTimeout<T>(
+  promise: Promise<T>,
+  ms: number,
+  fallback: T
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((resolve) => {
+        timer = setTimeout(() => resolve(fallback), ms);
+      }),
+    ]);
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+}
+
+export function getPendingAttendanceUpsertsMap(): Record<string, AttendanceRecordItem> {
+  try {
+    const raw = localStorage.getItem(PENDING_ATTENDANCE_UPSERTS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function getPendingAttendanceDeleteIds(): string[] {
+  try {
+    const raw = localStorage.getItem(PENDING_ATTENDANCE_DELETES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((id) => typeof id === 'string' && id.length > 0) : [];
+  } catch {
+    return [];
+  }
+}
+
+function savePendingAttendanceUpsertsMap(map: Record<string, AttendanceRecordItem>): void {
+  try {
+    if (Object.keys(map).length === 0) {
+      localStorage.removeItem(PENDING_ATTENDANCE_UPSERTS_KEY);
+    } else {
+      safeSetLocalStorage(PENDING_ATTENDANCE_UPSERTS_KEY, JSON.stringify(map));
+    }
+  } catch {
+    // Ignore localStorage quota errors
+  }
+}
+
+function savePendingAttendanceDeleteIds(ids: string[]): void {
+  try {
+    const unique = Array.from(new Set(ids.filter(Boolean)));
+    if (unique.length === 0) {
+      localStorage.removeItem(PENDING_ATTENDANCE_DELETES_KEY);
+    } else {
+      safeSetLocalStorage(PENDING_ATTENDANCE_DELETES_KEY, JSON.stringify(unique));
+    }
+  } catch {
+    // Ignore localStorage quota errors
+  }
+}
+
+export function enqueuePendingAttendanceUpserts(records: AttendanceRecordItem[]): void {
+  if (!records || records.length === 0) return;
+  const upserts = getPendingAttendanceUpsertsMap();
+  const deleteSet = new Set(getPendingAttendanceDeleteIds());
+  const nowIso = new Date().toISOString();
+
+  records.forEach((rec) => {
+    const key = rec.date && rec.studentId ? `${rec.date}_${rec.studentId}` : rec.id;
+    const docId = rec.id || key;
+    if (!key) return;
+    upserts[key] = {
+      ...rec,
+      id: docId,
+      updatedAt: rec.updatedAt || nowIso,
+    };
+    deleteSet.delete(docId);
+    deleteSet.delete(key);
+  });
+
+  savePendingAttendanceUpsertsMap(upserts);
+  savePendingAttendanceDeleteIds(Array.from(deleteSet));
+}
+
+export function removePendingAttendanceUpserts(keysOrIds: string[]): void {
+  if (!keysOrIds || keysOrIds.length === 0) return;
+  const upserts = getPendingAttendanceUpsertsMap();
+  const idSet = new Set(keysOrIds);
+  let changed = false;
+  Object.keys(upserts).forEach((k) => {
+    const rec = upserts[k];
+    if (idSet.has(k) || (rec?.id && idSet.has(rec.id))) {
+      delete upserts[k];
+      changed = true;
+    }
+  });
+  if (changed) savePendingAttendanceUpsertsMap(upserts);
+}
+
+export function enqueuePendingAttendanceDeletes(ids: string[]): void {
+  if (!ids || ids.length === 0) return;
+  const deleteSet = new Set(getPendingAttendanceDeleteIds());
+  const upserts = getPendingAttendanceUpsertsMap();
+  let upsertsChanged = false;
+
+  ids.forEach((id) => {
+    if (!id) return;
+    deleteSet.add(id);
+    if (upserts[id]) {
+      delete upserts[id];
+      upsertsChanged = true;
+    }
+  });
+
+  if (upsertsChanged) savePendingAttendanceUpsertsMap(upserts);
+  savePendingAttendanceDeleteIds(Array.from(deleteSet));
+}
+
+export function removePendingAttendanceDeletes(ids: string[]): void {
+  if (!ids || ids.length === 0) return;
+  const removeSet = new Set(ids);
+  const current = getPendingAttendanceDeleteIds();
+  const next = current.filter((id) => !removeSet.has(id));
+  if (next.length !== current.length) {
+    savePendingAttendanceDeleteIds(next);
+  }
+}
+
+export function hasPendingAttendanceChanges(): boolean {
+  return (
+    Object.keys(getPendingAttendanceUpsertsMap()).length > 0 ||
+    getPendingAttendanceDeleteIds().length > 0
+  );
+}
+
+export function applyPendingAttendanceOverlay(
+  baseMap: Record<string, AttendanceRecordItem>
+): Record<string, AttendanceRecordItem> {
+  const merged: Record<string, AttendanceRecordItem> = { ...(baseMap || {}) };
+  const pendingDeletes = new Set(getPendingAttendanceDeleteIds());
+  if (pendingDeletes.size > 0) {
+    Object.keys(merged).forEach((k) => {
+      const rec = merged[k];
+      if (pendingDeletes.has(k) || (rec?.id && pendingDeletes.has(rec.id))) {
+        delete merged[k];
+      }
+    });
+  }
+  const pendingUpserts = getPendingAttendanceUpsertsMap();
+  Object.entries(pendingUpserts).forEach(([k, rec]) => {
+    const key = rec.date && rec.studentId ? `${rec.date}_${rec.studentId}` : k;
+    if (!pendingDeletes.has(key) && (!rec.id || !pendingDeletes.has(rec.id))) {
+      merged[key] = rec;
+    }
+  });
+  return merged;
+}
+
+async function commitAttendanceUpsertChunks(records: AttendanceRecordItem[]): Promise<boolean> {
+  if (!records || records.length === 0) return true;
+  const CHUNK_SIZE = 350;
+  const chunks: AttendanceRecordItem[][] = [];
+  for (let i = 0; i < records.length; i += CHUNK_SIZE) {
+    chunks.push(records.slice(i, i + CHUNK_SIZE));
+  }
+
+  let allSucceeded = true;
+  const nowIso = new Date().toISOString();
+
+  for (let i = 0; i < chunks.length; i += 3) {
+    const group = chunks.slice(i, i + 3);
+    const results = await Promise.all(
+      group.map(async (chunk) => {
+        const batch = writeBatch(db);
+        chunk.forEach((rec) => {
+          const docId = rec.id || `${rec.date}_${rec.studentId}`;
+          const docRef = doc(db, ATTENDANCE_COLLECTION, docId);
+          batch.set(
+            docRef,
+            {
+              ...rec,
+              id: docId,
+              updatedAt: rec.updatedAt || nowIso,
+              serverTime: serverTimestamp(),
+            },
+            { merge: true }
+          );
+        });
+        const ok = await withAttendanceTimeout(
+          batch.commit().then(() => true).catch((err) => {
+            console.warn('Attendance batch commit warning:', err);
+            return false;
+          }),
+          ATTENDANCE_WRITE_TIMEOUT_MS,
+          false
+        );
+        if (ok) {
+          removePendingAttendanceUpserts(
+            chunk.flatMap((r) => [r.id || `${r.date}_${r.studentId}`, `${r.date}_${r.studentId}`])
+          );
+        }
+        return ok;
+      })
+    );
+    if (results.some((r) => !r)) {
+      allSucceeded = false;
+    }
+  }
+  return allSucceeded;
+}
+
+async function commitAttendanceDeleteChunks(recordIds: string[]): Promise<boolean> {
+  if (!recordIds || recordIds.length === 0) return true;
+  const uniqueIds = Array.from(new Set(recordIds.filter(Boolean)));
+  const CHUNK_SIZE = 350;
+  const chunks: string[][] = [];
+  for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
+    chunks.push(uniqueIds.slice(i, i + CHUNK_SIZE));
+  }
+
+  let allSucceeded = true;
+  for (let i = 0; i < chunks.length; i += 3) {
+    const group = chunks.slice(i, i + 3);
+    const results = await Promise.all(
+      group.map(async (chunk) => {
+        const batch = writeBatch(db);
+        chunk.forEach((id) => batch.delete(doc(db, ATTENDANCE_COLLECTION, id)));
+        const ok = await withAttendanceTimeout(
+          batch.commit().then(() => true).catch((err) => {
+            console.warn('Attendance batch delete warning:', err);
+            return false;
+          }),
+          ATTENDANCE_WRITE_TIMEOUT_MS,
+          false
+        );
+        if (ok) {
+          removePendingAttendanceDeletes(chunk);
+        }
+        return ok;
+      })
+    );
+    if (results.some((r) => !r)) {
+      allSucceeded = false;
+    }
+  }
+  return allSucceeded;
+}
+
 /**
  * Menyimpan satu catatan kehadiran siswa secara langsung ke koleksi 'attendance' di Firestore
+ * dengan pengaman antrean lokal agar tidak hilang jika koneksi melambat / offline.
  */
 export async function saveSingleAttendanceToFirestore(
   record: AttendanceRecordItem
 ): Promise<boolean> {
   guardReadOnlyFirestore('Simpan Kehadiran');
+  const docId = record.id || `${record.date}_${record.studentId}`;
+  const cleanRecord: AttendanceRecordItem = {
+    ...record,
+    id: docId,
+    updatedAt: record.updatedAt || new Date().toISOString(),
+  };
+
+  safeSetLocalStorage('sekolahku_attendance_seeded', 'true');
+  enqueuePendingAttendanceUpserts([cleanRecord]);
+
   try {
-    const docId = record.id || `${record.date}_${record.studentId}`;
     const docRef = doc(db, ATTENDANCE_COLLECTION, docId);
-    await setDoc(
-      docRef,
-      {
-        ...record,
-        id: docId,
-        updatedAt: new Date().toISOString(),
-        serverTime: serverTimestamp(),
-      },
-      { merge: true }
+    const ok = await withAttendanceTimeout(
+      setDoc(
+        docRef,
+        {
+          ...cleanRecord,
+          serverTime: serverTimestamp(),
+        },
+        { merge: true }
+      )
+        .then(() => true)
+        .catch((err) => {
+          console.warn('Gagal menyimpan kehadiran siswa ke Firestore:', err);
+          return false;
+        }),
+      ATTENDANCE_WRITE_TIMEOUT_MS,
+      false
     );
-    localStorage.setItem('sekolahku_attendance_seeded', 'true');
-    return true;
+    if (ok) {
+      removePendingAttendanceUpserts([docId, `${cleanRecord.date}_${cleanRecord.studentId}`]);
+    }
+    return ok;
   } catch (error) {
-    console.error('Gagal menyimpan kehadiran siswa ke Firestore:', error);
-    throw error;
+    console.warn('Gagal menyimpan kehadiran siswa ke Firestore:', error);
+    return false;
   }
 }
 
@@ -51,39 +326,70 @@ export async function saveBatchAttendanceToFirestore(
   records: AttendanceRecordItem[]
 ): Promise<boolean> {
   guardReadOnlyFirestore('Simpan Batch Kehadiran');
+  safeSetLocalStorage('sekolahku_attendance_seeded', 'true');
+  if (!records || records.length === 0) return true;
+
+  const nowIso = new Date().toISOString();
+  const normalized = records.map((rec) => {
+    const docId = rec.id || `${rec.date}_${rec.studentId}`;
+    return {
+      ...rec,
+      id: docId,
+      updatedAt: rec.updatedAt || nowIso,
+    };
+  });
+
+  enqueuePendingAttendanceUpserts(normalized);
+
   try {
-    if (records && records.length > 0) {
-      const CHUNK_SIZE = 400;
-      const totalChunks = Math.ceil(records.length / CHUNK_SIZE);
-
-      for (let i = 0; i < totalChunks; i++) {
-        const chunk = records.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE);
-        const batch = writeBatch(db);
-
-        chunk.forEach((rec) => {
-          const docId = rec.id || `${rec.date}_${rec.studentId}`;
-          const docRef = doc(db, ATTENDANCE_COLLECTION, docId);
-          batch.set(
-            docRef,
-            {
-              ...rec,
-              id: docId,
-              updatedAt: new Date().toISOString(),
-              serverTime: serverTimestamp(),
-            },
-            { merge: true }
-          );
-        });
-
-        await batch.commit();
-      }
-    }
-    localStorage.setItem('sekolahku_attendance_seeded', 'true');
-    return true;
+    return await commitAttendanceUpsertChunks(normalized);
   } catch (error) {
-    console.error('Gagal menyimpan batch kehadiran ke Firestore:', error);
-    throw error;
+    console.warn('Gagal menyimpan batch kehadiran ke Firestore:', error);
+    return false;
   }
+}
+
+/**
+ * Menghapus beberapa catatan kehadiran dari Firestore (reset harian / reset bulanan)
+ */
+export async function deleteAttendanceRecordsFromFirestore(
+  recordIds: string[]
+): Promise<boolean> {
+  guardReadOnlyFirestore('Hapus Data Kehadiran');
+  safeSetLocalStorage('sekolahku_attendance_seeded', 'true');
+  if (!recordIds || recordIds.length === 0) return true;
+
+  enqueuePendingAttendanceDeletes(recordIds);
+  try {
+    return await commitAttendanceDeleteChunks(recordIds);
+  } catch (error) {
+    console.warn('Gagal menghapus data kehadiran dari Firestore:', error);
+    return false;
+  }
+}
+
+let isFlushingAttendance = false;
+export async function flushPendingAttendanceToFirestore(): Promise<number> {
+  if (isCurrentSessionReadOnly() || isFlushingAttendance) return 0;
+  const upserts = Object.values(getPendingAttendanceUpsertsMap());
+  const deletes = getPendingAttendanceDeleteIds();
+  if (upserts.length === 0 && deletes.length === 0) return 0;
+
+  isFlushingAttendance = true;
+  let flushedCount = 0;
+  try {
+    if (deletes.length > 0) {
+      const delOk = await commitAttendanceDeleteChunks(deletes);
+      if (delOk) flushedCount += deletes.length;
+    }
+    if (upserts.length > 0) {
+      const upOk = await commitAttendanceUpsertChunks(upserts);
+      if (upOk) flushedCount += upserts.length;
+    }
+  } finally {
+    isFlushingAttendance = false;
+  }
+  return flushedCount;
 }
 
 /**
@@ -95,6 +401,8 @@ export async function replaceAttendanceInFirestore(
 ): Promise<boolean> {
   guardReadOnlyFirestore('Sinkronisasi Koleksi Kehadiran');
   try {
+    localStorage.removeItem(PENDING_ATTENDANCE_UPSERTS_KEY);
+    localStorage.removeItem(PENDING_ATTENDANCE_DELETES_KEY);
     const colRef = collection(db, ATTENDANCE_COLLECTION);
     const normalized = (records || []).map((rec) => ({
       ...rec,
@@ -111,7 +419,7 @@ export async function replaceAttendanceInFirestore(
     });
 
     if (staleIds.length > 0) {
-      const CHUNK_SIZE = 400;
+      const CHUNK_SIZE = 350;
       for (let i = 0; i < staleIds.length; i += CHUNK_SIZE) {
         const chunk = staleIds.slice(i, i + CHUNK_SIZE);
         const batch = writeBatch(db);
@@ -121,7 +429,7 @@ export async function replaceAttendanceInFirestore(
     }
 
     if (normalized.length > 0) {
-      const CHUNK_SIZE = 400;
+      const CHUNK_SIZE = 350;
       for (let i = 0; i < normalized.length; i += CHUNK_SIZE) {
         const chunk = normalized.slice(i, i + CHUNK_SIZE);
         const batch = writeBatch(db);
@@ -129,7 +437,7 @@ export async function replaceAttendanceInFirestore(
           const docRef = doc(db, ATTENDANCE_COLLECTION, rec.id);
           batch.set(docRef, {
             ...rec,
-            updatedAt: new Date().toISOString(),
+            updatedAt: rec.updatedAt || new Date().toISOString(),
             serverTime: serverTimestamp(),
           });
         });
@@ -137,7 +445,7 @@ export async function replaceAttendanceInFirestore(
       }
     }
 
-    localStorage.setItem('sekolahku_attendance_seeded', 'true');
+    safeSetLocalStorage('sekolahku_attendance_seeded', 'true');
     return true;
   } catch (error) {
     console.error('Gagal mengganti koleksi kehadiran di Firestore:', error);
@@ -159,42 +467,13 @@ export async function fetchAttendanceFromFirestore(): Promise<Record<string, Att
         date: data.date,
         status: data.status,
         time: data.time || '07:00',
+        ...(data.updatedAt ? { updatedAt: data.updatedAt } : {}),
       };
     });
-    return map;
+    return applyPendingAttendanceOverlay(map);
   } catch (error) {
     console.error('Gagal mengambil data kehadiran dari Firestore:', error);
-    return {};
-  }
-}
-
-/**
- * Menghapus beberapa catatan kehadiran dari Firestore (reset harian / reset bulanan)
- */
-export async function deleteAttendanceRecordsFromFirestore(
-  recordIds: string[]
-): Promise<boolean> {
-  guardReadOnlyFirestore('Hapus Data Kehadiran');
-  try {
-    if (recordIds.length > 0) {
-      const CHUNK_SIZE = 400;
-      const totalChunks = Math.ceil(recordIds.length / CHUNK_SIZE);
-
-      for (let i = 0; i < totalChunks; i++) {
-        const chunk = recordIds.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE);
-        const batch = writeBatch(db);
-        chunk.forEach((id) => {
-          const docRef = doc(db, ATTENDANCE_COLLECTION, id);
-          batch.delete(docRef);
-        });
-        await batch.commit();
-      }
-    }
-    localStorage.setItem('sekolahku_attendance_seeded', 'true');
-    return true;
-  } catch (error) {
-    console.error('Gagal menghapus data kehadiran dari Firestore:', error);
-    throw error;
+    return applyPendingAttendanceOverlay({});
   }
 }
 
@@ -202,7 +481,10 @@ export async function deleteAttendanceRecordsFromFirestore(
  * Realtime listener onSnapshot untuk koleksi 'attendance' di Firestore
  */
 export function subscribeToAttendanceCollection(
-  onUpdate: (records: Record<string, AttendanceRecordItem>) => void,
+  onUpdate: (
+    records: Record<string, AttendanceRecordItem>,
+    meta?: { empty: boolean; fromCache: boolean }
+  ) => void,
   onError?: (err: any) => void
 ): () => void {
   try {
@@ -220,10 +502,16 @@ export function subscribeToAttendanceCollection(
             date: data.date,
             status: data.status,
             time: data.time || '07:00',
+            ...(data.updatedAt ? { updatedAt: data.updatedAt } : {}),
           };
         });
-        saveStoredAttendance(map);
-        onUpdate(map);
+        const overlaid = applyPendingAttendanceOverlay(map);
+        const isEmpty = Object.keys(overlaid).length === 0;
+        const fromCache = Boolean(snapshot.metadata?.fromCache);
+        if (!isEmpty || !fromCache) {
+          saveStoredAttendance(overlaid);
+        }
+        onUpdate(overlaid, { empty: isEmpty, fromCache });
       },
       (error) => {
         console.error('Error listener onSnapshot attendance:', error);

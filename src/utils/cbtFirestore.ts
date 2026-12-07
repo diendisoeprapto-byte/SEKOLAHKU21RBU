@@ -170,6 +170,29 @@ function assembleCbtExamsFromSnapshot(snapshot: QuerySnapshot<DocumentData>): CB
  * Secara otomatis memecah soalList ke dokumen chunk jika ukuran mendekati batas 1 MiB Firestore
  * agar mampu menampung 50+ butir soal per paket beserta gambar.
  */
+const withCbtExamTimeout = async <T,>(
+  promise: Promise<T>,
+  ms: number,
+  fallback: T
+): Promise<T> => {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((resolve) => {
+        timer = setTimeout(() => resolve(fallback), ms);
+      }),
+    ]);
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+};
+
+/**
+ * Menyimpan satu paket ujian CBT secara langsung ke koleksi 'cbt_exams' di Firestore.
+ * Secara otomatis memecah soalList ke dokumen chunk jika ukuran mendekati batas 1 MiB Firestore
+ * agar mampu menampung 50+ butir soal per paket beserta gambar.
+ */
 export async function saveCbtExamToFirestore(
   exam: CBTExam,
   orderIndex?: number
@@ -181,13 +204,9 @@ export async function saveCbtExamToFirestore(
     const nowIso = new Date().toISOString();
 
     let prevChunkCount = 0;
-    try {
-      const prevSnap = await getDoc(docRef);
-      if (prevSnap.exists()) {
-        prevChunkCount = Number(prevSnap.data()?.soalChunkCount || 0);
-      }
-    } catch {
-      prevChunkCount = 0;
+    const prevSnap = await withCbtExamTimeout(getDoc(docRef).catch(() => null), 2500, null);
+    if (prevSnap && prevSnap.exists()) {
+      prevChunkCount = Number(prevSnap.data()?.soalChunkCount || 0);
     }
 
     const cleanExam = stripUndefinedDeep({
@@ -199,62 +218,99 @@ export async function saveCbtExamToFirestore(
     });
 
     const byteSize = getUtf8ByteLength(cleanExam);
+    let primaryWriteOk = false;
 
     if (byteSize <= SAFE_EXAM_DOC_BYTES) {
-      await setDoc(
-        docRef,
-        {
-          ...cleanExam,
-          soalChunkCount: 0,
-          serverTime: serverTimestamp(),
-        },
-        { merge: true }
-      );
-      if (prevChunkCount > 0) {
-        await deleteChunkDocsRange(examId, 0, prevChunkCount);
-      }
+      await Promise.all([
+        withCbtExamTimeout(
+          setDoc(
+            docRef,
+            {
+              ...cleanExam,
+              soalChunkCount: 0,
+              serverTime: serverTimestamp(),
+            },
+            { merge: true }
+          ).then(() => {
+            primaryWriteOk = true;
+          }),
+          6000,
+          undefined
+        ),
+        prevChunkCount > 0
+          ? withCbtExamTimeout(deleteChunkDocsRange(examId, 0, prevChunkCount), 4000, undefined)
+          : Promise.resolve(),
+        withCbtExamTimeout(
+          saveSeparatedCbtExamToTenant({
+            ...exam,
+            id: examId,
+          }),
+          6000,
+          false
+        ),
+      ]);
     } else {
       const chunks = partitionQuestionsIntoSafeChunks(cleanExam.soalList || []);
-      for (let i = 0; i < chunks.length; i++) {
-        const chunkId = `${examId}${SOAL_CHUNK_MARKER}${i}`;
-        const chunkDoc = stripUndefinedDeep({
-          id: chunkId,
-          isSoalChunk: true,
-          parentExamId: examId,
-          chunkIndex: i,
-          soalList: chunks[i],
-          updatedAt: nowIso,
-        });
-        await setDoc(doc(db, CBT_EXAMS_COLLECTION, chunkId), {
-          ...chunkDoc,
-          serverTime: serverTimestamp(),
-        });
+      const CHUNK_CONCURRENCY = 4;
+      for (let i = 0; i < chunks.length; i += CHUNK_CONCURRENCY) {
+        await Promise.all(
+          chunks.slice(i, i + CHUNK_CONCURRENCY).map((chunkList, offset) => {
+            const idx = i + offset;
+            const chunkId = `${examId}${SOAL_CHUNK_MARKER}${idx}`;
+            const chunkDoc = stripUndefinedDeep({
+              id: chunkId,
+              isSoalChunk: true,
+              parentExamId: examId,
+              chunkIndex: idx,
+              soalList: chunkList,
+              updatedAt: nowIso,
+            });
+            return withCbtExamTimeout(
+              setDoc(doc(db, CBT_EXAMS_COLLECTION, chunkId), {
+                ...chunkDoc,
+                serverTime: serverTimestamp(),
+              }),
+              6000,
+              undefined
+            );
+          })
+        );
       }
 
       const { soalList: _omitted, ...headerWithoutSoal } = cleanExam;
-      await setDoc(
-        docRef,
-        {
-          ...headerWithoutSoal,
-          soalList: [],
-          soalChunkCount: chunks.length,
-          serverTime: serverTimestamp(),
-        },
-        { merge: true }
-      );
-
-      if (prevChunkCount > chunks.length) {
-        await deleteChunkDocsRange(examId, chunks.length, prevChunkCount);
-      }
+      await Promise.all([
+        withCbtExamTimeout(
+          setDoc(
+            docRef,
+            {
+              ...headerWithoutSoal,
+              soalList: [],
+              soalChunkCount: chunks.length,
+              serverTime: serverTimestamp(),
+            },
+            { merge: true }
+          ).then(() => {
+            primaryWriteOk = true;
+          }),
+          6000,
+          undefined
+        ),
+        prevChunkCount > chunks.length
+          ? withCbtExamTimeout(deleteChunkDocsRange(examId, chunks.length, prevChunkCount), 4000, undefined)
+          : Promise.resolve(),
+        withCbtExamTimeout(
+          saveSeparatedCbtExamToTenant({
+            ...exam,
+            id: examId,
+          }),
+          6000,
+          false
+        ),
+      ]);
     }
 
-    await saveSeparatedCbtExamToTenant({
-      ...exam,
-      id: examId,
-    });
-
     safeSetLocalStorage('sekolahku_cbt_exams_seeded', 'true');
-    return true;
+    return primaryWriteOk;
   } catch (error) {
     console.error(`Gagal menyimpan paket CBT ${exam.id} ke Firestore:`, error);
     return false;
@@ -297,16 +353,20 @@ export async function deleteCbtExamFromFirestore(examId: string): Promise<boolea
 export async function saveCbtExamsBatchToFirestore(exams: CBTExam[]): Promise<boolean> {
   guardReadOnlyFirestore('Simpan Batch Paket Ujian CBT');
   try {
+    let allOk = true;
     if (exams && exams.length > 0) {
-      for (let i = 0; i < exams.length; i++) {
-        const ok = await saveCbtExamToFirestore(exams[i], i);
-        if (!ok) {
-          return false;
+      const CONCURRENCY = 4;
+      for (let i = 0; i < exams.length; i += CONCURRENCY) {
+        const results = await Promise.all(
+          exams.slice(i, i + CONCURRENCY).map((exam, offset) => saveCbtExamToFirestore(exam, i + offset))
+        );
+        if (results.some((ok) => !ok)) {
+          allOk = false;
         }
       }
     }
     safeSetLocalStorage('sekolahku_cbt_exams_seeded', 'true');
-    return true;
+    return allOk;
   } catch (error) {
     console.error('Gagal menyimpan batch paket CBT ke Firestore:', error);
     return false;

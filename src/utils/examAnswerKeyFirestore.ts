@@ -44,6 +44,24 @@ export interface ExamAnswerKeyDoc {
   updatedAt: string;
 }
 
+const withAnswerKeyTimeout = async <T,>(
+  promise: Promise<T>,
+  ms: number,
+  fallback: T
+): Promise<T> => {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((resolve) => {
+        timer = setTimeout(() => resolve(fallback), ms);
+      }),
+    ]);
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+};
+
 function stripUndefinedDeep<T>(value: T): T {
   if (Array.isArray(value)) {
     return value.map((item) => stripUndefinedDeep(item)) as unknown as T;
@@ -458,13 +476,9 @@ export async function saveSeparatedCbtExamToTenant(
     const keyRef = doc(db, SCHOOLS_COLLECTION, npsn, TENANT_ANSWER_KEYS_SUBCOLLECTION, examId);
 
     let prevChunkCount = 0;
-    try {
-      const prevSnap = await getDoc(examRef);
-      if (prevSnap.exists()) {
-        prevChunkCount = Number(prevSnap.data()?.soalChunkCount || 0);
-      }
-    } catch {
-      prevChunkCount = 0;
+    const prevSnap = await withAnswerKeyTimeout(getDoc(examRef).catch(() => null), 2500, null);
+    if (prevSnap && prevSnap.exists()) {
+      prevChunkCount = Number(prevSnap.data()?.soalChunkCount || 0);
     }
 
     const baseExamPayload = stripUndefinedDeep({
@@ -482,46 +496,6 @@ export async function saveSeparatedCbtExamToTenant(
       updatedAt: nowIso,
     });
 
-    if (getUtf8ByteLength(baseExamPayload) <= SAFE_TENANT_EXAM_BYTES) {
-      await setDoc(examRef, {
-        ...baseExamPayload,
-        soalChunkCount: 0,
-        serverTime: serverTimestamp(),
-      });
-      if (prevChunkCount > 0) {
-        await deleteTenantExamChunksRange(npsn, examId, 0, prevChunkCount);
-      }
-    } else {
-      const chunks = partitionQuestionsForTenant(sanitizedExam.soalList || []);
-      for (let i = 0; i < chunks.length; i++) {
-        const chunkId = `${examId}${SOAL_CHUNK_MARKER}${i}`;
-        await setDoc(
-          doc(db, SCHOOLS_COLLECTION, npsn, TENANT_EXAMS_SUBCOLLECTION, chunkId),
-          stripUndefinedDeep({
-            id: chunkId,
-            category: 'cbt' as const,
-            judul: baseExamPayload.judul,
-            mapel: baseExamPayload.mapel,
-            isSoalChunk: true,
-            parentExamId: examId,
-            chunkIndex: i,
-            soalList: chunks[i],
-            updatedAt: nowIso,
-            serverTime: serverTimestamp(),
-          })
-        );
-      }
-      await setDoc(examRef, {
-        ...baseExamPayload,
-        soalList: [],
-        soalChunkCount: chunks.length,
-        serverTime: serverTimestamp(),
-      });
-      if (prevChunkCount > chunks.length) {
-        await deleteTenantExamChunksRange(npsn, examId, chunks.length, prevChunkCount);
-      }
-    }
-
     const keyPayload: ExamAnswerKeyDoc = stripUndefinedDeep({
       examId,
       category: 'cbt',
@@ -533,10 +507,88 @@ export async function saveSeparatedCbtExamToTenant(
       updatedAt: nowIso,
     });
 
-    await setDoc(keyRef, {
-      ...keyPayload,
-      serverTime: serverTimestamp(),
-    });
+    if (getUtf8ByteLength(baseExamPayload) <= SAFE_TENANT_EXAM_BYTES) {
+      await Promise.all([
+        withAnswerKeyTimeout(
+          setDoc(examRef, {
+            ...baseExamPayload,
+            soalChunkCount: 0,
+            serverTime: serverTimestamp(),
+          }),
+          5500,
+          undefined
+        ),
+        withAnswerKeyTimeout(
+          setDoc(keyRef, {
+            ...keyPayload,
+            serverTime: serverTimestamp(),
+          }),
+          5500,
+          undefined
+        ),
+        prevChunkCount > 0
+          ? withAnswerKeyTimeout(deleteTenantExamChunksRange(npsn, examId, 0, prevChunkCount), 4000, undefined)
+          : Promise.resolve(),
+      ]);
+    } else {
+      const chunks = partitionQuestionsForTenant(sanitizedExam.soalList || []);
+      const CHUNK_CONCURRENCY = 4;
+      for (let i = 0; i < chunks.length; i += CHUNK_CONCURRENCY) {
+        const slice = chunks.slice(i, i + CHUNK_CONCURRENCY);
+        await Promise.all(
+          slice.map((chunkList, offset) => {
+            const idx = i + offset;
+            const chunkId = `${examId}${SOAL_CHUNK_MARKER}${idx}`;
+            return withAnswerKeyTimeout(
+              setDoc(
+                doc(db, SCHOOLS_COLLECTION, npsn, TENANT_EXAMS_SUBCOLLECTION, chunkId),
+                stripUndefinedDeep({
+                  id: chunkId,
+                  category: 'cbt' as const,
+                  judul: baseExamPayload.judul,
+                  mapel: baseExamPayload.mapel,
+                  isSoalChunk: true,
+                  parentExamId: examId,
+                  chunkIndex: idx,
+                  soalList: chunkList,
+                  updatedAt: nowIso,
+                  serverTime: serverTimestamp(),
+                })
+              ),
+              5500,
+              undefined
+            );
+          })
+        );
+      }
+      await Promise.all([
+        withAnswerKeyTimeout(
+          setDoc(examRef, {
+            ...baseExamPayload,
+            soalList: [],
+            soalChunkCount: chunks.length,
+            serverTime: serverTimestamp(),
+          }),
+          5500,
+          undefined
+        ),
+        withAnswerKeyTimeout(
+          setDoc(keyRef, {
+            ...keyPayload,
+            serverTime: serverTimestamp(),
+          }),
+          5500,
+          undefined
+        ),
+        prevChunkCount > chunks.length
+          ? withAnswerKeyTimeout(
+              deleteTenantExamChunksRange(npsn, examId, chunks.length, prevChunkCount),
+              4000,
+              undefined
+            )
+          : Promise.resolve(),
+      ]);
+    }
 
     return true;
   } catch (error) {
@@ -603,13 +655,9 @@ export async function syncSeparatedTkaBucketToTenant(
     const keyRef = doc(db, SCHOOLS_COLLECTION, npsn, TENANT_ANSWER_KEYS_SUBCOLLECTION, examId);
 
     let prevChunkCount = 0;
-    try {
-      const prevSnap = await getDoc(examRef);
-      if (prevSnap.exists()) {
-        prevChunkCount = Number(prevSnap.data()?.soalChunkCount || 0);
-      }
-    } catch {
-      prevChunkCount = 0;
+    const prevSnap = await withAnswerKeyTimeout(getDoc(examRef).catch(() => null), 2500, null);
+    if (prevSnap && prevSnap.exists()) {
+      prevChunkCount = Number(prevSnap.data()?.soalChunkCount || 0);
     }
 
     const judul = `${jenisTka} - ${mapel}`;
@@ -628,46 +676,6 @@ export async function syncSeparatedTkaBucketToTenant(
       updatedAt: nowIso,
     });
 
-    if (getUtf8ByteLength(baseExamPayload) <= SAFE_TENANT_EXAM_BYTES) {
-      await setDoc(examRef, {
-        ...baseExamPayload,
-        soalChunkCount: 0,
-        serverTime: serverTimestamp(),
-      });
-      if (prevChunkCount > 0) {
-        await deleteTenantExamChunksRange(npsn, examId, 0, prevChunkCount);
-      }
-    } else {
-      const chunks = partitionQuestionsForTenant(sanitizedSoal);
-      for (let i = 0; i < chunks.length; i++) {
-        const chunkId = `${examId}${SOAL_CHUNK_MARKER}${i}`;
-        await setDoc(
-          doc(db, SCHOOLS_COLLECTION, npsn, TENANT_EXAMS_SUBCOLLECTION, chunkId),
-          stripUndefinedDeep({
-            id: chunkId,
-            category: 'tka' as const,
-            judul,
-            mapel: baseExamPayload.mapel,
-            isSoalChunk: true,
-            parentExamId: examId,
-            chunkIndex: i,
-            soalList: chunks[i],
-            updatedAt: nowIso,
-            serverTime: serverTimestamp(),
-          })
-        );
-      }
-      await setDoc(examRef, {
-        ...baseExamPayload,
-        soalList: [],
-        soalChunkCount: chunks.length,
-        serverTime: serverTimestamp(),
-      });
-      if (prevChunkCount > chunks.length) {
-        await deleteTenantExamChunksRange(npsn, examId, chunks.length, prevChunkCount);
-      }
-    }
-
     const keyPayload: ExamAnswerKeyDoc = stripUndefinedDeep({
       examId,
       category: 'tka',
@@ -679,10 +687,89 @@ export async function syncSeparatedTkaBucketToTenant(
       updatedAt: nowIso,
     });
 
-    await setDoc(keyRef, {
-      ...keyPayload,
-      serverTime: serverTimestamp(),
-    });
+    if (getUtf8ByteLength(baseExamPayload) <= SAFE_TENANT_EXAM_BYTES) {
+      await Promise.all([
+        withAnswerKeyTimeout(
+          setDoc(examRef, {
+            ...baseExamPayload,
+            soalChunkCount: 0,
+            serverTime: serverTimestamp(),
+          }),
+          5500,
+          undefined
+        ),
+        withAnswerKeyTimeout(
+          setDoc(keyRef, {
+            ...keyPayload,
+            serverTime: serverTimestamp(),
+          }),
+          5500,
+          undefined
+        ),
+        prevChunkCount > 0
+          ? withAnswerKeyTimeout(deleteTenantExamChunksRange(npsn, examId, 0, prevChunkCount), 4000, undefined)
+          : Promise.resolve(),
+      ]);
+    } else {
+      const chunks = partitionQuestionsForTenant(sanitizedSoal);
+      const CHUNK_CONCURRENCY = 4;
+      for (let i = 0; i < chunks.length; i += CHUNK_CONCURRENCY) {
+        const slice = chunks.slice(i, i + CHUNK_CONCURRENCY);
+        await Promise.all(
+          slice.map((chunkList, offset) => {
+            const idx = i + offset;
+            const chunkId = `${examId}${SOAL_CHUNK_MARKER}${idx}`;
+            return withAnswerKeyTimeout(
+              setDoc(
+                doc(db, SCHOOLS_COLLECTION, npsn, TENANT_EXAMS_SUBCOLLECTION, chunkId),
+                stripUndefinedDeep({
+                  id: chunkId,
+                  category: 'tka' as const,
+                  judul,
+                  mapel: baseExamPayload.mapel,
+                  isSoalChunk: true,
+                  parentExamId: examId,
+                  chunkIndex: idx,
+                  soalList: chunkList,
+                  updatedAt: nowIso,
+                  serverTime: serverTimestamp(),
+                })
+              ),
+              5500,
+              undefined
+            );
+          })
+        );
+      }
+      await Promise.all([
+        withAnswerKeyTimeout(
+          setDoc(examRef, {
+            ...baseExamPayload,
+            soalList: [],
+            soalChunkCount: chunks.length,
+            serverTime: serverTimestamp(),
+          }),
+          5500,
+          undefined
+        ),
+        withAnswerKeyTimeout(
+          setDoc(keyRef, {
+            ...keyPayload,
+            serverTime: serverTimestamp(),
+          }),
+          5500,
+          undefined
+        ),
+        prevChunkCount > chunks.length
+          ? withAnswerKeyTimeout(
+              deleteTenantExamChunksRange(npsn, examId, chunks.length, prevChunkCount),
+              4000,
+              undefined
+            )
+          : Promise.resolve(),
+      ]);
+    }
+
     return true;
   } catch (error) {
     console.warn(`[examAnswerKeyFirestore] Gagal sinkron TKA bucket ${examId}:`, error);
@@ -713,25 +800,37 @@ export async function syncSeparatedAllTkaQuestionsToTenant(
     });
 
     // Clean up TKA tenant docs that no longer exist
-    const existingKeysSnap = await getDocs(
-      collection(db, SCHOOLS_COLLECTION, npsn, TENANT_ANSWER_KEYS_SUBCOLLECTION)
+    const existingKeysSnap = await withAnswerKeyTimeout(
+      getDocs(collection(db, SCHOOLS_COLLECTION, npsn, TENANT_ANSWER_KEYS_SUBCOLLECTION)).catch(
+        () => null
+      ),
+      4500,
+      null
     );
     const staleTkaIds: string[] = [];
-    existingKeysSnap.forEach((docSnap) => {
-      const data = docSnap.data() as any;
-      if (data?.category === 'tka' && !buckets.has(docSnap.id)) {
-        staleTkaIds.push(docSnap.id);
-      }
-    });
-
-    if (staleTkaIds.length > 0) {
-      for (const staleId of staleTkaIds) {
-        await deleteSeparatedExamFromTenant(staleId, npsn);
-      }
+    if (existingKeysSnap) {
+      existingKeysSnap.forEach((docSnap) => {
+        const data = docSnap.data() as any;
+        if (data?.category === 'tka' && !buckets.has(docSnap.id)) {
+          staleTkaIds.push(docSnap.id);
+        }
+      });
     }
 
-    for (const bucket of buckets.values()) {
-      await syncSeparatedTkaBucketToTenant(bucket.items, bucket.jenisTka, bucket.mapel, npsn);
+    const CONCURRENCY = 4;
+    for (let i = 0; i < staleTkaIds.length; i += CONCURRENCY) {
+      await Promise.all(
+        staleTkaIds.slice(i, i + CONCURRENCY).map((staleId) => deleteSeparatedExamFromTenant(staleId, npsn))
+      );
+    }
+
+    const bucketList = Array.from(buckets.values());
+    for (let i = 0; i < bucketList.length; i += CONCURRENCY) {
+      await Promise.all(
+        bucketList
+          .slice(i, i + CONCURRENCY)
+          .map((bucket) => syncSeparatedTkaBucketToTenant(bucket.items, bucket.jenisTka, bucket.mapel, npsn))
+      );
     }
     return true;
   } catch (error) {

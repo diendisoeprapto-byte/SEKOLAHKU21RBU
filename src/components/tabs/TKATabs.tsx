@@ -2384,8 +2384,22 @@ export const TKATabs: React.FC<Props> = ({
           }
           setFilterMapelTka(uniqueMapels.length === 1 ? uniqueMapels[0] : 'all');
           const paketSummary = uniquePakets.join(', ');
-          const cloudOk = await saveTkaQuestionsBatchToFirestore(importedQuestions, startIndex);
-          if (!cloudOk) {
+          const cloudPromise = saveTkaQuestionsBatchToFirestore(importedQuestions, startIndex).catch(() => false);
+          const cloudOutcome = await Promise.race([
+            cloudPromise,
+            new Promise<'pending'>((resolve) => setTimeout(() => resolve('pending'), 7500)),
+          ]);
+          if (cloudOutcome === 'pending') {
+            showToast(
+              `Berhasil mengimpor ${importedQuestions.length} butir soal TKA (${paketSummary})! Sinkronisasi cloud sedang dilanjutkan di latar belakang.`,
+              'success'
+            );
+            cloudPromise.then((ok) => {
+              if (!ok) {
+                showToast(`Sinkronisasi cloud impor soal (${paketSummary}) belum selesai — periksa koneksi.`, 'error');
+              }
+            });
+          } else if (!cloudOutcome) {
             showToast(
               `Berhasil mengimpor ${importedQuestions.length} butir soal (${paketSummary}) secara lokal, tetapi gagal sinkron ke cloud.`,
               'error'
@@ -2550,19 +2564,30 @@ export const TKATabs: React.FC<Props> = ({
         }
       });
 
-      let cloudOk = false;
-      try {
-        cloudOk = await saveTkaQuestionsBatchToFirestore(accepted, startIndex);
-      } catch (cloudErr) {
+      const cloudPromise = saveTkaQuestionsBatchToFirestore(accepted, startIndex).catch((cloudErr) => {
         console.warn('Simpan batch soal TKA impor Word warning:', cloudErr);
-        cloudOk = false;
-      }
+        return false;
+      });
+      const cloudOutcome = await Promise.race([
+        cloudPromise,
+        new Promise<'pending'>((resolve) => setTimeout(() => resolve('pending'), 7500)),
+      ]);
 
       setIsDocxPreviewOpen(false);
       setDocxPreviewResult(null);
 
       const paketSummary = uniquePakets.join(', ');
-      if (!cloudOk) {
+      if (cloudOutcome === 'pending') {
+        showToast(
+          `Berhasil mengimpor ${accepted.length} soal TKA ke ${paketSummary} dari Word (.docx)! Sinkronisasi cloud dilanjutkan di latar belakang.`,
+          'success'
+        );
+        cloudPromise.then((ok) => {
+          if (!ok) {
+            showToast(`Sinkronisasi cloud impor Word (${paketSummary}) tertunda — soal sudah tersimpan lokal.`, 'error');
+          }
+        });
+      } else if (!cloudOutcome) {
         showToast(
           `Berhasil memasukkan ${accepted.length} soal TKA (${paketSummary}) ke Bank Soal secara lokal, tetapi sinkron cloud tertunda.`,
           'error'

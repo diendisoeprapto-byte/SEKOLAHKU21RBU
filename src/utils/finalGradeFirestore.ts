@@ -206,15 +206,18 @@ export async function saveFinalGradeItem(
   }
 
   try {
-    await setDoc(
-      doc(db, 'schools', tenant, 'final_grades', docId),
-      {
-        ...item,
-        updatedAt: item.updatedAt || new Date().toISOString(),
-        serverTime: serverTimestamp(),
-      },
-      { merge: true }
-    );
+    await Promise.race([
+      setDoc(
+        doc(db, 'schools', tenant, 'final_grades', docId),
+        {
+          ...item,
+          updatedAt: item.updatedAt || new Date().toISOString(),
+          serverTime: serverTimestamp(),
+        },
+        { merge: true }
+      ),
+      new Promise<void>((resolve) => setTimeout(resolve, 5000)),
+    ]);
   } catch (err) {
     console.warn('Simpan final grade ke cloud tertunda:', err);
   }

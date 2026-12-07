@@ -114,9 +114,9 @@ interface Props {
   selectedDate: string;
   onChangeDate: (date: string) => void;
   liveTodayStr: string;
-  onRecordSingleAttendance: (record: AttendanceRecordItem) => Promise<void>;
-  onSaveBatchAttendance: (records: AttendanceRecordItem[]) => Promise<void>;
-  onDeleteAttendanceRecords: (records: AttendanceRecordItem[]) => Promise<void>;
+  onRecordSingleAttendance: (record: AttendanceRecordItem) => Promise<boolean | void>;
+  onSaveBatchAttendance: (records: AttendanceRecordItem[]) => Promise<boolean | void>;
+  onDeleteAttendanceRecords: (records: AttendanceRecordItem[]) => Promise<boolean | void>;
   kaldikDays: KaldikDay[];
   onOpenCalendarForDate: (dateStr: string) => void;
   onNavigateTab: (tab: TabId) => void;
@@ -168,6 +168,13 @@ export const AbsensiTab: React.FC<Props> = ({
   const setActiveDate = onChangeDate;
   const [liveClock, setLiveClock] = useState<string>(() => getLocalTimeStr(new Date(), true));
   const [isBatchSaving, setIsBatchSaving] = useState(false);
+  const batchSaveSeqRef = useRef<number>(0);
+
+  useEffect(() => {
+    // Pastikan tombol "Tandai Semua Hadir" selalu aktif kembali saat berganti kelas atau tanggal
+    batchSaveSeqRef.current += 1;
+    setIsBatchSaving(false);
+  }, [activeClass, activeDate]);
   const [cameraActive, setCameraActive] = useState(false);
   const [isInitializingCamera, setIsInitializingCamera] = useState(false);
   const [availableCameras, setAvailableCameras] = useState<CameraDevice[]>([]);
@@ -781,15 +788,20 @@ export const AbsensiTab: React.FC<Props> = ({
     });
 
     try {
-      await onRecordSingleAttendance(newRecord);
+      const saveResult = await onRecordSingleAttendance(newRecord);
+      const cloudSynced = saveResult !== false;
       if (student.kelas !== activeClass) {
         showToast(
-          `✓ ${student.nama} (${student.kelas}) tersimpan ${statusLabel} (${formatTanggalIndo(activeDate, false)})`,
+          cloudSynced
+            ? `✓ ${student.nama} (${student.kelas}) tersimpan ${statusLabel} (${formatTanggalIndo(activeDate, false)})`
+            : `✓ ${student.nama} (${student.kelas}) tersimpan lokal & masuk antrean sinkronisasi cloud.`,
           'success'
         );
       } else {
         showToast(
-          `✓ ${student.nama} tercatat ${statusLabel} & tersinkron ke Kalender Pendidikan!`,
+          cloudSynced
+            ? `✓ ${student.nama} tercatat ${statusLabel} & tersinkron ke Kalender Pendidikan!`
+            : `✓ ${student.nama} tercatat ${statusLabel} di perangkat (antrean sinkronisasi cloud aktif).`,
           'success'
         );
       }
@@ -835,8 +847,8 @@ export const AbsensiTab: React.FC<Props> = ({
           });
       }
     } catch (error) {
-      console.error('Gagal menyimpan presensi ke Firestore:', error);
-      showToast('Gagal menyimpan presensi ke Cloud Firestore. Cek koneksi internet.', 'error');
+      console.error('Gagal menyimpan presensi:', error);
+      showToast('Presensi tersimpan di perangkat, sinkronisasi cloud akan diulang otomatis.', 'error');
     }
   };
 
@@ -848,7 +860,7 @@ export const AbsensiTab: React.FC<Props> = ({
       showToast(`Status kehadiran ${student.nama} tanggal ${activeDate} dikosongkan.`, 'success');
     } catch (error) {
       console.error('Gagal mengosongkan presensi siswa:', error);
-      showToast('Gagal menghapus catatan presensi di cloud.', 'error');
+      showToast('Status kehadiran dikosongkan di perangkat (sinkronisasi cloud tertunda).', 'error');
     }
   };
 
@@ -1980,35 +1992,52 @@ export const AbsensiTab: React.FC<Props> = ({
   };
 
   const markAllPresent = async () => {
-    if (filteredStudents.length === 0) {
-      showToast(`Tidak ada siswa terdaftar pada kelas ${activeClass}.`, 'error');
+    if (isBatchSaving) return;
+    const targetStudents = [...filteredStudents];
+    const targetClass = activeClass;
+    const targetDate = activeDate;
+    if (targetStudents.length === 0) {
+      showToast(`Tidak ada siswa terdaftar pada kelas ${targetClass}.`, 'error');
       return;
     }
+    const seq = ++batchSaveSeqRef.current;
     setIsBatchSaving(true);
     try {
       const timeStr = getLocalTimeStr(new Date(), false);
-      const batchRecords: AttendanceRecordItem[] = filteredStudents.map((s) => {
-        const key = `${activeDate}_${s.id}`;
+      const nowIso = new Date().toISOString();
+      const batchRecords: AttendanceRecordItem[] = targetStudents.map((s) => {
+        const key = `${targetDate}_${s.id}`;
         const existing = attendanceRecords[key];
         return {
           id: key,
           studentId: s.id,
-          date: activeDate,
+          date: targetDate,
           status: 'H',
           time: existing?.status === 'H' && existing.time ? existing.time : timeStr,
+          updatedAt: nowIso,
         };
       });
 
-      await onSaveBatchAttendance(batchRecords);
+      const savePromise = Promise.resolve(onSaveBatchAttendance(batchRecords));
+      const saveRes = await Promise.race([
+        savePromise,
+        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 5500)),
+      ]);
+      const cloudSynced = saveRes !== false;
+
       showToast(
-        `Seluruh ${filteredStudents.length} siswa (${activeClass}) tersimpan Hadir & tersinkron ke Kalender!`,
+        cloudSynced
+          ? `Seluruh ${targetStudents.length} siswa (${targetClass}) tersimpan Hadir & tersinkron ke Kalender!`
+          : `Seluruh ${targetStudents.length} siswa (${targetClass}) tersimpan Hadir di perangkat & masuk antrean sinkron cloud.`,
         'success'
       );
     } catch (error) {
       console.error('Gagal menyimpan hadir massal:', error);
-      showToast('Gagal menyimpan presensi massal ke Cloud Firestore.', 'error');
+      showToast('Presensi massal tersimpan di perangkat, sinkronisasi cloud akan dilanjutkan otomatis.', 'success');
     } finally {
-      setIsBatchSaving(false);
+      if (batchSaveSeqRef.current === seq) {
+        setIsBatchSaving(false);
+      }
     }
   };
 

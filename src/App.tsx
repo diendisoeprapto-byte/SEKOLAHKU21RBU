@@ -170,9 +170,13 @@ import {
   saveSingleAttendanceToFirestore,
   saveBatchAttendanceToFirestore,
   deleteAttendanceRecordsFromFirestore,
+  applyPendingAttendanceOverlay,
+  flushPendingAttendanceToFirestore,
+  hasPendingAttendanceChanges,
   subscribeToKaldikDoc,
   saveKaldikToFirestore,
 } from './utils/attendanceFirestore';
+import { flushPendingAssessmentsToFirestore } from './utils/assessmentFirestore';
 import {
   subscribeToTkaQuestionsCollection,
   saveTkaQuestionsBatchToFirestore,
@@ -547,8 +551,9 @@ export default function App() {
           saveStoredKaldik(cloudData.kaldikDays);
         }
         if (cloudData.attendance && !attendanceCollectionLoadedRef.current) {
-          setAttendanceRecords(cloudData.attendance);
-          saveStoredAttendance(cloudData.attendance);
+          const mergedCloudAtt = applyPendingAttendanceOverlay(cloudData.attendance);
+          setAttendanceRecords(mergedCloudAtt);
+          saveStoredAttendance(mergedCloudAtt);
         }
         if (cloudData.ekskulList) {
           safeSetLocalStorage('sekolahku_ekskul_list', JSON.stringify(cloudData.ekskulList));
@@ -783,33 +788,46 @@ export default function App() {
 
     // Realtime listener langsung untuk koleksi 'attendance' di Firestore (single source of truth)
     const unsubAttendance = subscribeToAttendanceCollection(
-      async (firestoreAttendance) => {
+      async (firestoreAttendance, meta) => {
         await idbHydrationPromise;
         if (!isMounted) return;
         const alreadySeeded = localStorage.getItem('sekolahku_attendance_seeded') === 'true';
-        const recordList = Object.values(firestoreAttendance);
+        const overlaidAttendance = applyPendingAttendanceOverlay(firestoreAttendance);
+        const recordList = Object.values(overlaidAttendance);
 
         if (recordList.length > 0) {
           attendanceCollectionLoadedRef.current = true;
           markLargeCollectionHydratedFromCloud('sekolahku_attendance_records');
           safeSetLocalStorage('sekolahku_attendance_seeded', 'true');
-          setAttendanceRecords(firestoreAttendance);
-          saveStoredAttendance(firestoreAttendance);
+          setAttendanceRecords(overlaidAttendance);
+          saveStoredAttendance(overlaidAttendance);
+          if (hasPendingAttendanceChanges()) {
+            flushPendingAttendanceToFirestore().catch(() => {});
+          }
         } else if (!attendanceCollectionLoadedRef.current && !alreadySeeded) {
           attendanceCollectionLoadedRef.current = true;
           safeSetLocalStorage('sekolahku_attendance_seeded', 'true');
-          const localAtt = getStoredAttendance();
+          const localAtt = applyPendingAttendanceOverlay(getStoredAttendance());
           const localList = Object.values(localAtt);
           if (localList.length > 0) {
+            setAttendanceRecords(localAtt);
+            saveStoredAttendance(localAtt);
             saveBatchAttendanceToFirestore(localList).catch((err) =>
               console.warn('Initial attendance seed warning:', err)
             );
           }
+        } else if (meta?.fromCache) {
+          // Jangan hapus data kehadiran lokal apabila snapshot kosong baru berasal dari cache offline
+          const localAtt = applyPendingAttendanceOverlay(getStoredAttendance());
+          if (Object.keys(localAtt).length > 0) {
+            setAttendanceRecords(localAtt);
+          }
         } else {
           attendanceCollectionLoadedRef.current = true;
           markLargeCollectionHydratedFromCloud('sekolahku_attendance_records');
-          setAttendanceRecords({});
-          saveStoredAttendance({});
+          const finalEmptyOverlay = applyPendingAttendanceOverlay({});
+          setAttendanceRecords(finalEmptyOverlay);
+          saveStoredAttendance(finalEmptyOverlay);
         }
       },
       (err) => {
@@ -1021,12 +1039,16 @@ export default function App() {
 
     idbHydrationPromise.then(() => {
       if (!isMounted) return;
+      flushPendingAttendanceToFirestore().catch(() => {});
+      flushPendingAssessmentsToFirestore().catch(() => {});
       flushPendingTkaSubmissionsToFirestore().catch(() => {});
       flushPendingCbtResultsToFirestore().catch(() => {});
       reconcileAndSyncLocalTkaSubmissions(getStoredStudents()).catch(() => {});
     });
 
     const handleOnlineSync = () => {
+      flushPendingAttendanceToFirestore().catch(() => {});
+      flushPendingAssessmentsToFirestore().catch(() => {});
       flushPendingTkaSubmissionsToFirestore().catch(() => {});
       flushPendingCbtResultsToFirestore().catch(() => {});
       reconcileAndSyncLocalTkaSubmissions().catch(() => {});
@@ -1119,6 +1141,8 @@ export default function App() {
     activeUserRef.current = activeUser;
     if (!activeUser) return;
     void ensureFirebaseSessionUser(activeUser);
+    flushPendingAttendanceToFirestore().catch(() => {});
+    flushPendingAssessmentsToFirestore().catch(() => {});
     flushPendingTkaSubmissionsToFirestore().catch(() => {});
     flushPendingCbtResultsToFirestore().catch(() => {});
     if (students.length > 0) {
@@ -1412,25 +1436,32 @@ export default function App() {
   };
 
   // Simpan satu catatan kehadiran secara permanen ke koleksi Firestore 'attendance'
-  const handleRecordSingleAttendance = async (record: AttendanceRecordItem) => {
-    if (isReadOnlyRole(activeUserRef.current?.role)) return;
+  const handleRecordSingleAttendance = async (record: AttendanceRecordItem): Promise<boolean> => {
+    if (isReadOnlyRole(activeUserRef.current?.role)) return false;
     const key = `${record.date}_${record.studentId}`;
-    const cleanRecord: AttendanceRecordItem = { ...record, id: key };
+    const cleanRecord: AttendanceRecordItem = {
+      ...record,
+      id: key,
+      updatedAt: record.updatedAt || new Date().toISOString(),
+    };
+    safeSetLocalStorage('sekolahku_attendance_seeded', 'true');
     setAttendanceRecords((prev) => {
       const next = { ...prev, [key]: cleanRecord };
       saveStoredAttendance(next);
       return next;
     });
-    await saveSingleAttendanceToFirestore(cleanRecord);
+    return await saveSingleAttendanceToFirestore(cleanRecord);
   };
 
   // Simpan banyak catatan kehadiran sekaligus (Tandai Semua Hadir) ke koleksi Firestore 'attendance'
-  const handleSaveBatchAttendance = async (records: AttendanceRecordItem[]) => {
-    if (isReadOnlyRole(activeUserRef.current?.role)) return;
+  const handleSaveBatchAttendance = async (records: AttendanceRecordItem[]): Promise<boolean> => {
+    if (isReadOnlyRole(activeUserRef.current?.role)) return false;
+    const nowIso = new Date().toISOString();
     const cleanRecords = records.map((rec) => {
       const key = `${rec.date}_${rec.studentId}`;
-      return { ...rec, id: key };
+      return { ...rec, id: key, updatedAt: rec.updatedAt || nowIso };
     });
+    safeSetLocalStorage('sekolahku_attendance_seeded', 'true');
     setAttendanceRecords((prev) => {
       const next = { ...prev };
       cleanRecords.forEach((rec) => {
@@ -1439,12 +1470,12 @@ export default function App() {
       saveStoredAttendance(next);
       return next;
     });
-    await saveBatchAttendanceToFirestore(cleanRecords);
+    return await saveBatchAttendanceToFirestore(cleanRecords);
   };
 
   // Hapus catatan kehadiran (Reset Harian / Reset Bulanan di Kalender)
-  const handleDeleteAttendanceRecords = async (recordsToDelete: AttendanceRecordItem[]) => {
-    if (isReadOnlyRole(activeUserRef.current?.role)) return;
+  const handleDeleteAttendanceRecords = async (recordsToDelete: AttendanceRecordItem[]): Promise<boolean> => {
+    if (isReadOnlyRole(activeUserRef.current?.role)) return false;
     const ids = Array.from(
       new Set(
         recordsToDelete
@@ -1452,6 +1483,7 @@ export default function App() {
           .filter(Boolean)
       )
     );
+    safeSetLocalStorage('sekolahku_attendance_seeded', 'true');
     setAttendanceRecords((prev) => {
       const next = { ...prev };
       recordsToDelete.forEach((r) => {
@@ -1461,7 +1493,7 @@ export default function App() {
       saveStoredAttendance(next);
       return next;
     });
-    await deleteAttendanceRecordsFromFirestore(ids);
+    return await deleteAttendanceRecordsFromFirestore(ids);
   };
 
   const handleOpenAttendanceForDate = (dateStr: string) => {

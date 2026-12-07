@@ -46,6 +46,38 @@ import {
 export const TKA_QUESTIONS_COLLECTION = 'tka_questions';
 export const TKA_SUBMISSIONS_COLLECTION = 'tka_submissions';
 
+const withTkaFirestoreTimeout = async <T,>(
+  promise: Promise<T>,
+  ms: number,
+  fallback: T
+): Promise<T> => {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((resolve) => {
+        timer = setTimeout(() => resolve(fallback), ms);
+      }),
+    ]);
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+};
+
+const withTkaThrowTimeout = async <T,>(promise: Promise<T>, ms: number, label: string): Promise<T> => {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timeout`)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+};
+
 const normalizeStudentName = (name?: string): string =>
   String(name || '')
     .trim()
@@ -513,40 +545,70 @@ export async function saveTkaQuestionsBatchToFirestore(
         questions.map((q) => ensureTkaQuestionWithinFirestoreLimit(q))
       );
       const activeNpsn = getActiveSchoolNpsn();
-      const CHUNK_SIZE = 20;
-      for (let i = 0; i < sizeSafeQuestions.length; i += CHUNK_SIZE) {
-        const chunk = sizeSafeQuestions.slice(i, i + CHUNK_SIZE);
-        const batch = writeBatch(db);
-        const tenantDocs: Array<{ id: string; payload: Record<string, any> }> = [];
-        chunk.forEach((q, offset) => {
-          const orderIndex = startOrderIndex + i + offset;
-          const questionId = sanitizeQuestionId(q.id, orderIndex);
-          const docRef = doc(db, TKA_QUESTIONS_COLLECTION, questionId);
-          const cleanQuestion = stripUndefinedDeep({
-            ...q,
-            id: questionId,
-            orderIndex,
-            updatedAt: new Date().toISOString(),
-            serverTime: serverTimestamp(),
-          });
-          batch.set(docRef, cleanQuestion, { merge: true });
-          tenantDocs.push({ id: questionId, payload: cleanQuestion });
+      const MAX_DOCS_PER_BATCH = 120;
+      const MAX_BYTES_PER_BATCH = 1_600_000;
+      const nowIso = new Date().toISOString();
+
+      type PreparedChunk = Array<{ id: string; payload: Record<string, any> }>;
+      const preparedChunks: PreparedChunk[] = [];
+      let currentChunk: PreparedChunk = [];
+      let currentBytes = 0;
+
+      sizeSafeQuestions.forEach((q, idx) => {
+        const orderIndex = startOrderIndex + idx;
+        const questionId = sanitizeQuestionId(q.id, orderIndex);
+        const cleanQuestion = stripUndefinedDeep({
+          ...q,
+          id: questionId,
+          orderIndex,
+          updatedAt: nowIso,
+          serverTime: serverTimestamp(),
         });
-        await batch.commit();
-        try {
-          const tenantBatch = writeBatch(db);
-          tenantDocs.forEach((item) => {
-            tenantBatch.set(
-              doc(db, SCHOOLS_COLLECTION, activeNpsn, TKA_QUESTIONS_COLLECTION, item.id),
-              item.payload,
-              { merge: true }
-            );
-          });
-          await tenantBatch.commit();
-        } catch (tenantBatchErr) {
-          console.warn('Mirror batch soal TKA ke tenant warning:', tenantBatchErr);
+        const approxBytes = estimateJsonBytes(cleanQuestion) + 512;
+        if (
+          currentChunk.length > 0 &&
+          (currentChunk.length >= MAX_DOCS_PER_BATCH || currentBytes + approxBytes > MAX_BYTES_PER_BATCH)
+        ) {
+          preparedChunks.push(currentChunk);
+          currentChunk = [];
+          currentBytes = 0;
         }
+        currentChunk.push({ id: questionId, payload: cleanQuestion });
+        currentBytes += approxBytes;
+      });
+      if (currentChunk.length > 0) {
+        preparedChunks.push(currentChunk);
       }
+
+      const BATCH_CONCURRENCY = 3;
+      for (let i = 0; i < preparedChunks.length; i += BATCH_CONCURRENCY) {
+        const group = preparedChunks.slice(i, i + BATCH_CONCURRENCY);
+        await Promise.all(
+          group.map(async (items) => {
+            const batch = writeBatch(db);
+            const tenantBatch = writeBatch(db);
+            items.forEach((item) => {
+              batch.set(doc(db, TKA_QUESTIONS_COLLECTION, item.id), item.payload, { merge: true });
+              tenantBatch.set(
+                doc(db, SCHOOLS_COLLECTION, activeNpsn, TKA_QUESTIONS_COLLECTION, item.id),
+                item.payload,
+                { merge: true }
+              );
+            });
+            await Promise.all([
+              withTkaThrowTimeout(batch.commit(), 6000, 'Simpan Batch Soal TKA'),
+              withTkaFirestoreTimeout(
+                tenantBatch.commit().catch((tenantBatchErr) => {
+                  console.warn('Mirror batch soal TKA ke tenant warning:', tenantBatchErr);
+                }),
+                5000,
+                undefined
+              ),
+            ]);
+          })
+        );
+      }
+
       const existingAll = getStoredTKAQuestions();
       const mapById = new Map<string, TKAQuestion>();
       existingAll.forEach((q) => mapById.set(q.id, q));
@@ -562,11 +624,21 @@ export async function saveTkaQuestionsBatchToFirestore(
         }
       });
       const mergedAll = Array.from(mapById.values());
-      for (const pair of affectedPairs.values()) {
-        const bucketQs = mergedAll.filter(
-          (q) => q.jenisTka === pair.jenisTka && q.mapel === pair.mapel
+      const pairList = Array.from(affectedPairs.values());
+      const PAIR_CONCURRENCY = 4;
+      for (let i = 0; i < pairList.length; i += PAIR_CONCURRENCY) {
+        await Promise.all(
+          pairList.slice(i, i + PAIR_CONCURRENCY).map((pair) => {
+            const bucketQs = mergedAll.filter(
+              (q) => q.jenisTka === pair.jenisTka && q.mapel === pair.mapel
+            );
+            return withTkaFirestoreTimeout(
+              syncSeparatedTkaBucketToTenant(bucketQs, pair.jenisTka, pair.mapel),
+              6000,
+              false
+            );
+          })
         );
-        await syncSeparatedTkaBucketToTenant(bucketQs, pair.jenisTka, pair.mapel);
       }
     }
     safeSetLocalStorage('sekolahku_tka_questions_seeded', 'true');
@@ -985,8 +1057,8 @@ export function mergeTkaSubmissionLists(
 
 export async function saveTkaSubmissionToFirestore(submission: TKASubmissionItem): Promise<boolean> {
   guardReadOnlyFirestore('Simpan Hasil TKA');
-  const cleanBase = sanitizeSubmissionForStorage(submission);
-  const docId = cleanBase.id;
+  let activeSub = sanitizeSubmissionForStorage(submission) as TKASubmissionItem;
+  const docId = activeSub.id;
   try {
     const meta = getStoredExamResultsResetMeta();
     if (meta?.deletedTkaIds && docId in meta.deletedTkaIds) {
@@ -1001,18 +1073,47 @@ export async function saveTkaSubmissionToFirestore(submission: TKASubmissionItem
       });
     }
   } catch {}
-  enqueuePendingTkaSubmission(cleanBase as TKASubmissionItem);
-  const ok = await writeDocWithRetry(async () => {
-    const cleanPayload = Object.fromEntries(
+  enqueuePendingTkaSubmission(activeSub);
+
+  const buildPayload = (subItem: TKASubmissionItem): Record<string, any> => {
+    const rawScore = Number(subItem.skorTotal);
+    const safeTotal = Number.isFinite(rawScore) ? Math.max(0, Math.min(100, rawScore)) : 0;
+    return Object.fromEntries(
       Object.entries({
-        ...cleanBase,
+        ...subItem,
+        skorTotal: safeTotal,
         statusPengerjaan: 'selesai',
-        updatedAt: cleanBase.updatedAt || new Date().toISOString(),
+        updatedAt: subItem.updatedAt || new Date().toISOString(),
         serverTime: serverTimestamp(),
       }).filter(([, v]) => v !== undefined)
     );
-    await setDoc(doc(db, TKA_SUBMISSIONS_COLLECTION, docId), cleanPayload, { merge: true });
-  });
+  };
+
+  const docRef = doc(db, TKA_SUBMISSIONS_COLLECTION, docId);
+  const ok = await writeDocWithRetry(async () => {
+    try {
+      await setDoc(docRef, buildPayload(activeSub), { merge: true });
+    } catch (err: any) {
+      const errCode = String(err?.code || '').toLowerCase();
+      const errMsg = String(err?.message || '').toLowerCase();
+      if (errCode.includes('permission') || errMsg.includes('permission')) {
+        // Re-sync with remote lockedMapels if another device locked a mapel first
+        const snap = await withTkaFirestoreTimeout(getDoc(docRef).catch(() => null), 3500, null);
+        if (snap && snap.exists()) {
+          const remoteSub = { ...(snap.data() as TKASubmissionItem), id: snap.id };
+          const healed = mergeTwoTkaSubmissions(remoteSub, activeSub);
+          activeSub = sanitizeSubmissionForStorage(healed, docId) as TKASubmissionItem;
+          enqueuePendingTkaSubmission(activeSub);
+          runWithoutStorageSync(() => {
+            saveStoredTKASubmissions(mergeTkaSubmissionLists(getStoredTKASubmissions(), [activeSub]));
+          });
+          await setDoc(docRef, buildPayload(activeSub), { merge: true });
+          return;
+        }
+      }
+      throw err;
+    }
+  }, 5500);
 
   if (ok) {
     removePendingTkaSubmission(docId);
@@ -1046,25 +1147,43 @@ export async function savePeriodicTkaDraftToFirestore(params: {
   const docId = makeSubmissionDocId(stableStudentId, basePaket);
   try {
     const docRef = doc(db, TKA_SUBMISSIONS_COLLECTION, docId);
-    let existingCompleted = false;
+    const localMatches = [...getStoredTKASubmissions(), ...getPendingTkaSubmissions()].filter(
+      (s) =>
+        s.id === docId ||
+        ((s.studentId === stableStudentId || (params.student.nisn && s.nisn === params.student.nisn)) &&
+          (s.paket === basePaket || s.paketDasar === basePaket || extractBaseTkaPaket(s.paket) === basePaket))
+    );
+
+    let existingCompleted = localMatches.some(
+      (s) =>
+        s.statusPengerjaan === 'selesai' ||
+        s.isLocked === true ||
+        s.sumberNilai === 'UJIAN_TKA' ||
+        (Array.isArray(s.completedMapels) && s.completedMapels.length > 0)
+    );
     let existingAnswers: Record<string, any> = {};
-    try {
-      const snap = await Promise.race([
-        getDoc(docRef),
-        new Promise<null>((resolve) => setTimeout(() => resolve(null), 2000)),
-      ]);
-      if (snap && snap.exists()) {
-        const d = snap.data() as any;
-        existingCompleted =
-          d?.statusPengerjaan === 'selesai' ||
-          (Array.isArray(d?.completedMapels) && d.completedMapels.length > 0);
-        if (d?.answers && typeof d.answers === 'object') {
-          existingAnswers = d.answers;
-        }
+    localMatches.forEach((s) => {
+      if (s.answers && typeof s.answers === 'object') {
+        existingAnswers = { ...existingAnswers, ...s.answers };
       }
-    } catch {
-      // ignore read failure
+    });
+
+    const snap = await withTkaFirestoreTimeout(getDoc(docRef).catch(() => null), 2500, null);
+    if (snap && snap.exists()) {
+      const d = snap.data() as any;
+      if (
+        d?.statusPengerjaan === 'selesai' ||
+        d?.isLocked === true ||
+        d?.sumberNilai === 'UJIAN_TKA' ||
+        (Array.isArray(d?.completedMapels) && d.completedMapels.length > 0)
+      ) {
+        existingCompleted = true;
+      }
+      if (d?.answers && typeof d.answers === 'object') {
+        existingAnswers = { ...existingAnswers, ...d.answers };
+      }
     }
+
     const checkpointPayload: Record<string, any> = {
       id: docId,
       studentId: stableStudentId,
@@ -1084,7 +1203,11 @@ export async function savePeriodicTkaDraftToFirestore(params: {
     if (!existingCompleted) {
       checkpointPayload.statusPengerjaan = 'sedang_mengerjakan';
     }
-    await setDoc(docRef, checkpointPayload, { merge: true });
+    await withTkaFirestoreTimeout(
+      setDoc(docRef, checkpointPayload, { merge: true }).catch(() => undefined),
+      4000,
+      undefined
+    );
   } catch {
     // Checkpoint bersifat best-effort agar tidak mengganggu pengerjaan siswa
   }
@@ -1101,17 +1224,22 @@ export async function flushPendingTkaSubmissionsToFirestore(): Promise<number> {
       const basePaket = item.paketDasar || extractBaseTkaPaket(item.paket);
       const docId = makeSubmissionDocId(item.studentId, basePaket, item.id);
       let finalItem = item;
-      try {
-        const snap = await getDoc(doc(db, TKA_SUBMISSIONS_COLLECTION, docId));
-        if (snap.exists()) {
-          const remote = { ...(snap.data() as TKASubmissionItem), id: snap.id };
-          finalItem = mergeTwoTkaSubmissions(remote, item);
-        }
-      } catch {
-        // Proceed with local item if offline/read fails
+      const snap = await withTkaFirestoreTimeout(
+        getDoc(doc(db, TKA_SUBMISSIONS_COLLECTION, docId)).catch(() => null),
+        3500,
+        null
+      );
+      if (snap && snap.exists()) {
+        const remote = { ...(snap.data() as TKASubmissionItem), id: snap.id };
+        finalItem = mergeTwoTkaSubmissions(remote, item);
       }
       const ok = await saveTkaSubmissionToFirestore(finalItem);
-      if (ok) uploaded++;
+      if (ok) {
+        uploaded++;
+        runWithoutStorageSync(() => {
+          saveStoredTKASubmissions(mergeTkaSubmissionLists(getStoredTKASubmissions(), [finalItem]));
+        });
+      }
     } catch {
       // Keep remaining items in queue for next retry
     }
@@ -1261,24 +1389,6 @@ export async function replaceTkaSubmissionsInFirestore(
     return false;
   }
 }
-
-const withTkaFirestoreTimeout = async <T,>(
-  promise: Promise<T>,
-  ms: number,
-  fallback: T
-): Promise<T> => {
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<T>((resolve) => {
-        timer = setTimeout(() => resolve(fallback), ms);
-      }),
-    ]);
-  } finally {
-    if (timer !== null) clearTimeout(timer);
-  }
-};
 
 const commitTkaDeleteChunksParallel = async (ids: string[]): Promise<void> => {
   if (ids.length === 0) return;
@@ -1711,20 +1821,19 @@ export async function upsertTkaSubmissionAsync(params: UpsertTkaSubmissionParams
   const docId = makeSubmissionDocId(stableStudentId, basePaket);
 
   let remoteSub: TKASubmissionItem | null = null;
-  try {
-    const snapPromise = getDoc(doc(db, TKA_SUBMISSIONS_COLLECTION, docId));
-    const snap = await Promise.race([
-      snapPromise,
-      new Promise<null>((resolve) => setTimeout(() => resolve(null), 3000)),
-    ]);
-    if (snap && snap.exists()) {
-      remoteSub = { ...(snap.data() as TKASubmissionItem), id: snap.id };
-    }
-  } catch {
-    // Tetap lanjutkan pakai data lokal jika getDoc offline/timeout
+  const snap = await withTkaFirestoreTimeout(
+    getDoc(doc(db, TKA_SUBMISSIONS_COLLECTION, docId)).catch(() => null),
+    4500,
+    null
+  );
+  if (snap && snap.exists()) {
+    remoteSub = { ...(snap.data() as TKASubmissionItem), id: snap.id };
   }
 
-  const existingSubs = getStoredTKASubmissions();
+  const existingSubs = mergeTkaSubmissionLists(
+    getStoredTKASubmissions(),
+    getPendingTkaSubmissions()
+  );
   const { mergedSub, updatedList, lockedPracticeOnly, lockedScore } = buildMergedTkaSubmissionState(
     params,
     existingSubs,

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Award,
   Save,
@@ -136,8 +136,29 @@ export const PenilaianEkskulTab: React.FC<Props> = ({
   const [penilaianStore, setPenilaianStore] = useState<PenilaianEkskulStore>(() =>
     getStoredPenilaianEkskul(activeYear, activeSemester)
   );
+  const storeRef = useRef<PenilaianEkskulStore>(penilaianStore);
+  const dirtyTermRef = useRef<{ year: string; semester: string } | null>(null);
+  const autoSaveTimerRef = useRef<number | null>(null);
+
   useEffect(() => {
-    setPenilaianStore(getStoredPenilaianEkskul(activeYear, activeSemester));
+    const loaded = getStoredPenilaianEkskul(activeYear, activeSemester);
+    storeRef.current = loaded;
+    dirtyTermRef.current = null;
+    setPenilaianStore(loaded);
+    return () => {
+      if (autoSaveTimerRef.current !== null) {
+        window.clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+      if (dirtyTermRef.current) {
+        saveStoredPenilaianEkskul(
+          storeRef.current,
+          dirtyTermRef.current.year,
+          dirtyTermRef.current.semester
+        );
+        dirtyTermRef.current = null;
+      }
+    };
   }, [activeYear, activeSemester]);
   const [searchQuery, setSearchQuery] = useState('');
   const [classFilter, setClassFilter] = useState('all');
@@ -212,7 +233,17 @@ export const PenilaianEkskulTab: React.FC<Props> = ({
       [selectedEkskulId]: newGradeList,
     };
 
+    storeRef.current = newStore;
+    dirtyTermRef.current = { year: activeYear, semester: activeSemester };
     setPenilaianStore(newStore);
+    if (autoSaveTimerRef.current !== null) {
+      window.clearTimeout(autoSaveTimerRef.current);
+    }
+    autoSaveTimerRef.current = window.setTimeout(() => {
+      autoSaveTimerRef.current = null;
+      saveStoredPenilaianEkskul(storeRef.current, activeYear, activeSemester);
+      dirtyTermRef.current = null;
+    }, 500);
   };
 
   const handleRegenerateDeskripsi = (studentId: string, predikat: string, studentName: string) => {
@@ -231,6 +262,12 @@ export const PenilaianEkskulTab: React.FC<Props> = ({
       [selectedEkskulId]: completedGrades,
     };
 
+    if (autoSaveTimerRef.current !== null) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    dirtyTermRef.current = null;
+    storeRef.current = newStore;
     setPenilaianStore(newStore);
     saveStoredPenilaianEkskul(newStore, activeYear, activeSemester);
     const sanitizedForCloud = Object.fromEntries(
@@ -261,8 +298,11 @@ export const PenilaianEkskulTab: React.FC<Props> = ({
       [selectedEkskulId]: autoList,
     };
 
+    storeRef.current = newStore;
+    dirtyTermRef.current = null;
     setPenilaianStore(newStore);
-    showToast(`Seluruh siswa diisi ${predikat} beserta deskripsi otomatis! Klik 'Simpan Penilaian' untuk menyimpan permanen.`, 'success');
+    saveStoredPenilaianEkskul(newStore, activeYear, activeSemester);
+    showToast(`Seluruh siswa diisi ${predikat} & tersimpan! Klik 'Simpan Penilaian' untuk sinkron penuh ke cloud.`, 'success');
   };
 
   const handleExportExcel = () => {

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Edit3,
   PlusCircle,
@@ -36,6 +36,12 @@ import {
 } from '../../utils/storage';
 import { syncAllLocalToCloud } from '../../utils/cloudSync';
 import { deleteSingleCbtResultFromFirestore } from '../../utils/cbtResultFirestore';
+import {
+  fetchAssessmentFromFirestore,
+  mergeAssessmentData,
+  saveAssessmentToFirestore,
+  subscribeToAssessmentDoc,
+} from '../../utils/assessmentFirestore';
 
 interface Props {
   subjects: Subject[];
@@ -96,7 +102,22 @@ export const PenilaianTab: React.FC<Props> = ({
   const [sortByRank, setSortByRank] = useState<boolean>(false);
 
   // Assessment data: { [studentId]: { sumatif: { [asIdx]: number }, remedial: { [asIdx]: number }, asts: number, asas: number } }
-  const [grades, setGrades] = useState<AssessmentData>({});
+  const [grades, setGrades] = useState<AssessmentData>(() => getStoredAssessments(assessmentKey));
+  const [isSavingGrades, setIsSavingGrades] = useState<boolean>(false);
+  const gradesRef = useRef<AssessmentData>(grades);
+  const assessmentKeyRef = useRef<string>(assessmentKey);
+  const dirtyAssessmentKeyRef = useRef<string | null>(null);
+  const autoSaveTimerRef = useRef<number | null>(null);
+
+  const flushPendingGradeEdit = (targetKey: string, data: AssessmentData) => {
+    if (autoSaveTimerRef.current !== null) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    saveStoredAssessments(targetKey, data);
+    dirtyAssessmentKeyRef.current = null;
+    void saveAssessmentToFirestore(targetKey, data, 'guru');
+  };
 
   // Filter students by active class
   // If subject is religion-specific (e.g. PAIBP for Islam, PAKBP for Kristen), filter to students of that religion or list all with note
@@ -108,12 +129,65 @@ export const PenilaianTab: React.FC<Props> = ({
     return true;
   });
 
-  // Load count and grades when subject/class/year/semester changes
+  // Load count and grades when subject/class/year/semester changes + subscribe to Firestore assessments
   useEffect(() => {
+    const prevKey = assessmentKeyRef.current;
+    if (prevKey && prevKey !== assessmentKey && dirtyAssessmentKeyRef.current === prevKey) {
+      flushPendingGradeEdit(prevKey, gradesRef.current);
+    }
+
+    assessmentKeyRef.current = assessmentKey;
     const count = getAssessmentCount(assessmentKey);
     setAsCountState(count);
-    const data = getStoredAssessments(assessmentKey);
-    setGrades(data);
+    const localData = getStoredAssessments(assessmentKey);
+    gradesRef.current = localData;
+    setGrades(localData);
+
+    let active = true;
+    void fetchAssessmentFromFirestore(assessmentKey).then((cloudData) => {
+      if (!active || !cloudData || assessmentKeyRef.current !== assessmentKey) return;
+      if (dirtyAssessmentKeyRef.current === assessmentKey) {
+        const merged = mergeAssessmentData(cloudData, gradesRef.current);
+        gradesRef.current = merged;
+        setGrades(merged);
+      } else {
+        const merged = mergeAssessmentData(getStoredAssessments(assessmentKey), cloudData);
+        gradesRef.current = merged;
+        setGrades(merged);
+        saveStoredAssessments(assessmentKey, merged);
+      }
+    });
+
+    const unsubDoc = subscribeToAssessmentDoc(assessmentKey, (cloudMerged) => {
+      if (!active || assessmentKeyRef.current !== assessmentKey) return;
+      if (dirtyAssessmentKeyRef.current === assessmentKey) {
+        const merged = mergeAssessmentData(cloudMerged, gradesRef.current);
+        gradesRef.current = merged;
+        setGrades(merged);
+      } else {
+        gradesRef.current = cloudMerged;
+        setGrades(cloudMerged);
+      }
+    });
+
+    const handleCloudSync = () => {
+      if (!active || assessmentKeyRef.current !== assessmentKey) return;
+      if (dirtyAssessmentKeyRef.current === assessmentKey) return;
+      const syncedData = getStoredAssessments(assessmentKey);
+      gradesRef.current = syncedData;
+      setGrades(syncedData);
+      setAsCountState(getAssessmentCount(assessmentKey));
+    };
+    window.addEventListener('sekolahku-cloud-sync-updated', handleCloudSync);
+
+    return () => {
+      active = false;
+      unsubDoc();
+      window.removeEventListener('sekolahku-cloud-sync-updated', handleCloudSync);
+      if (dirtyAssessmentKeyRef.current === assessmentKey) {
+        flushPendingGradeEdit(assessmentKey, gradesRef.current);
+      }
+    };
   }, [assessmentKey]);
 
   // Handler for adding an assessment column
@@ -136,13 +210,14 @@ export const PenilaianTab: React.FC<Props> = ({
     showToast(`Asesmen Sumatif dikurangi menjadi ${nextCount} asesmen`, 'success');
   };
 
-  // Handler for grade changes
+  // Handler for grade changes (auto-saves locally & to Firestore after short debounce)
   const handleGradeChange = (
     studentId: string,
     field: 'sumatif' | 'remedial' | 'asts' | 'asas',
     value: number,
     asIndex?: number
   ) => {
+    const currentKey = assessmentKey;
     setGrades((prev) => {
       const studentGrade = prev[studentId] || {
         sumatif: {},
@@ -151,8 +226,9 @@ export const PenilaianTab: React.FC<Props> = ({
         asas: 0,
       };
 
+      let nextGrades = prev;
       if (field === 'sumatif' && asIndex !== undefined) {
-        return {
+        nextGrades = {
           ...prev,
           [studentId]: {
             ...studentGrade,
@@ -163,7 +239,7 @@ export const PenilaianTab: React.FC<Props> = ({
           },
         };
       } else if (field === 'remedial' && asIndex !== undefined) {
-        return {
+        nextGrades = {
           ...prev,
           [studentId]: {
             ...studentGrade,
@@ -174,7 +250,7 @@ export const PenilaianTab: React.FC<Props> = ({
           },
         };
       } else if (field === 'asts') {
-        return {
+        nextGrades = {
           ...prev,
           [studentId]: {
             ...studentGrade,
@@ -182,7 +258,7 @@ export const PenilaianTab: React.FC<Props> = ({
           },
         };
       } else if (field === 'asas') {
-        return {
+        nextGrades = {
           ...prev,
           [studentId]: {
             ...studentGrade,
@@ -191,7 +267,21 @@ export const PenilaianTab: React.FC<Props> = ({
         };
       }
 
-      return prev;
+      if (nextGrades !== prev) {
+        gradesRef.current = nextGrades;
+        dirtyAssessmentKeyRef.current = currentKey;
+        if (autoSaveTimerRef.current !== null) {
+          window.clearTimeout(autoSaveTimerRef.current);
+        }
+        autoSaveTimerRef.current = window.setTimeout(() => {
+          autoSaveTimerRef.current = null;
+          if (dirtyAssessmentKeyRef.current === currentKey) {
+            flushPendingGradeEdit(currentKey, gradesRef.current);
+          }
+        }, 550);
+      }
+
+      return nextGrades;
     });
   };
 
@@ -214,8 +304,15 @@ export const PenilaianTab: React.FC<Props> = ({
     currentClassStudents.forEach((s) => {
       cleared[s.id] = { sumatif: {}, remedial: {}, asts: 0, asas: 0 };
     });
+    gradesRef.current = cleared;
+    dirtyAssessmentKeyRef.current = null;
+    if (autoSaveTimerRef.current !== null) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
     setGrades(cleared);
     saveStoredAssessments(assessmentKey, cleared);
+    void saveAssessmentToFirestore(assessmentKey, cleared, 'guru');
     clearCBTResultsFromStorage({
       scope: 'all',
       targetMapel: selectedSubject?.name,
@@ -252,8 +349,11 @@ export const PenilaianTab: React.FC<Props> = ({
         updated[s.id].asas = 0;
       }
     });
+    gradesRef.current = updated;
+    dirtyAssessmentKeyRef.current = null;
     setGrades(updated);
     saveStoredAssessments(assessmentKey, updated);
+    void saveAssessmentToFirestore(assessmentKey, updated, 'guru');
     showToast(`Nilai kolom ${selectedColumnToDelete} berhasil dihapus untuk seluruh siswa!`, 'success');
     setIsDeleteModalOpen(false);
   };
@@ -266,8 +366,11 @@ export const PenilaianTab: React.FC<Props> = ({
         updated[s.id].remedial = {};
       }
     });
+    gradesRef.current = updated;
+    dirtyAssessmentKeyRef.current = null;
     setGrades(updated);
     saveStoredAssessments(assessmentKey, updated);
+    void saveAssessmentToFirestore(assessmentKey, updated, 'guru');
     showToast(`Seluruh nilai remedial ${selectedSubject?.name} berhasil dikosongkan!`, 'success');
     setIsDeleteModalOpen(false);
   };
@@ -277,19 +380,37 @@ export const PenilaianTab: React.FC<Props> = ({
     if (confirm(`Kosongkan / hapus seluruh nilai untuk ${studentName}?`)) {
       const updated = { ...grades };
       updated[studentId] = { sumatif: {}, remedial: {}, asts: 0, asas: 0 };
+      gradesRef.current = updated;
+      dirtyAssessmentKeyRef.current = null;
       setGrades(updated);
       saveStoredAssessments(assessmentKey, updated);
+      void saveAssessmentToFirestore(assessmentKey, updated, 'guru');
       showToast(`Nilai ${studentName} berhasil dikosongkan!`, 'success');
     }
   };
 
   // Save all grades
-  const handleSaveGrades = () => {
-    saveStoredAssessments(assessmentKey, grades);
-    showToast(
-      `Seluruh Nilai Sumatif (AS1-AS${asCount}), Remedial, ASTS & ASAS untuk ${selectedSubject?.name} berhasil disimpan!`,
-      'success'
-    );
+  const handleSaveGrades = async () => {
+    if (autoSaveTimerRef.current !== null) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    const latestGrades = gradesRef.current;
+    dirtyAssessmentKeyRef.current = null;
+    saveStoredAssessments(assessmentKey, latestGrades);
+    setIsSavingGrades(true);
+    try {
+      const cloudOk = await saveAssessmentToFirestore(assessmentKey, latestGrades, 'guru');
+      syncAllLocalToCloud('guru').catch(() => {});
+      showToast(
+        cloudOk
+          ? `Seluruh Nilai Sumatif (AS1-AS${asCount}), Remedial, ASTS & ASAS untuk ${selectedSubject?.name} tersimpan & tersinkron ke Cloud!`
+          : `Seluruh Nilai ${selectedSubject?.name} tersimpan di perangkat & masuk antrean sinkronisasi Cloud.`,
+        'success'
+      );
+    } finally {
+      setIsSavingGrades(false);
+    }
   };
 
   // Calculate Average AS, and Final Grade (NA Rapor)
@@ -487,8 +608,11 @@ export const PenilaianTab: React.FC<Props> = ({
           }
         });
 
+        gradesRef.current = updatedGrades;
+        dirtyAssessmentKeyRef.current = null;
         setGrades(updatedGrades);
         saveStoredAssessments(assessmentKey, updatedGrades);
+        void saveAssessmentToFirestore(assessmentKey, updatedGrades, 'guru');
         showToast('Berhasil mengimpor nilai dari file Excel!', 'success');
       } catch (err) {
         console.error('Import error:', err);
@@ -549,9 +673,10 @@ export const PenilaianTab: React.FC<Props> = ({
             <button
               type="button"
               onClick={handleSaveGrades}
-              className="bg-rose-600 hover:bg-rose-700 text-white font-display font-black px-5 py-2.5 rounded-2xl text-xs shadow-md shadow-rose-500/20 flex items-center gap-2 transition cursor-pointer"
+              disabled={isSavingGrades}
+              className="bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white font-display font-black px-5 py-2.5 rounded-2xl text-xs shadow-md shadow-rose-500/20 flex items-center gap-2 transition cursor-pointer"
             >
-              <Save className="w-4 h-4" /> Simpan Nilai
+              <Save className="w-4 h-4" /> {isSavingGrades ? 'Menyimpan...' : 'Simpan Nilai'}
             </button>
           </div>
         </div>

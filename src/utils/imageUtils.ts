@@ -111,7 +111,17 @@ export async function compressDataUrlImage(
     maxWidth = 720,
     maxHeight = 540,
     quality = 0.65,
+    skipThresholdBytes = 95 * 1024,
   } = options;
+
+  const isWebFriendlyMime =
+    dataUrl.startsWith('data:image/jpeg') ||
+    dataUrl.startsWith('data:image/webp') ||
+    dataUrl.startsWith('data:image/png');
+  const maxBase64Chars = Math.ceil((skipThresholdBytes * 4) / 3) + 64;
+  if (isWebFriendlyMime && dataUrl.length <= maxBase64Chars) {
+    return dataUrl;
+  }
 
   try {
     const img = await loadImageElement(dataUrl);

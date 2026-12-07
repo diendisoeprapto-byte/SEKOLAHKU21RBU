@@ -2129,6 +2129,51 @@ export async function parseTkaQuestionsFromDocx(
       }
     }
 
+    // Pre-resolve & compress all referenced embedded images in parallel batches
+    const uniqueZipPaths = new Set<string>();
+    for (const el of elements) {
+      if (el.kind === 'paragraph' && el.paragraph) {
+        for (const rId of el.paragraph.imageRelIds) {
+          const zp = relTargetById.get(rId);
+          if (zp) uniqueZipPaths.add(zp);
+        }
+      } else if (el.kind === 'table' && el.tableRows) {
+        for (const row of el.tableRows) {
+          for (const cell of row) {
+            for (const rId of cell.imageRelIds) {
+              const zp = relTargetById.get(rId);
+              if (zp) uniqueZipPaths.add(zp);
+            }
+          }
+        }
+      }
+    }
+    const zipPathsToPreload = Array.from(uniqueZipPaths).filter((zp) => !mediaCache.has(zp));
+    const MEDIA_CONCURRENCY = 6;
+    for (let i = 0; i < zipPathsToPreload.length; i += MEDIA_CONCURRENCY) {
+      const batchPaths = zipPathsToPreload.slice(i, i + MEDIA_CONCURRENCY);
+      await Promise.all(
+        batchPaths.map(async (zipPath) => {
+          const mediaEntry = zip.file(zipPath);
+          if (!mediaEntry) return;
+          try {
+            const base64 = await mediaEntry.async('base64');
+            const mime = getMimeFromFilename(zipPath);
+            const rawDataUrl = `data:${mime};base64,${base64}`;
+            const compressed = await compressDataUrlImage(rawDataUrl, {
+              maxWidth: 840,
+              maxHeight: 640,
+              quality: 0.72,
+            });
+            mediaCache.set(zipPath, compressed);
+            extractedImagesCount++;
+          } catch {
+            // ignore unreadable media entry
+          }
+        })
+      );
+    }
+
     // Collect items from tag blocks + tables
     const collectedItems: TkaDocxParsedItem[] = [];
     const activeLines: Array<{ text: string; images: string[] }> = [];
