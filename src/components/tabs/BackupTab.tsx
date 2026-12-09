@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React from 'react';
 import {
   Database,
   Upload,
@@ -110,32 +110,32 @@ export const BackupTab: React.FC<Props> = ({
   onNavigateTab,
   onToggleThemeMode,
 }) => {
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const [isSyncing, setIsSyncing] = useState(false);
-  const [isSyncingAccounts, setIsSyncingAccounts] = useState(false);
-  const [isPulling, setIsPulling] = useState(false);
-  const [isRestoringFile, setIsRestoringFile] = useState(false);
-  const [dragPhotoSlot, setDragPhotoSlot] = useState<'kemendikbud' | 'sekolah' | 'admin' | null>(null);
-  const [cloudStatus, setCloudStatus] = useState<'connecting' | 'online' | 'error'>('connecting');
-  const [cloudBackupMeta, setCloudBackupMeta] = useState<CloudBackupDocMeta | null>(null);
-  const [cloudSyncMeta, setCloudSyncMeta] = useState<CloudSyncPayload | null>(null);
-  const [lastRestoreSummary, setLastRestoreSummary] = useState<string>('');
-  const [confirmResetAdminPass, setConfirmResetAdminPass] = useState(false);
-  const [isDapodikModalOpen, setIsDapodikModalOpen] = useState(false);
+  const fileInputRef = React.useRef<HTMLInputElement>(null);
+  const [isSyncing, setIsSyncing] = React.useState(false);
+  const [isSyncingAccounts, setIsSyncingAccounts] = React.useState(false);
+  const [isPulling, setIsPulling] = React.useState(false);
+  const [isRestoringFile, setIsRestoringFile] = React.useState(false);
+  const [dragPhotoSlot, setDragPhotoSlot] = React.useState<'kemendikbud' | 'sekolah' | 'admin' | null>(null);
+  const [cloudStatus, setCloudStatus] = React.useState<'connecting' | 'online' | 'error'>('connecting');
+  const [cloudBackupMeta, setCloudBackupMeta] = React.useState<CloudBackupDocMeta | null>(null);
+  const [cloudSyncMeta, setCloudSyncMeta] = React.useState<CloudSyncPayload | null>(null);
+  const [lastRestoreSummary, setLastRestoreSummary] = React.useState<string>('');
+  const [confirmResetAdminPass, setConfirmResetAdminPass] = React.useState(false);
+  const [isDapodikModalOpen, setIsDapodikModalOpen] = React.useState(false);
 
   // Pemulihan Data & Log Riwayat Penghapusan TKA / CBT
-  const [deletionLogs, setDeletionLogs] = useState<ExamDeletionLogEntry[]>(() =>
+  const [deletionLogs, setDeletionLogs] = React.useState<ExamDeletionLogEntry[]>(() =>
     getStoredExamDeletionLog()
   );
-  const [recoveryStudentIdInput, setRecoveryStudentIdInput] = useState<string>('');
-  const [recoveryCategory, setRecoveryCategory] = useState<'all' | 'tka' | 'cbt'>('all');
-  const [isRecoveringById, setIsRecoveringById] = useState<boolean>(false);
-  const [isSyncingDeletionLog, setIsSyncingDeletionLog] = useState<boolean>(false);
-  const [restoringLogId, setRestoringLogId] = useState<string | null>(null);
-  const [recoveryFeedbackBanner, setRecoveryFeedbackBanner] = useState<string>('');
-  const [logSearchQuery, setLogSearchQuery] = useState<string>('');
-  const [logCategoryFilter, setLogCategoryFilter] = useState<'all' | 'tka' | 'cbt'>('all');
-  const [logStatusFilter, setLogStatusFilter] = useState<'all' | 'pending' | 'restored'>('all');
+  const [recoveryStudentIdInput, setRecoveryStudentIdInput] = React.useState<string>('');
+  const [recoveryCategory, setRecoveryCategory] = React.useState<'all' | 'tka' | 'cbt'>('all');
+  const [isRecoveringById, setIsRecoveringById] = React.useState<boolean>(false);
+  const [isSyncingDeletionLog, setIsSyncingDeletionLog] = React.useState<boolean>(false);
+  const [restoringLogId, setRestoringLogId] = React.useState<string | null>(null);
+  const [recoveryFeedbackBanner, setRecoveryFeedbackBanner] = React.useState<string>('');
+  const [logSearchQuery, setLogSearchQuery] = React.useState<string>('');
+  const [logCategoryFilter, setLogCategoryFilter] = React.useState<'all' | 'tka' | 'cbt'>('all');
+  const [logStatusFilter, setLogStatusFilter] = React.useState<'all' | 'pending' | 'restored'>('all');
 
   const activeStudentsList = React.useMemo(() => {
     const list = propStudents && propStudents.length > 0 ? propStudents : getStoredStudents();
@@ -147,7 +147,7 @@ export const BackupTab: React.FC<Props> = ({
   }, [propStudents]);
 
   // Realtime listeners (onSnapshot) for backups/latest & school_data/primary_data
-  useEffect(() => {
+  React.useEffect(() => {
     const refreshLogs = () => {
       setDeletionLogs(getStoredExamDeletionLog());
     };
