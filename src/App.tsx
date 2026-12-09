@@ -212,6 +212,7 @@ const CatatanWaliTab = lazyNamed(() => import('./components/tabs/CatatanWaliTab'
 const LegerAnalisisTab = lazyNamed(() => import('./components/tabs/LegerAnalisisTab'), 'LegerAnalisisTab');
 const CBTTab = lazyNamed(() => import('./components/tabs/CBTTab'), 'CBTTab');
 const ERaporTab = lazyNamed(() => import('./components/tabs/ERaporTab'), 'ERaporTab');
+const BukuIndukTab = lazyNamed(() => import('./components/tabs/BukuIndukTab'), 'BukuIndukTab');
 const BackupTab = lazyNamed(() => import('./components/tabs/BackupTab'), 'BackupTab');
 const TKATabs = lazyNamed(() => import('./components/tabs/TKATabs'), 'TKATabs');
 const DashboardKebiasaanTab = lazyNamed(() => import('./components/tabs/DashboardKebiasaanTab'), 'DashboardKebiasaanTab');
@@ -228,9 +229,18 @@ const SarahStudentWidget = lazyNamed(() => import('./components/SarahStudentWidg
 const StudentDashboard = lazyNamed(() => import('./components/StudentDashboard'), 'StudentDashboard');
 
 const TabLoadingFallback: React.FC = () => (
-  <div className="bg-white/90 dark:bg-slate-900/80 rounded-3xl border border-slate-200/80 dark:border-slate-800 p-8 shadow-sm flex flex-col items-center justify-center gap-3 min-h-[240px]">
-    <div className="w-8 h-8 rounded-full border-3 border-rose-200 border-t-rose-600 animate-spin" />
-    <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">Memuat modul...</span>
+  <div className="bg-white/95 dark:bg-slate-900/85 rounded-3xl border border-slate-200/80 dark:border-slate-800 p-6 shadow-sm space-y-4 animate-pulse">
+    <div className="flex items-center gap-3">
+      <div className="w-7 h-7 rounded-full border-3 border-rose-200 border-t-rose-600 animate-spin shrink-0" />
+      <div className="h-4 w-52 bg-slate-200 dark:bg-slate-700 rounded-lg" />
+      <span className="ml-auto text-xs font-bold text-slate-500 dark:text-slate-400">Memuat modul aktif...</span>
+    </div>
+    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+      <div className="h-20 bg-slate-100 dark:bg-slate-800 rounded-2xl" />
+      <div className="h-20 bg-slate-100 dark:bg-slate-800 rounded-2xl" />
+      <div className="h-20 bg-slate-100 dark:bg-slate-800 rounded-2xl" />
+    </div>
+    <div className="h-36 bg-slate-100 dark:bg-slate-800 rounded-2xl" />
   </div>
 );
 
@@ -830,55 +840,6 @@ export default function App() {
       }
     });
 
-    // Realtime listener langsung untuk koleksi 'attendance' di Firestore (single source of truth)
-    const unsubAttendance = subscribeToAttendanceCollection(
-      async (firestoreAttendance, meta) => {
-        await idbHydrationPromise;
-        if (!isMounted) return;
-        const alreadySeeded = localStorage.getItem('sekolahku_attendance_seeded') === 'true';
-        const overlaidAttendance = applyPendingAttendanceOverlay(firestoreAttendance);
-        const recordList = Object.values(overlaidAttendance);
-
-        if (recordList.length > 0) {
-          attendanceCollectionLoadedRef.current = true;
-          markLargeCollectionHydratedFromCloud('sekolahku_attendance_records');
-          safeSetLocalStorage('sekolahku_attendance_seeded', 'true');
-          setAttendanceRecords(overlaidAttendance);
-          saveStoredAttendance(overlaidAttendance);
-          if (hasPendingAttendanceChanges()) {
-            flushPendingAttendanceToFirestore().catch(() => {});
-          }
-        } else if (!attendanceCollectionLoadedRef.current && !alreadySeeded) {
-          attendanceCollectionLoadedRef.current = true;
-          safeSetLocalStorage('sekolahku_attendance_seeded', 'true');
-          const localAtt = applyPendingAttendanceOverlay(getStoredAttendance());
-          const localList = Object.values(localAtt);
-          if (localList.length > 0) {
-            setAttendanceRecords(localAtt);
-            saveStoredAttendance(localAtt);
-            saveBatchAttendanceToFirestore(localList).catch((err) =>
-              console.warn('Initial attendance seed warning:', err)
-            );
-          }
-        } else if (meta?.fromCache) {
-          // Jangan hapus data kehadiran lokal apabila snapshot kosong baru berasal dari cache offline
-          const localAtt = applyPendingAttendanceOverlay(getStoredAttendance());
-          if (Object.keys(localAtt).length > 0) {
-            setAttendanceRecords(localAtt);
-          }
-        } else {
-          attendanceCollectionLoadedRef.current = true;
-          markLargeCollectionHydratedFromCloud('sekolahku_attendance_records');
-          const finalEmptyOverlay = applyPendingAttendanceOverlay({});
-          setAttendanceRecords(finalEmptyOverlay);
-          saveStoredAttendance(finalEmptyOverlay);
-        }
-      },
-      (err) => {
-        console.warn('Attendance listener warning:', err);
-      }
-    );
-
     // Realtime listener langsung untuk Kaldik (settings/kaldik_days)
     const unsubKaldik = subscribeToKaldikDoc((firestoreKaldik) => {
       if (firestoreKaldik.length > 0) {
@@ -887,207 +848,6 @@ export default function App() {
         saveStoredKaldik(firestoreKaldik);
       }
     });
-
-    // Realtime listener langsung untuk koleksi 'tka_questions' di Firestore (single source of truth Bank Soal TKA)
-    const unsubTkaQuestions = subscribeToTkaQuestionsCollection(
-      async (firestoreTkaQuestions) => {
-        await idbHydrationPromise;
-        if (!isMounted) return;
-        const alreadySeeded = localStorage.getItem('sekolahku_tka_questions_seeded') === 'true';
-        const isStaffUser = Boolean(activeUserRef.current && activeUserRef.current.role !== 'siswa');
-
-        if (firestoreTkaQuestions.length > 0) {
-          tkaQuestionsCollectionLoadedRef.current = true;
-          markLargeCollectionHydratedFromCloud('sekolahku_tka_questions');
-          safeSetLocalStorage('sekolahku_tka_questions_seeded', 'true');
-          const storedPayload = isStaffUser
-            ? firestoreTkaQuestions
-            : firestoreTkaQuestions.map((q) => stripAnswerKeysFromQuestion(q));
-          const nextSig = `${isStaffUser ? 'staff' : 'stu'}:${buildExamCollectionSignature(storedPayload)}`;
-          if (lastTkaQuestionsSigRef.current !== nextSig) {
-            lastTkaQuestionsSigRef.current = nextSig;
-            runWithoutStorageSync(() => {
-              saveStoredTKAQuestions(storedPayload);
-            });
-          }
-        } else if (!tkaQuestionsCollectionLoadedRef.current && !alreadySeeded && isStaffUser) {
-          const hasStoredLocal = hasStoredTKAQuestionsLocal();
-          if (hasStoredLocal) {
-            const localQuestions = getStoredTKAQuestions();
-            if (localQuestions.length > 0) {
-              tkaQuestionsCollectionLoadedRef.current = true;
-              safeSetLocalStorage('sekolahku_tka_questions_seeded', 'true');
-              saveTkaQuestionsBatchToFirestore(localQuestions).catch((err) =>
-                console.warn('Initial TKA questions seed warning:', err)
-              );
-            }
-          }
-        } else {
-          tkaQuestionsCollectionLoadedRef.current = true;
-          markLargeCollectionHydratedFromCloud('sekolahku_tka_questions');
-          runWithoutStorageSync(() => {
-            saveStoredTKAQuestions([]);
-          });
-        }
-      },
-      (err) => {
-        console.warn('TKA questions listener warning:', err);
-      }
-    );
-
-    // Realtime listener langsung untuk koleksi 'tka_submissions' (Analisis & Rekap Hasil TKA real-time lintas perangkat)
-    let tkaEmptyReconcileAttempted = false;
-    const unsubTkaSubmissions = subscribeToTkaSubmissionsCollection(
-      async (firestoreSubs) => {
-        await idbHydrationPromise;
-        if (!isMounted) return;
-        const resetMeta = getStoredExamResultsResetMeta();
-        const tkaClearedAt = Number(resetMeta?.tkaClearedAt || 0);
-        const deletedTkaIds = resetMeta?.deletedTkaIds || {};
-
-        const isNotResetDeleted = (item: { id?: string; updatedAt?: string }) => {
-          const ts = item.updatedAt ? Date.parse(item.updatedAt) : 0;
-          const safeTs = Number.isFinite(ts) ? ts : 0;
-          if (tkaClearedAt > 0 && safeTs <= tkaClearedAt) return false;
-          const delTs = item.id ? Number(deletedTkaIds[item.id] || 0) : 0;
-          if (delTs > 0 && safeTs <= delTs) return false;
-          return true;
-        };
-
-        const validFirestoreSubs = firestoreSubs.filter(isNotResetDeleted);
-        const validPending = getPendingTkaSubmissions().filter(isNotResetDeleted);
-        const mergedSubs = mergeTkaSubmissionLists(validFirestoreSubs, validPending);
-
-        const liveStudentList = studentsCollectionLoadedRef.current ? getStoredStudents() : [];
-        const alignedMerged =
-          liveStudentList.length > 0
-            ? alignTkaSubmissionsWithStudents(mergedSubs, liveStudentList).alignedSubmissions
-            : mergedSubs;
-
-        if (alignedMerged.length > 0) {
-          tkaSubmissionsCollectionLoadedRef.current = true;
-          markLargeCollectionHydratedFromCloud('sekolahku_tka_submissions');
-          safeSetLocalStorage('sekolahku_tka_submissions_seeded', 'true');
-          runWithoutStorageSync(() => {
-            saveStoredTKASubmissions(alignedMerged);
-          });
-          if (validPending.length > 0) {
-            flushPendingTkaSubmissionsToFirestore().catch(() => {});
-          }
-          return;
-        }
-
-        // Jangan hapus data lokal apabila user tidak melakukan Kosongkan Data TKA secara eksplisit
-        const localSubs = getStoredTKASubmissions().filter(isNotResetDeleted);
-        const alignedLocal =
-          liveStudentList.length > 0 && localSubs.length > 0
-            ? alignTkaSubmissionsWithStudents(localSubs, liveStudentList).alignedSubmissions
-            : localSubs;
-
-        if (alignedLocal.length > 0) {
-          tkaSubmissionsCollectionLoadedRef.current = true;
-          markLargeCollectionHydratedFromCloud('sekolahku_tka_submissions');
-          safeSetLocalStorage('sekolahku_tka_submissions_seeded', 'true');
-          runWithoutStorageSync(() => {
-            saveStoredTKASubmissions(alignedLocal);
-          });
-          if (activeUserRef.current?.role !== 'siswa') {
-            saveTkaSubmissionsBatchToFirestore(alignedLocal).catch((err) =>
-              console.warn('TKA submissions restore sync warning:', err)
-            );
-          }
-          return;
-        }
-
-        if (!tkaEmptyReconcileAttempted) {
-          tkaEmptyReconcileAttempted = true;
-          try {
-            const rec = await reconcileTkaFromCloudBackup();
-            if (rec.syncedCount > 0) {
-              tkaSubmissionsCollectionLoadedRef.current = true;
-              markLargeCollectionHydratedFromCloud('sekolahku_tka_submissions');
-              return;
-            }
-          } catch {}
-          if (studentsCollectionLoadedRef.current) {
-            reconcileAndSyncLocalTkaSubmissions(getStoredStudents()).catch(() => {});
-          }
-        }
-
-        tkaSubmissionsCollectionLoadedRef.current = true;
-        markLargeCollectionHydratedFromCloud('sekolahku_tka_submissions');
-        safeSetLocalStorage('sekolahku_tka_submissions_seeded', 'true');
-        if (tkaClearedAt > 0 || firestoreSubs.length === 0) {
-          runWithoutStorageSync(() => {
-            saveStoredTKASubmissions([]);
-          });
-        }
-      },
-      (err) => {
-        console.warn('TKA submissions listener warning:', err);
-      }
-    );
-
-    // Realtime listener langsung untuk koleksi 'cbt_exams' di Firestore (single source of truth Paket Soal CBT)
-    const unsubCbtExams = subscribeToCbtExamsCollection(
-      async (firestoreCbtExams) => {
-        await idbHydrationPromise;
-        if (!isMounted) return;
-        const alreadySeeded = localStorage.getItem('sekolahku_cbt_exams_seeded') === 'true';
-        const isStaffUser = Boolean(activeUserRef.current && activeUserRef.current.role !== 'siswa');
-
-        if (firestoreCbtExams.length > 0) {
-          cbtExamsCollectionLoadedRef.current = true;
-          markLargeCollectionHydratedFromCloud('sekolahku_cbt_exams');
-          safeSetLocalStorage('sekolahku_cbt_exams_seeded', 'true');
-          const storedPayload = isStaffUser
-            ? firestoreCbtExams
-            : firestoreCbtExams.map((ex) => stripAnswerKeysFromCbtExam(ex));
-          const nextSig = `${isStaffUser ? 'staff' : 'stu'}:${buildExamCollectionSignature(storedPayload)}`;
-          if (lastCbtExamsSigRef.current !== nextSig) {
-            lastCbtExamsSigRef.current = nextSig;
-            runWithoutStorageSync(() => {
-              saveStoredCBTExams(storedPayload);
-            });
-          }
-        } else if (!cbtExamsCollectionLoadedRef.current && !alreadySeeded && isStaffUser) {
-          const hasStoredLocal = hasStoredCBTExamsLocal();
-          if (hasStoredLocal) {
-            const localExams = getStoredCBTExams();
-            if (localExams.length > 0) {
-              cbtExamsCollectionLoadedRef.current = true;
-              safeSetLocalStorage('sekolahku_cbt_exams_seeded', 'true');
-              saveCbtExamsBatchToFirestore(localExams).catch((err) =>
-                console.warn('Initial CBT exams seed warning:', err)
-              );
-            }
-          }
-        } else {
-          cbtExamsCollectionLoadedRef.current = true;
-          markLargeCollectionHydratedFromCloud('sekolahku_cbt_exams');
-          runWithoutStorageSync(() => {
-            saveStoredCBTExams([]);
-          });
-        }
-      },
-      (err) => {
-        console.warn('CBT exams listener warning:', err);
-      }
-    );
-
-    // Realtime listener langsung untuk koleksi 'cbt_results' (hasil ujian CBT terisolasi per siswa)
-    const unsubCbtResults = subscribeToCbtResultsCollection(
-      async (cloudCbtResults) => {
-        await idbHydrationPromise;
-        if (!isMounted) return;
-        markLargeCollectionHydratedFromCloud('sekolahku_cbt_results');
-        applyMergedCbtResultsToLocal(cloudCbtResults);
-        flushPendingCbtResultsToFirestore().catch(() => {});
-      },
-      (err) => {
-        console.warn('CBT results listener warning:', err);
-      }
-    );
 
     idbHydrationPromise.then(() => {
       if (!isMounted) return;
@@ -1113,12 +873,7 @@ export default function App() {
       unsubscribe();
       unsubStudents();
       unsubTeachers();
-      unsubAttendance();
       unsubKaldik();
-      unsubTkaQuestions();
-      unsubTkaSubmissions();
-      unsubCbtExams();
-      unsubCbtResults();
     };
   }, []);
 
@@ -1348,6 +1103,327 @@ export default function App() {
       setActiveExamStatus(null);
     }
   }, [activeTab]);
+
+  // Scoped Listener 1: Absensi (hanya aktif saat membuka menu Presensi, Kalender, Dashboard, Siswa, Rapor, Buku Induk, Setting TKA, atau Admin Pembelajaran)
+  useEffect(() => {
+    if (!activeUser) return;
+    const ATTENDANCE_TABS = new Set<string>([
+      'dashboard',
+      'absensi',
+      'kalender',
+      'laporan-absensi',
+      'siswa',
+      'verifikasi-inklusi',
+      'rapor',
+      'buku-induk',
+      'setting-tka',
+      'administrasi-pembelajaran',
+      'portal-alumni',
+      'manajemen-asaj',
+      'backup',
+    ]);
+    if (!ATTENDANCE_TABS.has(activeTab)) return;
+
+    let mounted = true;
+    const unsubAttendance = subscribeToAttendanceCollection(
+      async (firestoreAttendance, meta) => {
+        if (!mounted) return;
+        const alreadySeeded = localStorage.getItem('sekolahku_attendance_seeded') === 'true';
+        const overlaidAttendance = applyPendingAttendanceOverlay(firestoreAttendance);
+        const recordList = Object.values(overlaidAttendance);
+
+        if (recordList.length > 0) {
+          attendanceCollectionLoadedRef.current = true;
+          markLargeCollectionHydratedFromCloud('sekolahku_attendance_records');
+          safeSetLocalStorage('sekolahku_attendance_seeded', 'true');
+          setAttendanceRecords(overlaidAttendance);
+          saveStoredAttendance(overlaidAttendance);
+          if (hasPendingAttendanceChanges()) {
+            flushPendingAttendanceToFirestore().catch(() => {});
+          }
+        } else if (!attendanceCollectionLoadedRef.current && !alreadySeeded) {
+          attendanceCollectionLoadedRef.current = true;
+          safeSetLocalStorage('sekolahku_attendance_seeded', 'true');
+          const localAtt = applyPendingAttendanceOverlay(getStoredAttendance());
+          const localList = Object.values(localAtt);
+          if (localList.length > 0) {
+            setAttendanceRecords(localAtt);
+            saveStoredAttendance(localAtt);
+            saveBatchAttendanceToFirestore(localList).catch((err) =>
+              console.warn('Initial attendance seed warning:', err)
+            );
+          }
+        } else if (meta?.fromCache) {
+          const localAtt = applyPendingAttendanceOverlay(getStoredAttendance());
+          if (Object.keys(localAtt).length > 0) {
+            setAttendanceRecords(localAtt);
+          }
+        } else {
+          attendanceCollectionLoadedRef.current = true;
+          markLargeCollectionHydratedFromCloud('sekolahku_attendance_records');
+          const finalEmptyOverlay = applyPendingAttendanceOverlay({});
+          setAttendanceRecords(finalEmptyOverlay);
+          saveStoredAttendance(finalEmptyOverlay);
+        }
+      },
+      (err) => {
+        console.warn('Attendance scoped listener warning:', err);
+      }
+    );
+
+    return () => {
+      mounted = false;
+      unsubAttendance();
+    };
+  }, [activeUser?.role, activeUser?.username, activeTab]);
+
+  // Scoped Listener 2: TKA Questions & TKA Submissions (auto-unsubscribe saat pindah keluar modul TKA)
+  useEffect(() => {
+    if (!activeUser) return;
+    const isStudentRole = activeUser.role === 'siswa';
+    const TKA_TABS_STAFF = new Set<string>([
+      'siswa-tka',
+      'cp-tp-tka',
+      'bank-soal-tka',
+      'pengaturan-tka',
+      'setting-tka',
+      'analisis-tka',
+      'hasil-tka',
+      'tes-tka-siswa',
+      'dashboard',
+      'backup',
+    ]);
+    const TKA_TABS_STUDENT = new Set<string>(['dashboard', 'tes-tka-siswa', 'ujian']);
+    if (isStudentRole ? !TKA_TABS_STUDENT.has(activeTab) : !TKA_TABS_STAFF.has(activeTab)) {
+      return;
+    }
+
+    let mounted = true;
+    const isStaffUser = !isStudentRole;
+
+    const unsubTkaQuestions = subscribeToTkaQuestionsCollection(
+      async (firestoreTkaQuestions) => {
+        if (!mounted) return;
+        const alreadySeeded = localStorage.getItem('sekolahku_tka_questions_seeded') === 'true';
+        if (firestoreTkaQuestions.length > 0) {
+          tkaQuestionsCollectionLoadedRef.current = true;
+          markLargeCollectionHydratedFromCloud('sekolahku_tka_questions');
+          safeSetLocalStorage('sekolahku_tka_questions_seeded', 'true');
+          const storedPayload = isStaffUser
+            ? firestoreTkaQuestions
+            : firestoreTkaQuestions.map((q) => stripAnswerKeysFromQuestion(q));
+          const nextSig = `${isStaffUser ? 'staff' : 'stu'}:${buildExamCollectionSignature(storedPayload)}`;
+          if (lastTkaQuestionsSigRef.current !== nextSig) {
+            lastTkaQuestionsSigRef.current = nextSig;
+            runWithoutStorageSync(() => {
+              saveStoredTKAQuestions(storedPayload);
+            });
+          }
+        } else if (!tkaQuestionsCollectionLoadedRef.current && !alreadySeeded && isStaffUser) {
+          const hasStoredLocal = hasStoredTKAQuestionsLocal();
+          if (hasStoredLocal) {
+            const localQuestions = getStoredTKAQuestions();
+            if (localQuestions.length > 0) {
+              tkaQuestionsCollectionLoadedRef.current = true;
+              safeSetLocalStorage('sekolahku_tka_questions_seeded', 'true');
+              saveTkaQuestionsBatchToFirestore(localQuestions).catch((err) =>
+                console.warn('Initial TKA questions seed warning:', err)
+              );
+            }
+          }
+        } else {
+          tkaQuestionsCollectionLoadedRef.current = true;
+          markLargeCollectionHydratedFromCloud('sekolahku_tka_questions');
+          runWithoutStorageSync(() => {
+            saveStoredTKAQuestions([]);
+          });
+        }
+      },
+      (err) => {
+        console.warn('TKA questions scoped listener warning:', err);
+      }
+    );
+
+    let tkaEmptyReconcileAttempted = false;
+    const unsubTkaSubmissions = subscribeToTkaSubmissionsCollection(
+      async (firestoreSubs) => {
+        if (!mounted) return;
+        const resetMeta = getStoredExamResultsResetMeta();
+        const tkaClearedAt = Number(resetMeta?.tkaClearedAt || 0);
+        const deletedTkaIds = resetMeta?.deletedTkaIds || {};
+
+        const isNotResetDeleted = (item: { id?: string; updatedAt?: string }) => {
+          const ts = item.updatedAt ? Date.parse(item.updatedAt) : 0;
+          const safeTs = Number.isFinite(ts) ? ts : 0;
+          if (tkaClearedAt > 0 && safeTs <= tkaClearedAt) return false;
+          const delTs = item.id ? Number(deletedTkaIds[item.id] || 0) : 0;
+          if (delTs > 0 && safeTs <= delTs) return false;
+          return true;
+        };
+
+        const validFirestoreSubs = firestoreSubs.filter(isNotResetDeleted);
+        const validPending = getPendingTkaSubmissions().filter(isNotResetDeleted);
+        const mergedSubs = mergeTkaSubmissionLists(validFirestoreSubs, validPending);
+
+        const liveStudentList = studentsCollectionLoadedRef.current ? getStoredStudents() : [];
+        const alignedMerged =
+          liveStudentList.length > 0
+            ? alignTkaSubmissionsWithStudents(mergedSubs, liveStudentList).alignedSubmissions
+            : mergedSubs;
+
+        if (alignedMerged.length > 0) {
+          tkaSubmissionsCollectionLoadedRef.current = true;
+          markLargeCollectionHydratedFromCloud('sekolahku_tka_submissions');
+          safeSetLocalStorage('sekolahku_tka_submissions_seeded', 'true');
+          runWithoutStorageSync(() => {
+            saveStoredTKASubmissions(alignedMerged);
+          });
+          if (validPending.length > 0) {
+            flushPendingTkaSubmissionsToFirestore().catch(() => {});
+          }
+          return;
+        }
+
+        const localSubs = getStoredTKASubmissions().filter(isNotResetDeleted);
+        const alignedLocal =
+          liveStudentList.length > 0 && localSubs.length > 0
+            ? alignTkaSubmissionsWithStudents(localSubs, liveStudentList).alignedSubmissions
+            : localSubs;
+
+        if (alignedLocal.length > 0) {
+          tkaSubmissionsCollectionLoadedRef.current = true;
+          markLargeCollectionHydratedFromCloud('sekolahku_tka_submissions');
+          safeSetLocalStorage('sekolahku_tka_submissions_seeded', 'true');
+          runWithoutStorageSync(() => {
+            saveStoredTKASubmissions(alignedLocal);
+          });
+          if (activeUserRef.current?.role !== 'siswa') {
+            saveTkaSubmissionsBatchToFirestore(alignedLocal).catch((err) =>
+              console.warn('TKA submissions restore sync warning:', err)
+            );
+          }
+          return;
+        }
+
+        if (!tkaEmptyReconcileAttempted) {
+          tkaEmptyReconcileAttempted = true;
+          try {
+            const rec = await reconcileTkaFromCloudBackup();
+            if (rec.syncedCount > 0) {
+              tkaSubmissionsCollectionLoadedRef.current = true;
+              markLargeCollectionHydratedFromCloud('sekolahku_tka_submissions');
+              return;
+            }
+          } catch {}
+          if (studentsCollectionLoadedRef.current) {
+            reconcileAndSyncLocalTkaSubmissions(getStoredStudents()).catch(() => {});
+          }
+        }
+
+        tkaSubmissionsCollectionLoadedRef.current = true;
+        markLargeCollectionHydratedFromCloud('sekolahku_tka_submissions');
+        safeSetLocalStorage('sekolahku_tka_submissions_seeded', 'true');
+        if (tkaClearedAt > 0 || firestoreSubs.length === 0) {
+          runWithoutStorageSync(() => {
+            saveStoredTKASubmissions([]);
+          });
+        }
+      },
+      (err) => {
+        console.warn('TKA submissions scoped listener warning:', err);
+      }
+    );
+
+    return () => {
+      mounted = false;
+      unsubTkaQuestions();
+      unsubTkaSubmissions();
+    };
+  }, [activeUser?.role, activeUser?.username, activeTab]);
+
+  // Scoped Listener 3: CBT Exams & CBT Results (auto-unsubscribe saat pindah keluar modul CBT/Penilaian)
+  useEffect(() => {
+    if (!activeUser) return;
+    const isStudentRole = activeUser.role === 'siswa';
+    const CBT_TABS_STAFF = new Set<string>([
+      'ujian',
+      'pengaturan-cbt',
+      'analisis-soal',
+      'dashboard',
+      'rapor',
+      'leger',
+      'penilaian',
+      'backup',
+    ]);
+    const CBT_TABS_STUDENT = new Set<string>(['dashboard', 'ujian', 'rapor']);
+    if (isStudentRole ? !CBT_TABS_STUDENT.has(activeTab) : !CBT_TABS_STAFF.has(activeTab)) {
+      return;
+    }
+
+    let mounted = true;
+    const isStaffUser = !isStudentRole;
+
+    const unsubCbtExams = subscribeToCbtExamsCollection(
+      async (firestoreCbtExams) => {
+        if (!mounted) return;
+        const alreadySeeded = localStorage.getItem('sekolahku_cbt_exams_seeded') === 'true';
+        if (firestoreCbtExams.length > 0) {
+          cbtExamsCollectionLoadedRef.current = true;
+          markLargeCollectionHydratedFromCloud('sekolahku_cbt_exams');
+          safeSetLocalStorage('sekolahku_cbt_exams_seeded', 'true');
+          const storedPayload = isStaffUser
+            ? firestoreCbtExams
+            : firestoreCbtExams.map((ex) => stripAnswerKeysFromCbtExam(ex));
+          const nextSig = `${isStaffUser ? 'staff' : 'stu'}:${buildExamCollectionSignature(storedPayload)}`;
+          if (lastCbtExamsSigRef.current !== nextSig) {
+            lastCbtExamsSigRef.current = nextSig;
+            runWithoutStorageSync(() => {
+              saveStoredCBTExams(storedPayload);
+            });
+          }
+        } else if (!cbtExamsCollectionLoadedRef.current && !alreadySeeded && isStaffUser) {
+          const hasStoredLocal = hasStoredCBTExamsLocal();
+          if (hasStoredLocal) {
+            const localExams = getStoredCBTExams();
+            if (localExams.length > 0) {
+              cbtExamsCollectionLoadedRef.current = true;
+              safeSetLocalStorage('sekolahku_cbt_exams_seeded', 'true');
+              saveCbtExamsBatchToFirestore(localExams).catch((err) =>
+                console.warn('Initial CBT exams seed warning:', err)
+              );
+            }
+          }
+        } else {
+          cbtExamsCollectionLoadedRef.current = true;
+          markLargeCollectionHydratedFromCloud('sekolahku_cbt_exams');
+          runWithoutStorageSync(() => {
+            saveStoredCBTExams([]);
+          });
+        }
+      },
+      (err) => {
+        console.warn('CBT exams scoped listener warning:', err);
+      }
+    );
+
+    const unsubCbtResults = subscribeToCbtResultsCollection(
+      async (cloudCbtResults) => {
+        if (!mounted) return;
+        markLargeCollectionHydratedFromCloud('sekolahku_cbt_results');
+        applyMergedCbtResultsToLocal(cloudCbtResults);
+        flushPendingCbtResultsToFirestore().catch(() => {});
+      },
+      (err) => {
+        console.warn('CBT results scoped listener warning:', err);
+      }
+    );
+
+    return () => {
+      mounted = false;
+      unsubCbtExams();
+      unsubCbtResults();
+    };
+  }, [activeUser?.role, activeUser?.username, activeTab]);
 
   useEffect(() => {
     const handleBeforeUnload = (e: BeforeUnloadEvent) => {
@@ -2180,6 +2256,10 @@ export default function App() {
                         }
                   }
                   activeClass={activeClass}
+                  activeYear={activeYear}
+                  activeSemester={activeSemester}
+                  profile={profile}
+                  activeUser={activeUser}
                   students={students}
                   showToast={showToast}
                 />
@@ -2290,6 +2370,22 @@ export default function App() {
                   activeYear={activeYear}
                   activeSemester={activeSemester}
                   attendanceRecords={attendanceRecords}
+                  activeUser={activeUser}
+                  showToast={showToast}
+                />
+              )}
+
+              {/* Tab 4.7: Buku Induk Siswa Berkelanjutan */}
+              {!isReadOnlyRole(activeUser.role) && activeUser.role !== 'siswa' && activeTab === 'buku-induk' && (
+                <BukuIndukTab
+                  profile={profile}
+                  students={students}
+                  teachers={teachers}
+                  subjects={subjects}
+                  attendanceRecords={attendanceRecords}
+                  activeClass={activeClass}
+                  activeYear={activeYear}
+                  activeSemester={activeSemester}
                   activeUser={activeUser}
                   showToast={showToast}
                 />

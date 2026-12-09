@@ -35,13 +35,17 @@ import {
 } from '../../utils/dynamicThemeEngine';
 import {
   exportFullSystemJSON,
+  getStoredAdminPassword,
   getStoredExamDeletionLog,
   getStoredStudents,
   getStoredTeachers,
   resetStoredAdminPassword,
 } from '../../utils/storage';
 import { compressQuestionImage } from '../../utils/imageUtils';
-import { testConnection, handleFirestoreError, OperationType } from '../../utils/firebase';
+import { testConnection, handleFirestoreError, OperationType, db, notifyCloudSyncState } from '../../utils/firebase';
+import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
+import { saveTeachersToFirestoreBatch } from '../../utils/teacherFirestore';
+import { saveStudentsToFirestoreBatch } from '../../utils/studentFirestore';
 import {
   CloudBackupDocMeta,
   CloudSyncPayload,
@@ -108,6 +112,7 @@ export const BackupTab: React.FC<Props> = ({
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [isSyncingAccounts, setIsSyncingAccounts] = useState(false);
   const [isPulling, setIsPulling] = useState(false);
   const [isRestoringFile, setIsRestoringFile] = useState(false);
   const [dragPhotoSlot, setDragPhotoSlot] = useState<'kemendikbud' | 'sekolah' | 'admin' | null>(null);
@@ -186,18 +191,58 @@ export const BackupTab: React.FC<Props> = ({
 
   const handleSyncToFirestore = async () => {
     setIsSyncing(true);
+    notifyCloudSyncState('syncing');
     try {
       const ok = await syncAllLocalToCloud(activeUserName);
       if (ok) {
         setCloudStatus('online');
+        notifyCloudSyncState('connected');
         showToast('Seluruh data & cadangan berhasil disinkronkan realtime ke Cloud Firestore!', 'success');
       } else {
         showToast('Sebagian data gagal disinkronkan ke Cloud Firestore.', 'error');
       }
     } catch (error) {
+      notifyCloudSyncState('offline');
       handleFirestoreError(error, OperationType.WRITE, 'backups/latest');
     } finally {
       setIsSyncing(false);
+    }
+  };
+
+  const handleSyncLocalAccountsToCloud = async () => {
+    if (isSyncingAccounts) return;
+    setIsSyncingAccounts(true);
+    notifyCloudSyncState('syncing');
+    try {
+      const localTeachers = propTeachers && propTeachers.length > 0 ? propTeachers : getStoredTeachers();
+      const localStudents = propStudents && propStudents.length > 0 ? propStudents : getStoredStudents();
+      await saveTeachersToFirestoreBatch(localTeachers);
+      if (localStudents.length > 0) {
+        await saveStudentsToFirestoreBatch(localStudents);
+      }
+      const adminPass = getStoredAdminPassword().trim() || 'admin';
+      await setDoc(
+        doc(db, 'settings', 'admin_credentials'),
+        {
+          password: adminPass,
+          active: true,
+          updatedAt: new Date().toISOString(),
+          serverTime: serverTimestamp(),
+        },
+        { merge: true }
+      );
+      setCloudStatus('online');
+      notifyCloudSyncState('connected');
+      showToast(
+        `Akun login berhasil disinkronkan (${localTeachers.length} guru/tendik, ${localStudents.length} siswa, & admin) untuk seluruh perangkat!`,
+        'success'
+      );
+    } catch (error) {
+      notifyCloudSyncState('offline');
+      showToast('Gagal menyinkronkan akun lokal ke Cloud Firestore.', 'error');
+      console.error(error);
+    } finally {
+      setIsSyncingAccounts(false);
     }
   };
 
@@ -694,6 +739,17 @@ export const BackupTab: React.FC<Props> = ({
             >
               <CloudUpload className="w-4 h-4" />
               <span>{isSyncing ? 'Menyinkronkan...' : 'Sinkronkan Data ke Cloud Firestore'}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={isSyncingAccounts}
+              onClick={handleSyncLocalAccountsToCloud}
+              className="bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-display font-black px-4 py-2.5 rounded-2xl text-xs shadow-sm flex items-center gap-2 cursor-pointer transition"
+              title="Paksa sinkronisasi username & password Admin, Guru, dan Siswa ke Cloud agar login lintas perangkat lancar"
+            >
+              <UserCheck className="w-4 h-4" />
+              <span>{isSyncingAccounts ? 'Menyinkronkan Akun...' : 'Sinkronkan Akun Lokal ke Cloud'}</span>
             </button>
 
             <button

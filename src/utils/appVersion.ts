@@ -29,6 +29,18 @@ export interface ChangelogVersionItem {
 
 export const CHANGELOG_DATA: ChangelogVersionItem[] = [
   {
+    version: 'v7.0',
+    date: '9 Desember 2026',
+    title: 'Pembaruan Besar v7.0 • Gelatik Jawa: Buku Induk Berkelanjutan, CP/TP Inklusi Adaptif, Rapor Depan 4 Lembar, Monitor TKA & Arsitektur Ringan',
+    highlights: [
+      'Arsitektur Ringan Anti-Ngelag: Scoped Firestore Listeners (auto-unsubscribe saat pindah menu), paginasi tabel siswa/bank soal/buku induk, debounce pencarian 250ms, memoization kalkulasi nilai & KKTP, serta pembersihan memori kamera otomatis.',
+      'Buku Induk Siswa Berkelanjutan (Kelas 1 s.d. Lulus / Sem 1–12): Identitas induk, mutasi masuk, catatan kelulusan ASAJ/Ijazah, sinkronisasi otomatis nilai semester lintas tahun ajaran, serta cetak/unduh PDF (A4/F4) & Excel.',
+      'Kurikulum Merdeka & Inklusi PDBK Terpadu: Pembatasan maksimal 3 Dimensi Profil Lulusan (Kokurikuler), Simulator KKTP Interval ("Geser Ambang, Lihat Kategorinya"), serta tab CP & TP Adaptif Anak Inklusi lengkap dengan Impor Massal Excel (.xlsx) & Word (.docx).',
+      'Penyatuan Halaman Rapor Depan (4 Lembar Resmi SDN Rawa Badak Utara 21) ke dalam menu e-Rapor Merdeka, cetak & unduh PDF adaptif ukuran A4/F4, serta Ekspor / Isi Otomatis template Excel Dapodik berdasarkan NISN.',
+      'Peran Ganda Guru Mapel + Tugas Tambahan Wali Kelas, indikator Live Cloud Connected di Header, perbaikan login lintas perangkat dengan fallback Cloud Firestore + tombol Sinkronkan Akun Lokal ke Cloud, Monitor Sesi TKA Real-Time + Cetak Daftar Hadir TKA, dan Cetak Laporan Kinerja Bulanan formal.',
+    ],
+  },
+  {
     version: 'v6.0',
     date: '3 Desember 2026',
     title: 'Pembaruan Rilis v6.0: Konsolidasi Kinerja & Renkin 2026, Impor e-TPP, Sinkronisasi CP/TP Per Jenjang & Scan Wajah 90%',
@@ -374,7 +386,7 @@ export const RELEASE_CODENAMES: Record<number, string> = {
   4: 'Duyung Inklusi',
   5: 'Elang Merdeka',
   6: 'Fregat Literat',
-  7: 'Gajah Empati',
+  7: 'Gelatik Jawa',
   8: 'Harimau Vokal',
   9: 'Ikan Belida Bestari',
   10: 'Jalak Berkarya',
@@ -469,17 +481,17 @@ export const SERBU_VERSION_ROADMAP: VersionRoadmapItem[] = [
     description: 'Ketajaman penglihatan Fregat dalam memetakan capaian AKM Kelas dan rekomendasi bacaan Perpustakaan Digital.',
     phase: 'Fase 2: Kecerdasan Pedagogi & Kolaborasi Antar-Sekolah (v6.0 – v10.0)',
     phaseNumber: 2,
-    status: 'active',
+    status: 'released',
   },
   {
     version: 'v7.0',
     major: 7,
-    codename: 'Gajah Empati',
-    character: 'Welas Asih & Anti-Perundungan',
-    description: 'Kepekaan sosial Gajah Sumatera untuk deteksi dini perundungan (anti-bullying) serta pendampingan motivasi belajar siswa.',
+    codename: 'Gelatik Jawa',
+    character: 'Tangkas, Harmonis & Berkelanjutan',
+    description: 'Kelincahan Gelatik Jawa dalam arsitektur ringan anti-ngelag, Buku Induk Siswa berkelanjutan (Kelas 1–Lulus), CP/TP Adaptif Inklusi, Simulator KKTP, Rapor Depan 4 Lembar, Monitor TKA, serta ekspor Dapodik & PDF A4/F4.',
     phase: 'Fase 2: Kecerdasan Pedagogi & Kolaborasi Antar-Sekolah (v6.0 – v10.0)',
     phaseNumber: 2,
-    status: 'planned',
+    status: 'active',
   },
   {
     version: 'v8.0',

@@ -1,18 +1,58 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import { Printer, UserCheck, FileText, Info } from 'lucide-react';
-import { Student, SchoolProfile, Teacher, Subject, AttendanceRecord, ActiveUser } from '../../types';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  getStoredReportNotesForTerm,
-  getStoredAssessments,
-  getAssessmentCount,
-  getStoredSubjectsForClass,
-} from '../../utils/storage';
+  Printer,
+  UserCheck,
+  FileText,
+  Info,
+  FileDown,
+  FileSpreadsheet,
+  Sliders,
+  BookOpen,
+  Upload,
+  X,
+  CheckCircle2,
+  Users,
+} from 'lucide-react';
+import {
+  ActiveUser,
+  AttendanceRecord,
+  SchoolProfile,
+  Student,
+  Subject,
+  Teacher,
+  isReadOnlyRole,
+} from '../../types';
+import { getStoredReportNotesForTerm, getStoredSubjectsForClass } from '../../utils/storage';
 import { getGradeNumberFromClass } from '../../data/classCurriculumData';
 import { getStoredPenilaianEkskul } from './PenilaianEkskulTab';
 import { getCatatanWaliOtomatisByRank } from './CatatanWaliTab';
 import { formatNipLabel, resolveKepalaSekolah, resolveWaliKelas } from '../../utils/teacherSync';
 import { isDateInSemester, isSemesterOneLabel } from '../../utils/semesterUtils';
 import { getEffectiveSubjectGrade, loadAllFinalGradesForClassFromCloud } from '../../utils/finalGradeFirestore';
+import {
+  InklusiCpTpItem,
+  resolveAdaptiveCurriculumForStudent,
+  subscribeToInklusiCurriculum,
+} from '../../utils/inklusiCurriculumFirestore';
+import {
+  KOKURIKULER_EIGHT_DIMENSIONS,
+  KokurikulerTermConfig,
+  getPredikatLabel,
+  getStoredKokurikulerConfig,
+  loadKokurikulerConfigFromCloud,
+} from '../../utils/kokurikulerStorage';
+import { computeKktpIntervals } from '../../utils/kktpInterval';
+import KKTPIntervalSimulator from '../KKTPIntervalSimulator';
+import { syncRaporSemesterToBukuInduk } from '../../utils/bukuIndukFirestore';
+import {
+  SCHOOL_IDENTITY_DEFAULTS,
+  StudentRaporBundleItem,
+  StudentRaporSubjectRow,
+  buildDapodikPreviewRows,
+  downloadERaporNilaiPdf,
+  downloadRaporDepanPdf,
+  exportDapodikFilledExcel,
+} from '../../utils/raporExportHelpers';
 
 interface Props {
   profile: SchoolProfile;
@@ -37,16 +77,39 @@ export const ERaporTab: React.FC<Props> = ({
   activeSemester,
   attendanceRecords = {},
   activeUser,
+  showToast,
 }) => {
   const isWali = activeUser?.role === 'wali_murid';
-  const filteredStudents = students.filter((s) => s.kelas === activeClass);
+  const isReadOnly = isReadOnlyRole(activeUser?.role);
+  const filteredStudents = useMemo(
+    () =>
+      students
+        .filter((s) => s.kelas === activeClass)
+        .sort((a, b) => (a.nama || '').localeCompare(b.nama || '', 'id', { sensitivity: 'base' })),
+    [students, activeClass]
+  );
+
+  const [submenu, setSubmenu] = useState<'nilai' | 'depan'>('nilai');
   const [selectedStudentId, setSelectedStudentId] = useState<string>(() => {
     if (isWali && activeUser?.studentData?.id) return activeUser.studentData.id;
     return filteredStudents[0]?.id || '';
   });
+  const [printScope, setPrintScope] = useState<'single' | 'rombel'>('single');
   const [paperSize, setPaperSize] = useState<'A4' | 'F4'>('A4');
   const [withKop, setWithKop] = useState(true);
+  const [showSimulator, setShowSimulator] = useState(false);
   const [finalGradeSyncTick, setFinalGradeSyncTick] = useState(0);
+  const [inklusiItems, setInklusiItems] = useState<InklusiCpTpItem[]>([]);
+  const [kokurikulerConfig, setKokurikulerConfig] = useState<KokurikulerTermConfig>(() =>
+    getStoredKokurikulerConfig(activeYear, activeSemester, activeClass)
+  );
+  const [isSyncingBukuInduk, setIsSyncingBukuInduk] = useState(false);
+
+  // Modal Dapodik
+  const [isDapodikModalOpen, setIsDapodikModalOpen] = useState(false);
+  const [dapodikTemplateFile, setDapodikTemplateFile] = useState<File | null>(null);
+  const [isExportingDapodik, setIsExportingDapodik] = useState(false);
+  const dapodikInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     let active = true;
@@ -63,9 +126,34 @@ export const ERaporTab: React.FC<Props> = ({
     };
   }, [activeYear, activeSemester, activeClass, profile.npsn]);
 
+  // Scoped listener CP & TP Inklusi (auto-unsubscribe saat keluar menu e-Rapor)
+  useEffect(() => {
+    const unsub = subscribeToInklusiCurriculum(
+      (list) => setInklusiItems(list),
+      () => {},
+      profile.npsn
+    );
+    return () => unsub();
+  }, [profile.npsn]);
+
+  // Load 3 Dimensi Profil Lulusan Kokurikuler dari lokal & cloud
+  useEffect(() => {
+    let active = true;
+    setKokurikulerConfig(getStoredKokurikulerConfig(activeYear, activeSemester, activeClass));
+    void loadKokurikulerConfigFromCloud(activeYear, activeSemester, activeClass, profile.npsn).then(
+      (cfg) => {
+        if (active) setKokurikulerConfig(cfg);
+      }
+    );
+    return () => {
+      active = false;
+    };
+  }, [activeYear, activeSemester, activeClass, profile.npsn]);
+
   useEffect(() => {
     if (isWali && activeUser?.studentData?.id) {
       setSelectedStudentId(activeUser.studentData.id);
+      setPrintScope('single');
       return;
     }
     if (filteredStudents.length > 0 && !filteredStudents.some((s) => s.id === selectedStudentId)) {
@@ -79,11 +167,18 @@ export const ERaporTab: React.FC<Props> = ({
   );
 
   const student = filteredStudents.find((s) => s.id === selectedStudentId) || filteredStudents[0];
-  const wali = resolveWaliKelas(teachers, activeClass);
-  const kepsek = resolveKepalaSekolah(teachers, profile);
+  const wali = useMemo(() => resolveWaliKelas(teachers, activeClass), [teachers, activeClass]);
+  const kepsek = useMemo(() => resolveKepalaSekolah(teachers, profile), [teachers, profile]);
+  const notesMap = useMemo(
+    () => getStoredReportNotesForTerm(activeYear, activeSemester),
+    [activeYear, activeSemester, finalGradeSyncTick]
+  );
 
-  const notesMap = getStoredReportNotesForTerm(activeYear, activeSemester);
-  const currentNotes = student ? notesMap[student.id] : null;
+  const selectedThreeDimensions = useMemo(() => {
+    return KOKURIKULER_EIGHT_DIMENSIONS.filter((d) =>
+      kokurikulerConfig.selectedDimensionIds.includes(d.id)
+    ).slice(0, 3);
+  }, [kokurikulerConfig.selectedDimensionIds]);
 
   const getDefaultDecision = (kelas: string) => {
     if (kelas.startsWith('Kelas 6') || kelas.includes('6')) return 'Lulus ke Jenjang SMP';
@@ -95,31 +190,58 @@ export const ERaporTab: React.FC<Props> = ({
     return 'Lulus ke Jenjang SMP';
   };
 
-  // Subjects adapted to student religion with dynamic NA Rapor lookup
-  const getSubjectList = () => {
+  const getSubjectRowsForStudent = (targetStudent?: Student): StudentRaporSubjectRow[] => {
+    if (!targetStudent) return [];
     const agamaLabel =
-      student?.agama === 'Kristen'
+      targetStudent.agama === 'Kristen'
         ? 'Pendidikan Agama Kristen dan Budi Pekerti'
-        : student?.agama === 'Katolik'
+        : targetStudent.agama === 'Katolik'
         ? 'Pendidikan Agama Katolik dan Budi Pekerti'
-        : student?.agama === 'Buddha'
+        : targetStudent.agama === 'Buddha'
         ? 'Pendidikan Agama Buddha dan Budi Pekerti'
-        : student?.agama === 'Hindu'
+        : targetStudent.agama === 'Hindu'
         ? 'Pendidikan Agama Hindu dan Budi Pekerti'
-        : student?.agama === 'Konghucu'
+        : targetStudent.agama === 'Konghucu'
         ? 'Pendidikan Agama Konghucu dan Budi Pekerti'
         : 'Pendidikan Agama Islam dan Budi Pekerti';
 
     const baseList = [
-      { name: agamaLabel, defaultScore: 88, cap: 'Menunjukkan pemahaman yang sangat baik dalam memahami makna ayat/nilai keagamaan, serta berakhlak mulia.' },
-      { name: 'Pendidikan Pancasila', defaultScore: 85, cap: 'Sangat baik dalam memahami hak dan kewajiban sebagai warga negara, serta gotong royong di lingkungan sekolah.' },
-      { name: 'Bahasa Indonesia', defaultScore: 87, cap: 'Sangat mahir dalam menyusun teks deskripsi, membaca pemahaman teks informatif, dan mengekspresikan gagasan.' },
-      { name: 'Matematika', defaultScore: 83, cap: 'Menunjukkan kemampuan baik dalam operasi hitung pecahan dan desimal. Perlu bimbingan dalam pemecahan soal cerita volume bangun ruang.' },
-      { name: 'Ilmu Pengetahuan Alam dan Sosial (IPAS)', defaultScore: 86, cap: 'Menunjukkan penguasaan sangat baik dalam materi peredaran darah manusia dan interaksi sosial masyarakat.' },
-      { name: 'Pendidikan Jasmani, Olahraga, dan Kesehatan (PJOK)', defaultScore: 84, cap: 'Sangat baik dalam mempraktikkan gerak dasar manipulatif dan kerja sama dalam permainan bola besar.' },
-      { name: 'Seni dan Budaya (Seni Rupa)', defaultScore: 88, cap: 'Sangat kreatif dalam membuat karya rupa dua dimensi dan ornamen ragam hias khas Betawi.' },
-      { name: 'Bahasa Inggris', defaultScore: 85, cap: 'Mampu berkomunikasi menggunakan kalimat sederhana sehari-hari dengan lafal yang baik.' },
-      { name: 'Muatan Lokal: Pendidikan Lingkungan dan Budaya Jakarta (PLBJ)', defaultScore: 89, cap: 'Sangat menguasai materi pelestarian lingkungan kota Jakarta, kuliner Betawi, dan transportasi umum Jakarta.' },
+      {
+        name: agamaLabel,
+        cap: 'Menunjukkan pemahaman yang sangat baik dalam memahami makna nilai keagamaan serta berakhlak mulia.',
+      },
+      {
+        name: 'Pendidikan Pancasila',
+        cap: 'Sangat baik dalam memahami hak dan kewajiban sebagai warga negara serta gotong royong di lingkungan sekolah.',
+      },
+      {
+        name: 'Bahasa Indonesia',
+        cap: 'Sangat mahir dalam menyusun teks deskripsi, membaca pemahaman teks informatif, dan mengekspresikan gagasan.',
+      },
+      {
+        name: 'Matematika',
+        cap: 'Menunjukkan kemampuan baik dalam operasi hitung bilangan serta pemecahan masalah bangun datar dan ruang.',
+      },
+      {
+        name: 'Ilmu Pengetahuan Alam dan Sosial (IPAS)',
+        cap: 'Menunjukkan penguasaan sangat baik dalam memahami fenomena alam dan interaksi sosial masyarakat.',
+      },
+      {
+        name: 'Pendidikan Jasmani, Olahraga, dan Kesehatan (PJOK)',
+        cap: 'Sangat baik dalam mempraktikkan gerak dasar manipulatif dan kerja sama dalam permainan.',
+      },
+      {
+        name: 'Seni dan Budaya (Seni Rupa)',
+        cap: 'Sangat kreatif dalam membuat karya rupa dua dimensi dan ornamen ragam hias khas Nusantara.',
+      },
+      {
+        name: 'Bahasa Inggris',
+        cap: 'Mampu berkomunikasi menggunakan kalimat sederhana sehari-hari dengan lafal yang baik.',
+      },
+      {
+        name: 'Muatan Lokal: Pendidikan Lingkungan dan Budaya Jakarta (PLBJ)',
+        cap: 'Sangat menguasai materi pelestarian lingkungan kota Jakarta dan budaya Betawi.',
+      },
     ];
 
     const gradeNum = getGradeNumberFromClass(activeClass);
@@ -131,8 +253,7 @@ export const ERaporTab: React.FC<Props> = ({
     if (hasKka) {
       baseList.push({
         name: 'Koding dan Kecerdasan Artifisial (KKA)',
-        defaultScore: 86,
-        cap: 'Sangat baik dalam menerapkan berpikir komputasional, menyusun algoritma pemrograman blok visual, serta memahami etika penggunaan Kecerdasan Artifisial (AI).',
+        cap: 'Sangat baik dalam menerapkan berpikir komputasional, algoritma visual, dan etika Kecerdasan Artifisial.',
       });
     }
 
@@ -140,31 +261,50 @@ export const ERaporTab: React.FC<Props> = ({
       let finalScore = 0;
       let dynamicCap = 'Belum ada nilai dan deskripsi capaian kompetensi untuk semester ini.';
       let gradeSource: 'final_grade' | 'regular' | 'none' = 'none';
+      let isAdaptiveInklusi = false;
+      let ambangKktp = 75;
 
-      if (effectiveSubjects.length > 0 && student) {
-        const matched = effectiveSubjects.find(
-          (s) =>
-            s.name.toLowerCase().includes(item.name.toLowerCase()) ||
-            item.name.toLowerCase().includes(s.name.toLowerCase()) ||
-            (item.name.includes('PLBJ') && s.name.toLowerCase().includes('plbj')) ||
-            (item.name.includes('KKA') && (s.code.toUpperCase().startsWith('KKA') || s.name.toLowerCase().includes('koding'))) ||
-            (item.name.includes('Agama') && (s.code.startsWith('PAI') || s.code.startsWith('PAK') || s.name.toLowerCase().includes('agama')))
+      const matched = effectiveSubjects.find(
+        (s) =>
+          s.name.toLowerCase().includes(item.name.toLowerCase()) ||
+          item.name.toLowerCase().includes(s.name.toLowerCase()) ||
+          (item.name.includes('PLBJ') && s.name.toLowerCase().includes('plbj')) ||
+          (item.name.includes('KKA') &&
+            (s.code.toUpperCase().startsWith('KKA') || s.name.toLowerCase().includes('koding'))) ||
+          (item.name.includes('Agama') &&
+            (s.code.startsWith('PAI') ||
+              s.code.startsWith('PAK') ||
+              s.name.toLowerCase().includes('agama')))
+      );
+
+      const adaptive = resolveAdaptiveCurriculumForStudent({
+        student: targetStudent,
+        subject: matched || { name: item.name, kktp: 75 },
+        className: activeClass,
+        semester: activeSemester,
+        inklusiItems,
+      });
+
+      isAdaptiveInklusi = adaptive.isInklusi && adaptive.matchedItems.length > 0;
+      ambangKktp = adaptive.ambangKktp;
+
+      if (matched) {
+        const eff = getEffectiveSubjectGrade(
+          targetStudent.id,
+          matched.id,
+          activeClass,
+          activeYear,
+          activeSemester,
+          matched,
+          item.cap
         );
+        finalScore = eff.finalScore;
+        dynamicCap = eff.description;
+        gradeSource = eff.source;
+      }
 
-        if (matched) {
-          const eff = getEffectiveSubjectGrade(
-            student.id,
-            matched.id,
-            activeClass,
-            activeYear,
-            activeSemester,
-            matched,
-            item.cap
-          );
-          finalScore = eff.finalScore;
-          dynamicCap = eff.description;
-          gradeSource = eff.source;
-        }
+      if (isAdaptiveInklusi && finalScore > 0 && !dynamicCap.includes('Adaptif')) {
+        dynamicCap = `[Program Adaptif PDBK • KKTP ${ambangKktp}] ${dynamicCap}`;
       }
 
       return {
@@ -172,32 +312,34 @@ export const ERaporTab: React.FC<Props> = ({
         score: finalScore,
         cap: dynamicCap,
         source: gradeSource,
+        isAdaptiveInklusi,
+        ambangKktp,
       };
     });
   };
 
-  // Dynamic extracurricular ratings for the current student scoped to term
-  const getStudentEkskuls = () => {
-    if (!student) return [];
+  const getStudentEkskulsFor = (targetStudent?: Student) => {
+    if (!targetStudent) return [];
     try {
       const ekskulListRaw = localStorage.getItem('sekolahku_ekskul_list');
       const ekskulList: Array<{ id: string; nama: string; anggotaIds?: string[] }> = ekskulListRaw
         ? JSON.parse(ekskulListRaw)
         : [];
       const store = getStoredPenilaianEkskul(activeYear, activeSemester);
-
       const results: Array<{ nama: string; predikat: string; keterangan: string }> = [];
 
       ekskulList.forEach((ek) => {
         const ratings = store[ek.id] || [];
-        const studentRating = ratings.find((r) => r.studentId === student.id);
-        const isEnrolled = ek.anggotaIds && ek.anggotaIds.includes(student.id);
+        const studentRating = ratings.find((r) => r.studentId === targetStudent.id);
+        const isEnrolled = ek.anggotaIds && ek.anggotaIds.includes(targetStudent.id);
 
         if (studentRating && studentRating.predikat) {
           results.push({
             nama: ek.nama,
             predikat: studentRating.predikat,
-            keterangan: studentRating.keterangan || `Menunjukkan keaktifan dan penguasaan teknik yang baik dalam kegiatan ${ek.nama}.`,
+            keterangan:
+              studentRating.keterangan ||
+              `Menunjukkan keaktifan dan penguasaan teknik yang baik dalam kegiatan ${ek.nama}.`,
           });
         } else if (isEnrolled && activeYear === '2026/2027' && isSemesterOneLabel(activeSemester)) {
           results.push({
@@ -207,41 +349,94 @@ export const ERaporTab: React.FC<Props> = ({
           });
         }
       });
-
       return results;
-    } catch (e) {
-      console.error(e);
+    } catch {
+      return [];
     }
-
-    return [];
   };
 
-  const subjectsWithGrades = useMemo(
-    () => getSubjectList(),
-    [student, effectiveSubjects, activeClass, activeYear, activeSemester, finalGradeSyncTick]
-  );
-  const hasAnySubjectScores = subjectsWithGrades.some((s) => s.score > 0);
-  const ekskulList = getStudentEkskuls();
-  const isInitialDefaultTerm = activeYear === '2026/2027' && isSemesterOneLabel(activeSemester);
-  const hasP5Content = Boolean((currentNotes?.p5 && currentNotes.p5.length > 0) || isInitialDefaultTerm);
+  const buildBundleForStudent = (targetStudent: Student, idxInClass: number): StudentRaporBundleItem => {
+    const subs = getSubjectRowsForStudent(targetStudent);
+    const ekskulList = getStudentEkskulsFor(targetStudent);
+    const notes = notesMap[targetStudent.id];
+    const hasScores = subs.some((s) => s.score > 0);
+    const isInitialDefaultTerm = activeYear === '2026/2027' && isSemesterOneLabel(activeSemester);
 
-  const rawDecision =
-    currentNotes?.keputusanKenaikan ||
-    (hasAnySubjectScores || isInitialDefaultTerm ? getDefaultDecision(activeClass) : 'Menunggu pengisian penilaian semester ini');
-  const currentDecision = rawDecision.includes('VII') ? 'Lulus ke Jenjang SMP' : rawDecision;
+    const rawDecision =
+      notes?.keputusanKenaikan ||
+      (hasScores || isInitialDefaultTerm
+        ? getDefaultDecision(activeClass)
+        : 'Menunggu pengisian penilaian semester ini');
+    const keputusan = rawDecision.includes('VII') ? 'Lulus ke Jenjang SMP' : rawDecision;
 
-  const semesterAbsenceStats = useMemo(() => {
-    const counts = { S: 0, I: 0, A: 0 };
-    if (!student) return counts;
+    const absenceStats = { S: 0, I: 0, A: 0 };
     Object.values(attendanceRecords).forEach((rec) => {
-      if (rec.studentId === student.id && isDateInSemester(rec.date, activeYear, activeSemester)) {
-        if (rec.status === 'S') counts.S += 1;
-        else if (rec.status === 'I') counts.I += 1;
-        else if (rec.status === 'A') counts.A += 1;
+      if (rec.studentId === targetStudent.id && isDateInSemester(rec.date, activeYear, activeSemester)) {
+        if (rec.status === 'S') absenceStats.S += 1;
+        else if (rec.status === 'I') absenceStats.I += 1;
+        else if (rec.status === 'A') absenceStats.A += 1;
       }
     });
-    return counts;
-  }, [attendanceRecords, student, activeYear, activeSemester]);
+
+    const adaptiveMeta = resolveAdaptiveCurriculumForStudent({
+      student: targetStudent,
+      subject: effectiveSubjects[0],
+      className: activeClass,
+      semester: activeSemester,
+      inklusiItems,
+    });
+
+    const catatanWali = notes?.catatanWali
+      ? notes.catatanWali
+      : hasScores
+      ? getCatatanWaliOtomatisByRank(idxInClass >= 0 ? idxInClass + 1 : 1)
+      : 'Belum ada catatan wali kelas untuk semester ini.';
+
+    return {
+      student: targetStudent,
+      subjectsWithGrades: subs,
+      ekskulList,
+      absenceStats,
+      catatanWali,
+      keputusan,
+      isInklusi: adaptiveMeta.isInklusi,
+      jenisInklusi: adaptiveMeta.jenisInklusi,
+    };
+  };
+
+  const targetStudentsToRender = useMemo(() => {
+    if (!isWali && printScope === 'rombel') return filteredStudents;
+    return student ? [student] : [];
+  }, [isWali, printScope, filteredStudents, student]);
+
+  const renderedBundles = useMemo(
+    () =>
+      targetStudentsToRender.map((st) =>
+        buildBundleForStudent(
+          st,
+          filteredStudents.findIndex((x) => x.id === st.id)
+        )
+      ),
+    [
+      targetStudentsToRender,
+      filteredStudents,
+      effectiveSubjects,
+      activeClass,
+      activeYear,
+      activeSemester,
+      finalGradeSyncTick,
+      inklusiItems,
+      attendanceRecords,
+      notesMap,
+    ]
+  );
+
+  const primaryBundle = renderedBundles[0] || null;
+  const hasAnySubjectScores = primaryBundle
+    ? primaryBundle.subjectsWithGrades.some((s) => s.score > 0)
+    : false;
+  const defaultKktpAmbang = effectiveSubjects[0]?.kktp || 76;
+  const kktpLegend = useMemo(() => computeKktpIntervals(defaultKktpAmbang), [defaultKktpAmbang]);
 
   const formattedPrintDate = new Date().toLocaleDateString('id-ID', {
     day: 'numeric',
@@ -249,80 +444,320 @@ export const ERaporTab: React.FC<Props> = ({
     year: 'numeric',
   });
 
-  const handlePrint = () => {
-    window.print();
+  const handleDownloadPdf = (chosenSize: 'A4' | 'F4') => {
+    if (submenu === 'depan') {
+      downloadRaporDepanPdf({
+        students: targetStudentsToRender,
+        profile,
+        kepsek,
+        paperSize: chosenSize,
+      });
+      showToast(
+        `PDF Rapor Depan 4 Lembar (${targetStudentsToRender.length} siswa, ${chosenSize}) berhasil diunduh.`,
+        'success'
+      );
+    } else {
+      downloadERaporNilaiPdf({
+        bundles: renderedBundles,
+        profile,
+        activeYear,
+        activeSemester,
+        activeClass,
+        kepsek,
+        wali,
+        paperSize: chosenSize,
+        kokurikulerConfig,
+      });
+      showToast(
+        `PDF e-Rapor Merdeka (${renderedBundles.length} siswa, ${chosenSize}) berhasil diunduh.`,
+        'success'
+      );
+    }
+  };
+
+  const handleSyncToBukuInduk = async () => {
+    if (isReadOnly || targetStudentsToRender.length === 0) return;
+    setIsSyncingBukuInduk(true);
+    try {
+      const results = await Promise.allSettled(
+        targetStudentsToRender.map((st) =>
+          syncRaporSemesterToBukuInduk({
+            student: st,
+            academicYear: activeYear,
+            semester: activeSemester,
+            className: activeClass,
+            subjects: effectiveSubjects,
+            attendanceRecords,
+            npsn: profile.npsn,
+          })
+        )
+      );
+      const okCount = results.filter((r) => r.status === 'fulfilled' && r.value).length;
+      showToast(
+        `${okCount} dari ${targetStudentsToRender.length} data rapor semester ${activeSemester} berhasil direkam ke Buku Induk Berkelanjutan.`,
+        'success'
+      );
+    } catch (err: any) {
+      showToast(`Gagal sinkronisasi ke Buku Induk: ${err?.message || ''}`, 'error');
+    } finally {
+      setIsSyncingBukuInduk(false);
+    }
+  };
+
+  const dapodikPreviewRows = useMemo(
+    () => buildDapodikPreviewRows(filteredStudents, getSubjectRowsForStudent),
+    [filteredStudents, effectiveSubjects, activeClass, activeYear, activeSemester, finalGradeSyncTick, inklusiItems]
+  );
+
+  const handleRunDapodikExport = async () => {
+    setIsExportingDapodik(true);
+    try {
+      const res = await exportDapodikFilledExcel({
+        previewRows: dapodikPreviewRows,
+        uploadedTemplateFile: dapodikTemplateFile,
+        activeClass,
+        activeYear,
+        activeSemester,
+      });
+      showToast(
+        `File Excel Dapodik (${res.fileName}) diunduh (${res.matchedRows} baris siswa diproses).`,
+        'success'
+      );
+      setIsDapodikModalOpen(false);
+    } catch (err: any) {
+      showToast(`Gagal mengekspor Excel Dapodik: ${err?.message || ''}`, 'error');
+    } finally {
+      setIsExportingDapodik(false);
+    }
   };
 
   return (
     <section className="space-y-6">
-      {/* Control bar */}
-      <div className="bg-white p-6 rounded-3xl shadow-md border border-slate-100 flex flex-wrap items-center justify-between gap-4 no-print">
-        <div>
-          <span className="text-xs font-extrabold uppercase bg-emerald-100 text-emerald-800 px-3 py-1 rounded-full">
-            e-Rapor Kurikulum Merdeka • SDN Rawa Badak Utara 21
-          </span>
-          <h2 className="text-xl font-display font-black text-slate-800 mt-1 flex items-center gap-2">
-            <FileText className="w-5 h-5 text-emerald-600" /> Lembar e-Rapor Peserta Didik
-          </h2>
+      {/* Dynamic Print Styles for A4 & F4 */}
+      <style>{`
+        @media print {
+          @page {
+            size: ${paperSize === 'F4' ? '215mm 330mm' : '210mm 297mm'};
+            margin: 12mm;
+          }
+          table { page-break-inside: auto; }
+          thead { display: table-header-group; }
+          tr { break-inside: avoid; page-break-inside: avoid; }
+          .rapor-page-break { page-break-after: always; break-after: page; }
+        }
+      `}</style>
+
+      {/* Control Bar */}
+      <div className="bg-white dark:bg-slate-900 p-6 rounded-3xl shadow-md border border-slate-100 dark:border-slate-800 space-y-4 no-print">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div>
+            <span className="text-xs font-extrabold uppercase bg-emerald-100 text-emerald-800 px-3 py-1 rounded-full">
+              e-Rapor Kurikulum Merdeka v7.0 • SDN Rawa Badak Utara 21
+            </span>
+            <h2 className="text-xl font-display font-black text-slate-900 dark:text-white mt-1.5 flex items-center gap-2">
+              <FileText className="w-5 h-5 text-emerald-600" />
+              <span>Cetak &amp; Unduh e-Rapor Terpadu (Depan 4 Lembar + Nilai)</span>
+            </h2>
+          </div>
+
+          {/* Submenu Tabs: Halaman Rapor Depan vs Rapor Nilai */}
+          <div className="flex flex-wrap items-center gap-2 bg-slate-100 dark:bg-slate-800 p-1.5 rounded-2xl">
+            <button
+              type="button"
+              onClick={() => setSubmenu('depan')}
+              className={`px-3.5 py-2 rounded-xl text-xs font-display font-black transition cursor-pointer ${
+                submenu === 'depan'
+                  ? 'bg-slate-900 text-white shadow-xs'
+                  : 'text-slate-700 dark:text-slate-300 hover:bg-white/70'
+              }`}
+            >
+              1. Halaman Rapor Depan (4 Lembar)
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubmenu('nilai')}
+              className={`px-3.5 py-2 rounded-xl text-xs font-display font-black transition cursor-pointer ${
+                submenu === 'nilai'
+                  ? 'bg-emerald-600 text-white shadow-xs'
+                  : 'text-slate-700 dark:text-slate-300 hover:bg-white/70'
+              }`}
+            >
+              2. Rapor Nilai &amp; Capaian Merdeka
+            </button>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          {isWali ? (
-            <div className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-emerald-50 border-2 border-emerald-500 text-xs font-display font-extrabold text-emerald-900 shadow-2xs">
-              <UserCheck className="w-4 h-4 text-emerald-600" />
-              <span>Data Rapor Ananda: {student?.nama || activeUser?.name}</span>
-            </div>
-          ) : (
-            <div className="flex items-center gap-2">
-              <UserCheck className="w-4 h-4 text-slate-500" />
-              <select
-                value={selectedStudentId}
-                onChange={(e) => setSelectedStudentId(e.target.value)}
-                className="px-3.5 py-2 rounded-xl border-2 border-emerald-500 bg-white font-display font-extrabold text-xs text-slate-800 outline-none cursor-pointer"
-              >
-                {filteredStudents.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.nama} ({s.barcodeId})
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
+        {/* Action & Selection Toolbar */}
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+          <div className="flex flex-wrap items-center gap-2.5">
+            {isWali ? (
+              <div className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-emerald-50 border-2 border-emerald-500 text-xs font-display font-extrabold text-emerald-900 shadow-2xs">
+                <UserCheck className="w-4 h-4 text-emerald-600" />
+                <span>Data Rapor Ananda: {student?.nama || activeUser?.name}</span>
+              </div>
+            ) : (
+              <>
+                <div className="flex items-center gap-2">
+                  <UserCheck className="w-4 h-4 text-slate-500" />
+                  <select
+                    value={selectedStudentId}
+                    onChange={(e) => {
+                      setSelectedStudentId(e.target.value);
+                      setPrintScope('single');
+                    }}
+                    className="px-3.5 py-2 rounded-xl border-2 border-emerald-500 bg-white dark:bg-slate-800 font-display font-extrabold text-xs text-slate-800 dark:text-white outline-none cursor-pointer"
+                  >
+                    {filteredStudents.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.nama} ({s.barcodeId})
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
-          <select
-            value={paperSize}
-            onChange={(e) => setPaperSize(e.target.value as any)}
-            className="px-3 py-2 rounded-xl border border-slate-300 text-xs font-extrabold bg-slate-50"
-          >
-            <option value="A4">Ukuran Kertas: A4</option>
-            <option value="F4">Ukuran Kertas: F4 (Folio)</option>
-          </select>
+                <div className="flex items-center rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 p-1">
+                  <button
+                    type="button"
+                    onClick={() => setPrintScope('single')}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-black cursor-pointer ${
+                      printScope === 'single'
+                        ? 'bg-indigo-600 text-white'
+                        : 'text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    1 Siswa
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPrintScope('rombel')}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-black cursor-pointer flex items-center gap-1 ${
+                      printScope === 'rombel'
+                        ? 'bg-indigo-600 text-white'
+                        : 'text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    <Users className="w-3 h-3" />
+                    <span>1 Rombel ({filteredStudents.length})</span>
+                  </button>
+                </div>
+              </>
+            )}
 
-          <label className="flex items-center gap-2 text-xs font-bold text-slate-700 bg-slate-100 px-3 py-2 rounded-xl cursor-pointer">
-            <input
-              type="checkbox"
-              checked={withKop}
-              onChange={(e) => setWithKop(e.target.checked)}
-              className="w-4 h-4 text-emerald-600 rounded"
-            />
-            Pakai Kop Resmi
-          </label>
+            <select
+              value={paperSize}
+              onChange={(e) => setPaperSize(e.target.value as 'A4' | 'F4')}
+              className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-extrabold bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100"
+            >
+              <option value="A4">Kertas: A4 (210×297 mm)</option>
+              <option value="F4">Kertas: F4 / Folio (215×330 mm)</option>
+            </select>
 
-          <button
-            type="button"
-            onClick={handlePrint}
-            className="bg-emerald-600 hover:bg-emerald-700 text-white font-display font-black px-4 py-2.5 rounded-2xl text-xs shadow-md shadow-emerald-500/20 flex items-center gap-2 cursor-pointer transition"
-          >
-            <Printer className="w-4 h-4" /> Cetak / Download PDF
-          </button>
+            {submenu === 'nilai' && (
+              <label className="flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 px-3 py-2 rounded-xl cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={withKop}
+                  onChange={(e) => setWithKop(e.target.checked)}
+                  className="w-4 h-4 text-emerald-600 rounded"
+                />
+                Kop Resmi
+              </label>
+            )}
+          </div>
+
+          {/* Export / Print Buttons */}
+          <div className="flex flex-wrap items-center gap-2">
+            {submenu === 'nilai' && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setShowSimulator((v) => !v)}
+                  className={`px-3 py-2 rounded-xl border text-xs font-display font-extrabold flex items-center gap-1.5 cursor-pointer transition ${
+                    showSimulator
+                      ? 'bg-amber-600 text-white border-amber-600'
+                      : 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300'
+                  }`}
+                >
+                  <Sliders className="w-3.5 h-3.5" />
+                  <span>Simulator KKTP</span>
+                </button>
+
+                {!isWali && !isReadOnly && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void handleSyncToBukuInduk()}
+                      disabled={isSyncingBukuInduk || targetStudentsToRender.length === 0}
+                      className="px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-display font-black text-xs flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <BookOpen className="w-3.5 h-3.5" />
+                      <span>{isSyncingBukuInduk ? 'Menyimpan...' : 'Rekam ke Buku Induk'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setIsDapodikModalOpen(true)}
+                      className="px-3 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-display font-black text-xs flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5" />
+                      <span>Ekspor Dapodik (.xlsx)</span>
+                    </button>
+                  </>
+                )}
+              </>
+            )}
+
+            <button
+              type="button"
+              onClick={() => handleDownloadPdf('A4')}
+              disabled={renderedBundles.length === 0}
+              className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-display font-black text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              <FileDown className="w-4 h-4" />
+              <span>Unduh PDF A4</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleDownloadPdf('F4')}
+              disabled={renderedBundles.length === 0}
+              className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-display font-black text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              <FileDown className="w-4 h-4" />
+              <span>Unduh PDF F4</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="bg-emerald-600 hover:bg-emerald-700 text-white font-display font-black px-4 py-2 rounded-xl text-xs shadow-md shadow-emerald-500/20 flex items-center gap-1.5 cursor-pointer transition"
+            >
+              <Printer className="w-4 h-4" />
+              <span>Cetak ({paperSize})</span>
+            </button>
+          </div>
         </div>
       </div>
 
-      {!hasAnySubjectScores && (
+      {/* Collapsible Simulator Interval KKTP */}
+      {submenu === 'nilai' && showSimulator && (
+        <div className="no-print">
+          <KKTPIntervalSimulator
+            initialAmbang={defaultKktpAmbang}
+            subjectLabel={`${activeClass} • ${effectiveSubjects[0]?.name || 'Umum'}`}
+            readOnly={true}
+            compact={true}
+          />
+        </div>
+      )}
+
+      {submenu === 'nilai' && !hasAnySubjectScores && (
         <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 text-xs text-amber-900 flex items-center gap-3 no-print">
           <Info className="w-5 h-5 text-amber-600 shrink-0" />
           <div>
-            <span className="font-black block">Belum Ada Nilai Mata Pelajaran untuk {activeSemester} ({activeYear})</span>
+            <span className="font-black block">
+              Belum Ada Nilai Mata Pelajaran untuk {activeSemester} ({activeYear})
+            </span>
             <span className="text-[11px] text-amber-800">
               Nilai akhir, ekskul, catatan wali kelas, dan ketidakhadiran ditampilkan kosong/nol sampai guru menginput data pada semester ini.
             </span>
@@ -330,312 +765,710 @@ export const ERaporTab: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Printable Sheet */}
-      <div className="flex justify-center bg-slate-200/60 p-4 sm:p-8 rounded-3xl overflow-x-auto">
-        <div
-          className={`${
-            paperSize === 'A4' ? 'a4-rapor-sheet' : 'f4-rapor-sheet'
-          } shadow-2xl rounded-sm text-slate-900 font-sans border border-slate-300 bg-white`}
-        >
-          {/* KOP RESMI SEKOLAH with 2 LOGOS */}
-          {withKop && (
-            <div className="flex items-center justify-between border-b-4 border-slate-900 pb-3 mb-4">
-              <img
-                src={profile.logoKemendikbudUrl}
-                alt="Logo Kemendikbud"
-                className="w-16 h-16 object-contain shrink-0"
-              />
-              <div className="text-center px-2 flex-1">
-                <div className="text-[11px] font-bold uppercase tracking-widest text-slate-700">
-                  PEMERINTAH PROVINSI DKI JAKARTA
+      {/* SUBMENU 1: HALAMAN RAPOR DEPAN (4 LEMBAR RESMI) */}
+      {submenu === 'depan' && (
+        <div className="space-y-8 bg-slate-200/60 dark:bg-slate-800/40 p-4 sm:p-8 rounded-3xl overflow-x-auto">
+          {targetStudentsToRender.map((st, sIdx) => (
+            <div key={st.id} className="space-y-6">
+              {printScope === 'rombel' && (
+                <div className="no-print text-center text-xs font-black text-slate-600 dark:text-slate-300 uppercase">
+                  — Berkas Depan Siswa {sIdx + 1}: {st.nama} ({st.kelas}) —
                 </div>
-                <div className="text-[11px] font-extrabold uppercase text-slate-700">
-                  DINAS PENDIDIKAN DASAR & MENENGAH
-                </div>
-                <h1 className="text-xl sm:text-2xl font-display font-black tracking-tight text-slate-900 uppercase">
-                  {profile.name}
-                </h1>
-                <p className="text-[10px] text-slate-600 font-medium">
-                  NPSN: {profile.npsn} • {profile.alamat}
-                </p>
-                <p className="text-[10px] text-slate-600 font-medium">
-                  {profile.kecamatan}, {profile.kota}, {profile.provinsi}
-                </p>
-              </div>
-              <img
-                src={profile.logoSekolahUrl}
-                alt="Logo Sekolah"
-                className="w-16 h-16 object-contain shrink-0"
-              />
-            </div>
-          )}
-
-          {/* Rapor Header Title */}
-          <div className="text-center mb-3">
-            <h2 className="font-display font-black text-base uppercase tracking-wider text-slate-900">
-              LAPORAN HASIL BELAJAR (E-RAPOR)
-            </h2>
-            <span className="text-[11px] font-bold text-slate-600 uppercase">
-              KURIKULUM MERDEKA • {activeSemester} • TAHUN PELAJARAN {activeYear}
-            </span>
-          </div>
-
-          {/* Identity Grid */}
-          {student && (
-            <div className="grid grid-cols-2 gap-x-6 gap-y-1 text-xs border border-slate-900 p-2.5 rounded-lg mb-3 bg-slate-50/50">
-              <div className="flex">
-                <span className="w-32 font-bold text-slate-700">Nama Peserta Didik</span>
-                <span className="mr-2 font-bold">:</span>
-                <span className="font-bold text-slate-900 uppercase">{student.nama}</span>
-              </div>
-              <div className="flex">
-                <span className="w-32 font-bold text-slate-700">Kelas / Rombel</span>
-                <span className="mr-2 font-bold">:</span>
-                <span className="font-bold text-slate-900">{student.kelas}</span>
-              </div>
-              <div className="flex">
-                <span className="w-32 font-bold text-slate-700">NISN / ID Barcode</span>
-                <span className="mr-2 font-bold">:</span>
-                <span className="font-mono font-bold text-slate-900">
-                  {student.nisn} / {student.barcodeId}
-                </span>
-              </div>
-              <div className="flex">
-                <span className="w-32 font-bold text-slate-700">Fase</span>
-                <span className="mr-2 font-bold">:</span>
-                <span className="font-bold text-slate-900">
-                  {student.kelas.includes('1') || student.kelas.includes('2')
-                    ? 'Fase A'
-                    : student.kelas.includes('3') || student.kelas.includes('4')
-                    ? 'Fase B'
-                    : 'Fase C'}
-                </span>
-              </div>
-              <div className="flex">
-                <span className="w-32 font-bold text-slate-700">Agama</span>
-                <span className="mr-2 font-bold">:</span>
-                <span className="font-bold text-slate-900">{student.agama}</span>
-              </div>
-              <div className="flex">
-                <span className="w-32 font-bold text-slate-700">Sekolah</span>
-                <span className="mr-2 font-bold">:</span>
-                <span className="font-bold text-slate-900">{profile.name}</span>
-              </div>
-            </div>
-          )}
-
-          {/* Table Capaian Kompetensi */}
-          <div className="mb-3">
-            <table className="w-full text-left border-collapse border border-slate-900 text-xs">
-              <thead>
-                <tr className="bg-slate-200 text-slate-900 font-black border-b border-slate-900 text-center">
-                  <th className="p-2 border-r border-slate-900 w-8">No</th>
-                  <th className="p-2 border-r border-slate-900 w-44">Muatan Pembelajaran</th>
-                  <th className="p-2 border-r border-slate-900 w-16">Nilai Akhir</th>
-                  <th className="p-2">Capaian Kompetensi</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-900">
-                {subjectsWithGrades.map((sub, idx) => (
-                  <tr key={idx} className="border-b border-slate-900">
-                    <td className="p-2 border-r border-slate-900 text-center font-bold">{idx + 1}</td>
-                    <td className="p-2 border-r border-slate-900 font-bold leading-tight">
-                      <div>{sub.name}</div>
-                      {sub.source === 'final_grade' && (
-                        <div className="no-print mt-0.5">
-                          <span className="inline-block text-[9px] font-extrabold text-emerald-800 bg-emerald-100 px-1.5 py-0.2 rounded border border-emerald-300">
-                            Sumber: Nilai Akhir Langsung
-                          </span>
-                        </div>
-                      )}
-                    </td>
-                    <td className="p-2 border-r border-slate-900 text-center font-mono font-black text-sm">
-                      {sub.score > 0 ? sub.score : '-'}
-                    </td>
-                    <td className="p-2 text-[11px] leading-relaxed text-slate-800">{sub.cap}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-
-          {/* HASIL KOKURIKULER (PROJEK PENGUATAN PROFIL PELAJAR PANCASILA - P5) */}
-          <div className="border border-slate-900 rounded-lg p-2.5 mb-3 text-xs bg-slate-50/30">
-            <div className="flex items-center justify-between font-black text-slate-900 uppercase text-[11px] mb-1.5 pb-1 border-b border-slate-900">
-              <span className="flex items-center gap-1.5">
-                Hasil Kokurikuler (Projek Penguatan Profil Pelajar Pancasila)
-              </span>
-              {hasP5Content && (
-                <span className="text-[10px] font-bold text-slate-600 normal-case">
-                  Tema: Gerakan 7 Kebiasaan Anak Indonesia Hebat & Gaya Hidup Berkelanjutan
-                </span>
               )}
+
+              {/* LEMBAR 1: COVER RESMI */}
+              <div
+                className={`mx-auto ${
+                  paperSize === 'A4' ? 'a4-rapor-sheet' : 'f4-rapor-sheet'
+                } bg-white text-slate-900 shadow-2xl border-4 border-double border-slate-900 p-10 flex flex-col justify-between text-center rapor-page-break`}
+              >
+                <div className="flex items-center justify-center gap-8 pt-4">
+                  <img
+                    src={profile.logoKemendikbudUrl}
+                    alt="Logo Tut Wuri Handayani"
+                    className="w-20 h-20 object-contain"
+                  />
+                  <img
+                    src={profile.logoSekolahUrl}
+                    alt="Logo Sekolah"
+                    className="w-20 h-20 object-contain"
+                  />
+                </div>
+
+                <div className="space-y-3 my-auto">
+                  <div className="text-xl font-display font-black uppercase tracking-widest">
+                    RAPOR PESERTA DIDIK
+                  </div>
+                  <div className="text-base font-display font-extrabold uppercase">
+                    LAPORAN HASIL BELAJAR PESERTA DIDIK (RAPOR) SEKOLAH DASAR
+                  </div>
+                  <div className="pt-2">
+                    <div className="text-xl font-display font-black uppercase">
+                      {profile.name || SCHOOL_IDENTITY_DEFAULTS.namaSekolah}
+                    </div>
+                    <div className="text-xs font-mono font-bold text-slate-700 mt-1">
+                      NPSN: {profile.npsn || SCHOOL_IDENTITY_DEFAULTS.npsn}
+                    </div>
+                  </div>
+
+                  <div className="max-w-md mx-auto pt-10 space-y-5">
+                    <div>
+                      <div className="text-xs font-bold uppercase text-slate-600 mb-1.5">
+                        Nama Peserta Didik:
+                      </div>
+                      <div className="border-2 border-slate-900 py-3 px-4 rounded-md font-display font-black text-lg uppercase tracking-wide">
+                        {st.nama}
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="text-xs font-bold uppercase text-slate-600 mb-1.5">
+                        NISN / NIS:
+                      </div>
+                      <div className="border-2 border-slate-900 py-2.5 px-4 rounded-md font-mono font-black text-base">
+                        {st.nisn || '-'} / {st.nipd || st.barcodeId || '-'}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="pb-4 space-y-1">
+                  <div className="text-xs font-display font-black uppercase tracking-wider">
+                    KEMENTERIAN PENDIDIKAN DASAR DAN MENENGAH
+                  </div>
+                  <div className="text-xs font-display font-black uppercase tracking-wider">
+                    REPUBLIK INDONESIA
+                  </div>
+                </div>
+              </div>
+
+              {/* LEMBAR 2: IDENTITAS SEKOLAH */}
+              <div
+                className={`mx-auto ${
+                  paperSize === 'A4' ? 'a4-rapor-sheet' : 'f4-rapor-sheet'
+                } bg-white text-slate-900 shadow-2xl border border-slate-300 p-10 flex flex-col justify-between rapor-page-break`}
+              >
+                <div>
+                  <div className="text-center space-y-1 mb-10 pt-4">
+                    <h2 className="text-lg font-display font-black uppercase tracking-wider">
+                      LAPORAN HASIL BELAJAR PESERTA DIDIK
+                    </h2>
+                    <div className="text-sm font-display font-bold uppercase text-slate-700">
+                      IDENTITAS SEKOLAH DASAR
+                    </div>
+                  </div>
+
+                  <table className="w-full text-sm border-collapse">
+                    <tbody className="divide-y divide-slate-200">
+                      {[
+                        ['Nama Sekolah', (profile.name || SCHOOL_IDENTITY_DEFAULTS.namaSekolah).toUpperCase()],
+                        ['NPSN', profile.npsn || SCHOOL_IDENTITY_DEFAULTS.npsn],
+                        ['NIS / NSS / NDS', SCHOOL_IDENTITY_DEFAULTS.nisNssNds],
+                        ['Alamat Sekolah', profile.alamat || SCHOOL_IDENTITY_DEFAULTS.alamatSekolah],
+                        ['Kode Pos', SCHOOL_IDENTITY_DEFAULTS.kodePos],
+                        ['Kelurahan', SCHOOL_IDENTITY_DEFAULTS.kelurahan],
+                        ['Kecamatan', profile.kecamatan || SCHOOL_IDENTITY_DEFAULTS.kecamatan],
+                        ['Kota / Kabupaten', profile.kota || SCHOOL_IDENTITY_DEFAULTS.kota],
+                        ['Provinsi', profile.provinsi || SCHOOL_IDENTITY_DEFAULTS.provinsi],
+                        ['Website', SCHOOL_IDENTITY_DEFAULTS.website],
+                        ['E-mail', SCHOOL_IDENTITY_DEFAULTS.email],
+                      ].map(([label, value], i) => (
+                        <tr key={i}>
+                          <td className="py-3.5 font-bold text-slate-800 w-56">{label}</td>
+                          <td className="py-3.5 font-bold w-6">:</td>
+                          <td className="py-3.5 font-semibold text-slate-900">{value}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="text-center text-[10px] text-slate-500 pt-6 border-t border-slate-200">
+                  Identitas Resmi Satuan Pendidikan • {profile.name || SCHOOL_IDENTITY_DEFAULTS.namaSekolah}
+                </div>
+              </div>
+
+              {/* LEMBAR 3: IDENTITAS PESERTA DIDIK (17 BUTIR LENGKAP) */}
+              <div
+                className={`mx-auto ${
+                  paperSize === 'A4' ? 'a4-rapor-sheet' : 'f4-rapor-sheet'
+                } bg-white text-slate-900 shadow-2xl border border-slate-300 p-8 flex flex-col justify-between rapor-page-break`}
+              >
+                <div>
+                  <h2 className="text-center text-base font-display font-black uppercase tracking-wider mb-5">
+                    IDENTITAS PESERTA DIDIK
+                  </h2>
+
+                  <table className="w-full text-xs border-collapse">
+                    <tbody>
+                      {[
+                        ['1.', 'Nama Lengkap Peserta Didik', st.nama.toUpperCase()],
+                        ['2.', 'NIS / NISN', `${st.nipd || st.barcodeId || '-'} / ${st.nisn || '-'}`],
+                        ['3.', 'Tempat, Tanggal Lahir', `${st.tempatLahir || 'Jakarta'}, ${st.tanggalLahir || '-'}`],
+                        ['4.', 'Jenis Kelamin', st.jenisKelamin === 'P' ? 'Perempuan' : 'Laki-laki'],
+                        ['5.', 'Agama', st.agama || 'Islam'],
+                        ['6.', 'Pendidikan Sebelumnya', 'TK / PAUD'],
+                        ['7.', 'Alamat Peserta Didik', st.alamat || 'Jl. Rawabadak Utara, Koja, Jakarta Utara'],
+                        ['8.', 'Nama Orang Tua', ''],
+                        ['', 'a. Ayah', st.namaAyah || '-'],
+                        ['', 'b. Ibu', st.namaIbu || '-'],
+                        ['9.', 'Pekerjaan Orang Tua', ''],
+                        ['', 'a. Ayah', 'Wiraswasta / Karyawan'],
+                        ['', 'b. Ibu', 'Ibu Rumah Tangga'],
+                        ['10.', 'Alamat Orang Tua', ''],
+                        ['', 'Jalan', st.alamat || '-'],
+                        ['', 'Kelurahan / Desa', SCHOOL_IDENTITY_DEFAULTS.kelurahan],
+                        ['', 'Kecamatan', profile.kecamatan || SCHOOL_IDENTITY_DEFAULTS.kecamatan],
+                        ['', 'Kabupaten / Kota', profile.kota || SCHOOL_IDENTITY_DEFAULTS.kota],
+                        ['', 'Provinsi', profile.provinsi || SCHOOL_IDENTITY_DEFAULTS.provinsi],
+                        ['11.', 'Wali Peserta Didik', ''],
+                        ['', 'a. Nama Wali', st.namaWali || '-'],
+                        ['', 'b. Pekerjaan Wali', '-'],
+                        ['', 'c. Alamat Wali', st.namaWali ? st.alamat || '-' : '-'],
+                      ].map(([no, lbl, val], idx) => (
+                        <tr key={idx}>
+                          <td className="py-1 w-8 font-bold align-top">{no}</td>
+                          <td className="py-1 w-56 font-bold align-top">{lbl}</td>
+                          <td className="py-1 w-4 font-bold align-top">{val !== '' ? ':' : ''}</td>
+                          <td className="py-1 font-semibold align-top">{val}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Pas Foto 3x4 + TTD Kepala Sekolah */}
+                <div className="flex items-end justify-between px-6 pt-8 pb-2 text-xs">
+                  <div className="w-[28mm] h-[36mm] border-2 border-slate-900 flex flex-col items-center justify-center text-[10px] font-bold text-slate-600 ml-12">
+                    <span>Pas Foto</span>
+                    <span>3 × 4</span>
+                  </div>
+
+                  <div className="w-64 text-left">
+                    <div>Jakarta, {formattedPrintDate}</div>
+                    <div>Kepala Sekolah,</div>
+                    <div className="h-16" />
+                    <div className="font-black underline">{kepsek.nama || 'Darti Isyanti, M.Pd'}</div>
+                    <div className="font-mono text-[11px]">
+                      {formatNipLabel(kepsek.status || 'PNS', kepsek.nip || '197710102017082001')}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* LEMBAR 4: KETERANGAN PINDAH SEKOLAH (KELUAR) */}
+              <div
+                className={`mx-auto ${
+                  paperSize === 'A4' ? 'a4-rapor-sheet' : 'f4-rapor-sheet'
+                } bg-white text-slate-900 shadow-2xl border border-slate-300 p-8 flex flex-col justify-between rapor-page-break`}
+              >
+                <div>
+                  <h2 className="text-center text-base font-display font-black uppercase tracking-wider mb-3">
+                    KETERANGAN PINDAH SEKOLAH
+                  </h2>
+                  <div className="text-xs font-bold mb-4">
+                    Nama Peserta Didik : <span className="uppercase">{st.nama}</span>
+                  </div>
+
+                  <table className="w-full border-collapse border border-slate-900 text-[11px]">
+                    <thead>
+                      <tr className="bg-slate-100">
+                        <th colSpan={4} className="border border-slate-900 p-2 text-center font-black uppercase">
+                          KELUAR
+                        </th>
+                      </tr>
+                      <tr className="bg-slate-100 font-bold text-center">
+                        <th className="border border-slate-900 p-2 w-28">Tanggal</th>
+                        <th className="border border-slate-900 p-2 w-32">Kelas yang Ditinggalkan</th>
+                        <th className="border border-slate-900 p-2">
+                          Sebab-Sebab Keluar atau Atas Permintaan (Tertulis)
+                        </th>
+                        <th className="border border-slate-900 p-2 w-56">
+                          Tanda Tangan Kepala Sekolah, Stempel Sekolah, dan Tanda Tangan Orang Tua/Wali
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {[1, 2, 3].map((rowNo) => (
+                        <tr key={rowNo}>
+                          <td className="border border-slate-900 p-3 h-44 align-top" />
+                          <td className="border border-slate-900 p-3 align-top" />
+                          <td className="border border-slate-900 p-3 align-top" />
+                          <td className="border border-slate-900 p-3 align-top text-[10px]">
+                            <div>.................., ....................</div>
+                            <div>Kepala Sekolah,</div>
+                            <div className="h-12" />
+                            <div className="font-bold underline">{kepsek.nama || 'Darti Isyanti, M.Pd'}</div>
+                            <div className="font-mono text-[9.5px] mb-3">
+                              {formatNipLabel(kepsek.status || 'PNS', kepsek.nip || '197710102017082001')}
+                            </div>
+                            <div>Orang Tua / Wali,</div>
+                            <div className="h-8" />
+                            <div>(....................................)</div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="text-center text-[10px] text-slate-500 pt-4">
+                  Catatan Mutasi Keluar Resmi • {profile.name || SCHOOL_IDENTITY_DEFAULTS.namaSekolah}
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* SUBMENU 2: RAPOR NILAI & CAPAIAN MERDEKA */}
+      {submenu === 'nilai' && (
+        <div className="space-y-8 bg-slate-200/60 dark:bg-slate-800/40 p-4 sm:p-8 rounded-3xl overflow-x-auto">
+          {renderedBundles.map((bundle, bIdx) => (
+            <div
+              key={bundle.student.id}
+              className={`mx-auto ${
+                paperSize === 'A4' ? 'a4-rapor-sheet' : 'f4-rapor-sheet'
+              } shadow-2xl rounded-sm text-slate-900 font-sans border border-slate-300 bg-white ${
+                bIdx < renderedBundles.length - 1 ? 'rapor-page-break' : ''
+              }`}
+            >
+              {/* KOP RESMI SEKOLAH */}
+              {withKop && (
+                <div className="flex items-center justify-between border-b-4 border-slate-900 pb-3 mb-4">
+                  <img
+                    src={profile.logoKemendikbudUrl}
+                    alt="Logo Kemendikbud"
+                    className="w-16 h-16 object-contain shrink-0"
+                  />
+                  <div className="text-center px-2 flex-1">
+                    <div className="text-[11px] font-bold uppercase tracking-widest text-slate-700">
+                      PEMERINTAH PROVINSI DKI JAKARTA
+                    </div>
+                    <div className="text-[11px] font-extrabold uppercase text-slate-700">
+                      DINAS PENDIDIKAN DASAR &amp; MENENGAH
+                    </div>
+                    <h1 className="text-xl sm:text-2xl font-display font-black tracking-tight text-slate-900 uppercase">
+                      {profile.name || SCHOOL_IDENTITY_DEFAULTS.namaSekolah}
+                    </h1>
+                    <p className="text-[10px] text-slate-600 font-medium">
+                      NPSN: {profile.npsn || '20100673'} • {profile.alamat || SCHOOL_IDENTITY_DEFAULTS.alamatSekolah}
+                    </p>
+                    <p className="text-[10px] text-slate-600 font-medium">
+                      {profile.kecamatan}, {profile.kota}, {profile.provinsi}
+                    </p>
+                  </div>
+                  <img
+                    src={profile.logoSekolahUrl}
+                    alt="Logo Sekolah"
+                    className="w-16 h-16 object-contain shrink-0"
+                  />
+                </div>
+              )}
+
+              {/* Rapor Header Title */}
+              <div className="text-center mb-3">
+                <h2 className="font-display font-black text-base uppercase tracking-wider text-slate-900">
+                  LAPORAN HASIL BELAJAR (E-RAPOR)
+                </h2>
+                <span className="text-[11px] font-bold text-slate-600 uppercase">
+                  KURIKULUM MERDEKA • {activeSemester} • TAHUN PELAJARAN {activeYear}
+                </span>
+              </div>
+
+              {/* Identity Grid */}
+              <div className="grid grid-cols-2 gap-x-6 gap-y-1 text-xs border border-slate-900 p-2.5 rounded-lg mb-3 bg-slate-50/50">
+                <div className="flex">
+                  <span className="w-32 font-bold text-slate-700">Nama Peserta Didik</span>
+                  <span className="mr-2 font-bold">:</span>
+                  <span className="font-bold text-slate-900 uppercase">{bundle.student.nama}</span>
+                </div>
+                <div className="flex">
+                  <span className="w-32 font-bold text-slate-700">Kelas / Rombel</span>
+                  <span className="mr-2 font-bold">:</span>
+                  <span className="font-bold text-slate-900">{bundle.student.kelas}</span>
+                </div>
+                <div className="flex">
+                  <span className="w-32 font-bold text-slate-700">NISN / NIS</span>
+                  <span className="mr-2 font-bold">:</span>
+                  <span className="font-mono font-bold text-slate-900">
+                    {bundle.student.nisn} / {bundle.student.nipd || bundle.student.barcodeId}
+                  </span>
+                </div>
+                <div className="flex">
+                  <span className="w-32 font-bold text-slate-700">Fase / Layanan</span>
+                  <span className="mr-2 font-bold">:</span>
+                  <span className="font-bold text-slate-900">
+                    {bundle.student.kelas.includes('1') || bundle.student.kelas.includes('2')
+                      ? 'Fase A'
+                      : bundle.student.kelas.includes('3') || bundle.student.kelas.includes('4')
+                      ? 'Fase B'
+                      : 'Fase C'}{' '}
+                    • {bundle.isInklusi ? `Inklusi (${bundle.jenisInklusi.split('(')[0].trim()})` : 'Reguler'}
+                  </span>
+                </div>
+                <div className="flex">
+                  <span className="w-32 font-bold text-slate-700">Agama</span>
+                  <span className="mr-2 font-bold">:</span>
+                  <span className="font-bold text-slate-900">{bundle.student.agama}</span>
+                </div>
+                <div className="flex">
+                  <span className="w-32 font-bold text-slate-700">Sekolah</span>
+                  <span className="mr-2 font-bold">:</span>
+                  <span className="font-bold text-slate-900">{profile.name}</span>
+                </div>
+              </div>
+
+              {/* Table Capaian Kompetensi */}
+              <div className="mb-2.5">
+                <table className="w-full text-left border-collapse border border-slate-900 text-xs">
+                  <thead>
+                    <tr className="bg-slate-200 text-slate-900 font-black border-b border-slate-900 text-center">
+                      <th className="p-2 border-r border-slate-900 w-8">No</th>
+                      <th className="p-2 border-r border-slate-900 w-44">Muatan Pembelajaran</th>
+                      <th className="p-2 border-r border-slate-900 w-16">Nilai Akhir</th>
+                      <th className="p-2">Capaian Kompetensi</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-900">
+                    {bundle.subjectsWithGrades.map((sub, idx) => (
+                      <tr key={idx} className="border-b border-slate-900">
+                        <td className="p-2 border-r border-slate-900 text-center font-bold">{idx + 1}</td>
+                        <td className="p-2 border-r border-slate-900 font-bold leading-tight">
+                          <div>{sub.name}</div>
+                          {sub.isAdaptiveInklusi && (
+                            <div className="mt-0.5 text-[9px] font-bold text-amber-800">
+                              TP Adaptif PDBK (KKTP {sub.ambangKktp})
+                            </div>
+                          )}
+                        </td>
+                        <td className="p-2 border-r border-slate-900 text-center font-mono font-black text-sm">
+                          {sub.score > 0 ? sub.score : '-'}
+                        </td>
+                        <td className="p-2 text-[11px] leading-relaxed text-slate-800">{sub.cap}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Strip Referensi Interval KKTP (PI, C, B, SB) */}
+              <div className="border border-slate-400 rounded-md px-2.5 py-1.5 mb-2.5 text-[9.5px] bg-slate-50 flex flex-wrap items-center justify-between gap-2">
+                <span className="font-bold text-slate-700">
+                  Acuan Interval KKTP (Ambang {kktpLegend.ambang}, i={kktpLegend.intervalLabel}):
+                </span>
+                <div className="flex flex-wrap gap-2 font-mono font-bold text-slate-800">
+                  {kktpLegend.brackets.map((br) => (
+                    <span key={br.code}>
+                      {br.code}: {br.min}–{br.max} ({br.isTuntas ? 'Tuntas' : 'Perlu Intervensi'})
+                    </span>
+                  ))}
+                </div>
+              </div>
+
+              {/* HASIL KOKURIKULER — MAKSIMAL 3 DIMENSI PROFIL LULUSAN */}
+              <div className="border border-slate-900 rounded-lg p-2.5 mb-3 text-xs bg-slate-50/30">
+                <div className="flex items-center justify-between font-black text-slate-900 uppercase text-[11px] mb-1.5 pb-1 border-b border-slate-900">
+                  <span>
+                    Hasil Kokurikuler ({selectedThreeDimensions.length} Dimensi Profil Lulusan)
+                  </span>
+                  <span className="text-[10px] font-bold text-slate-600 normal-case">
+                    Tema: {kokurikulerConfig.temaProyek}
+                  </span>
+                </div>
+
+                <div className="space-y-1.5 text-xs">
+                  <div className="font-bold text-slate-900">
+                    Nama Kegiatan / Projek: &quot;{kokurikulerConfig.namaProyek}&quot;
+                  </div>
+                  <p className="text-[10.5px] text-slate-700 leading-relaxed italic">
+                    &quot;
+                    {kokurikulerConfig.studentNotes[bundle.student.id] ||
+                      kokurikulerConfig.deskripsiProyek}
+                    &quot;
+                  </p>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1 text-[10px]">
+                    {selectedThreeDimensions.map((dim, dIdx) => {
+                      const code =
+                        kokurikulerConfig.ratings[`${bundle.student.id}_${dim.id}`] || 'BSH';
+                      return (
+                        <div key={dim.id} className="p-2 bg-white border border-slate-400 rounded text-center">
+                          <div className="text-[9.5px] text-slate-600 font-bold leading-tight">
+                            {dIdx + 1}. {dim.shortName}
+                          </div>
+                          <div className="font-black text-emerald-900 text-[10px] mt-0.5">
+                            {getPredikatLabel(code)} ({code})
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
+              {/* Ekstrakurikuler & Kehadiran */}
+              <div className="grid grid-cols-2 gap-3 mb-3 text-xs">
+                <div className="border border-slate-900 rounded-lg p-2 bg-slate-50/30">
+                  <div className="font-black text-slate-900 uppercase text-[11px] mb-1.5 pb-1 border-b border-slate-900">
+                    Kegiatan Ekstrakurikuler
+                  </div>
+                  <table className="w-full text-left text-[10.5px]">
+                    <thead>
+                      <tr className="border-b border-slate-300 font-bold text-slate-800">
+                        <th className="pb-1 w-2/5">Kegiatan</th>
+                        <th className="pb-1 text-center w-1/5">Predikat</th>
+                        <th className="pb-1 w-2/5">Keterangan</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200">
+                      {bundle.ekskulList.length === 0 ? (
+                        <tr>
+                          <td colSpan={3} className="py-3 text-center text-slate-500 italic text-[10px]">
+                            Belum ada penilaian ekstrakurikuler pada {activeSemester}.
+                          </td>
+                        </tr>
+                      ) : (
+                        bundle.ekskulList.map((ek, i) => (
+                          <tr key={i}>
+                            <td className="py-1 font-semibold text-slate-900">{ek.nama}</td>
+                            <td className="py-1 text-center font-black text-emerald-800">{ek.predikat}</td>
+                            <td className="py-1 text-[9.5px] text-slate-600 leading-tight">{ek.keterangan}</td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="border border-slate-900 rounded-lg p-2 bg-slate-50/30">
+                  <div className="font-black text-slate-900 uppercase text-[11px] mb-1.5 pb-1 border-b border-slate-900">
+                    Ketidakhadiran ({activeSemester})
+                  </div>
+                  <div className="space-y-1 text-xs">
+                    <div className="flex justify-between">
+                      <span>Sakit (S)</span>
+                      <span className="font-bold">{bundle.absenceStats.S} Hari</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>Izin (I)</span>
+                      <span className="font-bold">{bundle.absenceStats.I} Hari</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>Tanpa Keterangan (A)</span>
+                      <span className="font-bold">{bundle.absenceStats.A} Hari</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Catatan Wali Kelas */}
+              <div className="border border-slate-900 rounded-lg p-2.5 mb-4 text-xs bg-slate-50/30">
+                <span className="font-black text-slate-900 uppercase text-[11px] block mb-1">
+                  Catatan Wali Kelas:
+                </span>
+                <p className="italic text-slate-800 text-[11px] leading-relaxed">
+                  &quot;{bundle.catatanWali}&quot;
+                </p>
+                <div className="mt-2 pt-1 border-t border-slate-300 font-bold text-slate-900 text-xs">
+                  Keputusan: <span className="font-black text-emerald-900">{bundle.keputusan}</span>
+                </div>
+              </div>
+
+              {/* Signatures */}
+              <div className="pt-2">
+                <div className="grid grid-cols-3 gap-4 text-center text-xs">
+                  <div>
+                    <p className="font-medium text-slate-700">
+                      Mengetahui,
+                      <br />
+                      Orang Tua / Wali Murid
+                    </p>
+                    <div style={{ height: '3.2cm' }} />
+                    <div className="sig-name-line w-40 mx-auto" />
+                    <p className="text-[10px] text-slate-500">(Nama Terang Orang Tua)</p>
+                  </div>
+
+                  <div>
+                    <p className="font-medium text-slate-700">
+                      Mengetahui,
+                      <br />
+                      Kepala Sekolah
+                      <br />
+                      {profile.name}
+                    </p>
+                    <div style={{ height: '2.7cm' }} />
+                    <div className="sig-name-line w-44 mx-auto font-black text-slate-900">
+                      {kepsek.nama || 'Darti Isyanti, M.Pd'}
+                    </div>
+                    <p className="text-[10px] font-mono text-slate-600">
+                      {formatNipLabel(kepsek.status || 'PNS', kepsek.nip || '197710102017082001')}
+                    </p>
+                  </div>
+
+                  <div>
+                    <div className="text-xs mb-1 text-slate-800 font-medium">
+                      Jakarta, {formattedPrintDate}
+                    </div>
+                    <p className="font-medium text-slate-700">
+                      Mengetahui,
+                      <br />
+                      Wali Kelas
+                    </p>
+                    <div style={{ height: '2.7cm' }} />
+                    <div className="sig-name-line w-44 mx-auto font-black text-slate-900">
+                      {wali?.nama || 'Belum Ditugaskan'}
+                    </div>
+                    <p className="text-[10px] font-mono text-slate-600">
+                      {formatNipLabel(wali?.statusPegawai, wali?.nip)}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="mt-4 pt-2 border-t border-slate-200 text-center text-[9px] text-slate-500">
+                Dokumen Resmi SERBU 21 (Sistem Edukasi, Rapor, dan Basis Data Utama) • {profile.name}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* MODAL EKSPOR / ISI OTOMATIS DAPODIK (.XLSX) */}
+      {isDapodikModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4 no-print">
+          <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-4xl w-full p-6 shadow-2xl border border-slate-100 dark:border-slate-800 space-y-4 max-h-[90vh] flex flex-col">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-3">
+              <div>
+                <h3 className="font-display font-black text-base text-slate-900 dark:text-white flex items-center gap-2">
+                  <FileSpreadsheet className="w-5 h-5 text-teal-600" />
+                  <span>Ekspor &amp; Isi Otomatis Blanko e-Rapor Dapodik ({activeClass})</span>
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Nilai dibulatkan ke bilangan bulat 0–100 dan diselaraskan dengan NISN serta Agama peserta didik. Unggah template kosong Dapodik (opsional) atau langsung unduh rekap siap impor.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsDapodikModalOpen(false)}
+                className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-400 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
             </div>
 
-            {hasP5Content ? (
-              <div className="space-y-1.5 text-xs">
-                <div className="flex flex-wrap items-center justify-between gap-1">
-                  <span className="font-bold text-slate-900">
-                    Nama Projek: &quot;Napas Hijau: Tanam, Kompos, Lestari!&quot;
-                  </span>
-                  <span className="text-[10px] font-extrabold bg-emerald-100 text-emerald-900 px-2 py-0.5 rounded border border-emerald-300">
-                    Predikat: Sangat Berkembang (SB)
-                  </span>
+            <div className="p-4 rounded-2xl bg-teal-50/70 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="text-xs space-y-1">
+                <div className="font-display font-black text-teal-950 dark:text-teal-200">
+                  1. Unggah Template Blanko Dapodik (Opsional)
                 </div>
-                <p className="text-[10.5px] text-slate-700 leading-relaxed italic">
-                  &quot;{currentNotes?.catatanWali
-                    ? `Ananda ${student?.nama || 'peserta didik'} menunjukkan partisipasi aktif, kemandirian, gotong royong, dan nalar kritis yang tinggi dalam pelaksanaan kegiatan penghijauan dan pembiasaan karakter Profil Pelajar Pancasila.`
-                    : `Peserta didik aktif berkolaborasi, bertanggung jawab dalam pengelolaan lingkungan sekolah, serta mengamalkan nilai-nilai luhur Pancasila secara nyata.`}&quot;
+                <p className="text-[11px] text-teal-800 dark:text-teal-300">
+                  {dapodikTemplateFile
+                    ? `File dipilih: ${dapodikTemplateFile.name} (nilai akan diisikan otomatis sesuai kolom NISN & Mapel)`
+                    : 'Jika dikosongkan, sistem membuat file Excel standar e-Rapor Dapodik siap pakai.'}
                 </p>
-
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 pt-0.5 text-[10px]">
-                  <div className="p-1.5 bg-white border border-slate-300 rounded text-center">
-                    <div className="text-[9px] text-slate-500 font-bold leading-tight">1. Beriman &amp; Bertakwa</div>
-                    <div className="font-black text-emerald-800 text-[9.5px]">Berkembang Sesuai Harapan</div>
-                  </div>
-                  <div className="p-1.5 bg-white border border-slate-300 rounded text-center">
-                    <div className="text-[9px] text-slate-500 font-bold leading-tight">2. Bergotong Royong</div>
-                    <div className="font-black text-emerald-800 text-[9.5px]">Sangat Berkembang</div>
-                  </div>
-                  <div className="p-1.5 bg-white border border-slate-300 rounded text-center">
-                    <div className="text-[9px] text-slate-500 font-bold leading-tight">3. Bernalar Kritis</div>
-                    <div className="font-black text-emerald-800 text-[9.5px]">Sangat Berkembang</div>
-                  </div>
-                  <div className="p-1.5 bg-white border border-slate-300 rounded text-center">
-                    <div className="text-[9px] text-slate-500 font-bold leading-tight">4. Mandiri &amp; Kreatif</div>
-                    <div className="font-black text-emerald-800 text-[9.5px]">Berkembang Sesuai Harapan</div>
-                  </div>
-                </div>
               </div>
-            ) : (
-              <p className="text-[11px] text-slate-500 italic py-2 text-center">
-                Belum ada data projek kokurikuler (P5) pada {activeSemester} ({activeYear}).
-              </p>
-            )}
-          </div>
-
-          {/* Ekstrakurikuler & Kehadiran in 2 columns */}
-          <div className="grid grid-cols-2 gap-3 mb-3 text-xs">
-            {/* Ekskul */}
-            <div className="border border-slate-900 rounded-lg p-2 bg-slate-50/30">
-              <div className="font-black text-slate-900 uppercase text-[11px] mb-1.5 pb-1 border-b border-slate-900 flex items-center justify-between">
-                <span>Kegiatan Ekstrakurikuler</span>
-                <span className="text-[9px] font-normal text-slate-500">Terkoneksi Penilaian Ekskul</span>
+              <div className="flex items-center gap-2 shrink-0">
+                <input
+                  ref={dapodikInputRef}
+                  type="file"
+                  accept=".xlsx,.xls"
+                  onChange={(e) => setDapodikTemplateFile(e.target.files?.[0] || null)}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={() => dapodikInputRef.current?.click()}
+                  className="px-3.5 py-2 rounded-xl bg-white dark:bg-slate-800 border border-teal-400 text-teal-900 dark:text-teal-200 font-display font-black text-xs flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>{dapodikTemplateFile ? 'Ganti File Template' : 'Pilih Blanko (.xlsx)'}</span>
+                </button>
+                {dapodikTemplateFile && (
+                  <button
+                    type="button"
+                    onClick={() => setDapodikTemplateFile(null)}
+                    className="px-2.5 py-2 rounded-xl bg-rose-50 text-rose-700 text-xs font-bold cursor-pointer"
+                  >
+                    Reset
+                  </button>
+                )}
               </div>
-              <table className="w-full text-left text-[10.5px]">
-                <thead>
-                  <tr className="border-b border-slate-300 font-bold text-slate-800">
-                    <th className="pb-1 w-2/5">Kegiatan</th>
-                    <th className="pb-1 text-center w-1/5">Predikat</th>
-                    <th className="pb-1 w-2/5">Keterangan / Pencapaian</th>
+            </div>
+
+            {/* Pratinjau Data Sebelum Unduh */}
+            <div className="overflow-auto flex-1 border border-slate-200 dark:border-slate-700 rounded-2xl">
+              <table className="w-full text-left border-collapse text-[11px]">
+                <thead className="sticky top-0 bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 font-display font-black">
+                  <tr>
+                    <th className="p-2.5">No</th>
+                    <th className="p-2.5">NISN</th>
+                    <th className="p-2.5">Nama Siswa</th>
+                    <th className="p-2.5">Agama</th>
+                    <th className="p-2.5 text-center">PAI/PAK</th>
+                    <th className="p-2.5 text-center">Pancasila</th>
+                    <th className="p-2.5 text-center">B. Indo</th>
+                    <th className="p-2.5 text-center">MTK</th>
+                    <th className="p-2.5 text-center">IPAS</th>
+                    <th className="p-2.5 text-center">PJOK</th>
+                    <th className="p-2.5 text-center">PLBJ</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-200">
-                  {ekskulList.length === 0 ? (
-                    <tr>
-                      <td colSpan={3} className="py-3 text-center text-slate-500 italic text-[10px]">
-                        Belum ada penilaian ekstrakurikuler pada {activeSemester}.
-                      </td>
-                    </tr>
-                  ) : (
-                    ekskulList.map((ek, i) => (
-                      <tr key={i}>
-                        <td className="py-1 font-semibold text-slate-900">{ek.nama}</td>
-                        <td className="py-1 text-center font-black text-emerald-800">{ek.predikat}</td>
-                        <td className="py-1 text-[9.5px] text-slate-600 leading-tight">{ek.keterangan}</td>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {dapodikPreviewRows.slice(0, 35).map((r, i) => {
+                    const findScore = (kw: string) => {
+                      const found = Object.entries(r.scoresBySubject).find(([k]) =>
+                        k.toLowerCase().includes(kw)
+                      );
+                      return found && found[1] > 0 ? found[1] : '-';
+                    };
+                    return (
+                      <tr key={r.studentId}>
+                        <td className="p-2 text-slate-500">{i + 1}</td>
+                        <td className="p-2 font-mono">{r.nisn}</td>
+                        <td className="p-2 font-bold text-slate-900 dark:text-white">{r.nama}</td>
+                        <td className="p-2">{r.agama}</td>
+                        <td className="p-2 text-center font-mono font-bold">{findScore('agama')}</td>
+                        <td className="p-2 text-center font-mono font-bold">{findScore('pancasila')}</td>
+                        <td className="p-2 text-center font-mono font-bold">{findScore('indonesia')}</td>
+                        <td className="p-2 text-center font-mono font-bold">{findScore('matematika')}</td>
+                        <td className="p-2 text-center font-mono font-bold">{findScore('ipas')}</td>
+                        <td className="p-2 text-center font-mono font-bold">{findScore('pjok')}</td>
+                        <td className="p-2 text-center font-mono font-bold">{findScore('plbj')}</td>
                       </tr>
-                    ))
-                  )}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
 
-            {/* Kehadiran */}
-            <div className="border border-slate-900 rounded-lg p-2 bg-slate-50/30">
-              <div className="font-black text-slate-900 uppercase text-[11px] mb-1.5 pb-1 border-b border-slate-900">
-                Ketidakhadiran ({activeSemester})
-              </div>
-              <div className="space-y-1 text-xs">
-                <div className="flex justify-between">
-                  <span>Sakit (S)</span>
-                  <span className="font-bold">{semesterAbsenceStats.S} Hari</span>
-                </div>
-                <div className="flex justify-between">
-                  <span>Izin (I)</span>
-                  <span className="font-bold">{semesterAbsenceStats.I} Hari</span>
-                </div>
-                <div className="flex justify-between">
-                  <span>Tanpa Keterangan (A)</span>
-                  <span className="font-bold">{semesterAbsenceStats.A} Hari</span>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Catatan Wali Kelas */}
-          <div className="border border-slate-900 rounded-lg p-2.5 mb-4 text-xs bg-slate-50/30">
-            <span className="font-black text-slate-900 uppercase text-[11px] block mb-1">
-              Catatan Wali Kelas:
-            </span>
-            <p className="italic text-slate-800 text-[11px] leading-relaxed">
-              &quot;{currentNotes?.catatanWali
-                ? currentNotes.catatanWali
-                : hasAnySubjectScores
-                ? getCatatanWaliOtomatisByRank(
-                    filteredStudents.findIndex((st) => st.id === student?.id) >= 0
-                      ? filteredStudents.findIndex((st) => st.id === student?.id) + 1
-                      : 1
-                  )
-                : 'Belum ada catatan wali kelas untuk semester ini.'}&quot;
-            </p>
-            <div className="mt-2 pt-1 border-t border-slate-300 font-bold text-slate-900 text-xs">
-              Keputusan: <span className="font-black text-emerald-900">{currentDecision}</span>
-            </div>
-          </div>
-
-          {/* Signatures */}
-          <div className="pt-2">
-            <div className="grid grid-cols-3 gap-4 text-center text-xs">
-              <div>
-                <p className="font-medium text-slate-700">Mengetahui,<br />Orang Tua / Wali Murid</p>
-                <div style={{ height: '4cm' }} />
-                <div className="sig-name-line w-40 mx-auto"></div>
-                <p className="text-[10px] text-slate-500">(Nama Terang Orang Tua)</p>
-              </div>
-
-              <div>
-                <p className="font-medium text-slate-700">Mengetahui,<br />Kepala Sekolah<br />{profile.name}</p>
-                <div style={{ height: '4cm' }} />
-                <div className="sig-name-line w-44 mx-auto font-black text-slate-900">
-                  {kepsek.nama}
-                </div>
-                <p className="text-[10px] font-mono text-slate-600">
-                  {kepsek.status === 'PPPK' ? 'NIPPPK. ' : kepsek.status === 'KKI' ? 'NIKKI. ' : 'NIP. '}
-                  {kepsek.nip}
-                </p>
-              </div>
-
-              <div>
-                <div className="text-xs mb-1 text-slate-800 font-medium">
-                  Jakarta, {formattedPrintDate}
-                </div>
-                <p className="font-medium text-slate-700">Mengetahui,<br />Wali Kelas</p>
-                <div style={{ height: '4cm' }} />
-                <div className="sig-name-line w-44 mx-auto font-black text-slate-900">
-                  {wali?.nama || 'Belum Ditugaskan'}
-                </div>
-                <p className="text-[10px] font-mono text-slate-600">
-                  {formatNipLabel(wali?.statusPegawai, wali?.nip)}
-                </p>
+            <div className="flex items-center justify-between pt-2">
+              <span className="text-[11px] font-bold text-slate-500 flex items-center gap-1.5">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                Total {dapodikPreviewRows.length} siswa siap diekspor ke Excel Dapodik
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsDapodikModalOpen(false)}
+                  className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs cursor-pointer"
+                >
+                  Tutup
+                </button>
+                <button
+                  type="button"
+                  disabled={isExportingDapodik || dapodikPreviewRows.length === 0}
+                  onClick={() => void handleRunDapodikExport()}
+                  className="px-5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white font-display font-black text-xs flex items-center gap-2 cursor-pointer"
+                >
+                  <FileSpreadsheet className="w-4 h-4" />
+                  <span>{isExportingDapodik ? 'Memproses...' : 'Unduh Excel Dapodik'}</span>
+                </button>
               </div>
             </div>
-          </div>
-
-          <div className="mt-6 pt-2 border-t border-slate-200 text-center text-[9px] text-slate-500">
-            Dokumen Resmi SERBU 21 (Sistem Edukasi, Rapor, dan Basis Data Utama) • {profile.name}
           </div>
         </div>
-      </div>
+      )}
     </section>
   );
 };

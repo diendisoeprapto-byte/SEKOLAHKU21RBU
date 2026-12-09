@@ -1,4 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import jsPDF from 'jspdf';
+import autoTable from 'jspdf-autotable';
 import {
   Activity,
   AlertCircle,
@@ -3864,6 +3866,7 @@ export const InputAktivitasKinerjaTab: React.FC<Props> = ({
       {/* =================================================================== */}
       {subTab === 'cek_capaian' && (
         <div className="space-y-4">
+          <div className="space-y-4 print:hidden">
           {/* Toolbar Bulan & Tahun Capaian Bulanan */}
           <div className="bg-white rounded-3xl p-4 border border-slate-200 shadow-xs flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2">
@@ -3910,6 +3913,106 @@ export const InputAktivitasKinerjaTab: React.FC<Props> = ({
                 type="button"
                 onClick={() => {
                   try {
+                    const monthLabel = INDONESIAN_MONTH_NAMES[selectedMonth - 1] || String(selectedMonth);
+                    const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+                    pdf.setFont('helvetica', 'bold');
+                    pdf.setFontSize(11);
+                    pdf.text('PEMERINTAH PROVINSI DKI JAKARTA • DINAS PENDIDIKAN', 105, 14, { align: 'center' });
+                    pdf.setFontSize(13);
+                    pdf.text((profileSettings.unitKerja || profile?.name || 'SDN RAWA BADAK UTARA 21').toUpperCase(), 105, 20, { align: 'center' });
+                    pdf.setFont('helvetica', 'normal');
+                    pdf.setFontSize(8.5);
+                    pdf.text(`NPSN: ${safeNpsn} • Jl. F. Gg. L. Rt.01/05 No.35, Koja, Jakarta Utara`, 105, 25, { align: 'center' });
+                    pdf.setLineWidth(0.6);
+                    pdf.line(14, 28, 196, 28);
+
+                    pdf.setFont('helvetica', 'bold');
+                    pdf.setFontSize(11);
+                    pdf.text(`LAPORAN CAPAIAN KINERJA BULANAN PEGAWAI`, 105, 35, { align: 'center' });
+                    pdf.setFont('helvetica', 'normal');
+                    pdf.setFontSize(9.5);
+                    pdf.text(`Periode: ${monthLabel} ${selectedYear}`, 105, 41, { align: 'center' });
+
+                    autoTable(pdf, {
+                      startY: 46,
+                      body: [
+                        ['Nama Pegawai', profileSettings.pegawaiNama || '-', 'Pejabat Penilai', profileSettings.penilaiNama || 'Darti Isyanti, M.Pd'],
+                        ['NIP / NRK', profileSettings.pegawaiNip || '-', 'NIP Pejabat Penilai', profileSettings.penilaiNip || '197710102017082001'],
+                        ['Jabatan / Gol.', `${profileSettings.pegawaiJabatan || 'Guru Kelas'} (${profileSettings.pegawaiGolongan || 'IX'})`, 'Predikat Periodik', currentMonthTrendRow?.periodicPredicate || 'Menunggu Nilai Perilaku'],
+                      ],
+                      theme: 'grid',
+                      styles: { fontSize: 8.5, cellPadding: 2, textColor: [0, 0, 0], lineColor: [0, 0, 0], lineWidth: 0.2 },
+                      columnStyles: { 0: { fontStyle: 'bold', cellWidth: 32 }, 1: { cellWidth: 60 }, 2: { fontStyle: 'bold', cellWidth: 35 }, 3: { cellWidth: 55 } },
+                    });
+
+                    const yAfterMeta = ((pdf as any).lastAutoTable?.finalY || 72) + 6;
+                    pdf.setFont('helvetica', 'bold');
+                    pdf.setFontSize(9.5);
+                    pdf.text('A. Ringkasan 3 Persentase Kinerja Wajib', 14, yAfterMeta);
+
+                    autoTable(pdf, {
+                      startY: yAfterMeta + 3,
+                      head: [['Komponen Kinerja', 'Rincian Hitungan', 'Capaian']],
+                      body: [
+                        ['1. Penilaian Perilaku Kerja (Kepsek)', `${threePercentages.jumlahNilaiPerilaku} / 14 × 100%`, `${threePercentages.perilakuPercent.toLocaleString('id-ID')}%`],
+                        [`2. Realisasi Indikator (${monthLabel})`, `${threePercentages.scheduledTotalNilaiBulan} / ${threePercentages.scheduledCountBulan} indikator`, `${threePercentages.realisasiIndikatorBulanPercent.toLocaleString('id-ID')}%`],
+                        ['3. Aktivitas Harian (Cap Target)', `${threePercentages.countedWaktuAktivitasMenit.toLocaleString('id-ID')} / ${threePercentages.targetWaktuKinerjaBulanMenit.toLocaleString('id-ID')} menit`, `${threePercentages.aktivitasPercent}%`],
+                      ],
+                      theme: 'grid',
+                      styles: { fontSize: 8.5, cellPadding: 2.2, textColor: [0, 0, 0], lineColor: [0, 0, 0], lineWidth: 0.2 },
+                      headStyles: { fillColor: [240, 240, 240], textColor: [0, 0, 0], fontStyle: 'bold' },
+                      columnStyles: { 2: { halign: 'center', fontStyle: 'bold', cellWidth: 26 } },
+                    });
+
+                    const yAfterSummary = ((pdf as any).lastAutoTable?.finalY || 110) + 6;
+                    pdf.setFont('helvetica', 'bold');
+                    pdf.setFontSize(9.5);
+                    pdf.text('B. Rincian Realisasi Rencana Kinerja (Renkin) Bulanan', 14, yAfterSummary);
+
+                    autoTable(pdf, {
+                      startY: yAfterSummary + 3,
+                      head: [['No', 'Indikator Rencana Kinerja', 'Target Bulan', 'Realisasi', 'Capaian']],
+                      body: scheduledRenkinProgress.map((row, i) => [
+                        String(i + 1),
+                        row.indicator.title,
+                        `${row.targetBulan} ${row.indicator.satuan || ''}`.trim(),
+                        `${row.realisasiBulan} ${row.indicator.satuan || ''}`.trim(),
+                        `${row.percentBulan}%`,
+                      ]),
+                      theme: 'grid',
+                      styles: { fontSize: 8, cellPadding: 2, textColor: [0, 0, 0], lineColor: [0, 0, 0], lineWidth: 0.2 },
+                      headStyles: { fillColor: [240, 240, 240], textColor: [0, 0, 0], fontStyle: 'bold' },
+                      columnStyles: { 0: { halign: 'center', cellWidth: 10 }, 2: { halign: 'center', cellWidth: 26 }, 3: { halign: 'center', cellWidth: 26 }, 4: { halign: 'center', cellWidth: 20 } },
+                    });
+
+                    const sigY = Math.min(252, ((pdf as any).lastAutoTable?.finalY || 200) + 12);
+                    pdf.setFont('helvetica', 'normal');
+                    pdf.setFontSize(9);
+                    pdf.text('Pejabat Penilai / Kepala Sekolah,', 20, sigY);
+                    pdf.text(`Jakarta, ${monthLabel} ${selectedYear}`, 132, sigY - 5);
+                    pdf.text('Pegawai Yang Dinilai,', 132, sigY);
+                    pdf.setFont('helvetica', 'bold');
+                    pdf.text(profileSettings.penilaiNama || 'Darti Isyanti, M.Pd', 20, sigY + 18);
+                    pdf.text(profileSettings.pegawaiNama || '-', 132, sigY + 18);
+                    pdf.setFont('helvetica', 'normal');
+                    pdf.text(`NIP. ${profileSettings.penilaiNip || '197710102017082001'}`, 20, sigY + 23);
+                    pdf.text(`NIP. ${profileSettings.pegawaiNip || '-'}`, 132, sigY + 23);
+
+                    pdf.save(`Laporan_Kinerja_Bulanan_${monthLabel}_${selectedYear}.pdf`);
+                    showToast(`Laporan Kinerja Bulanan (${monthLabel} ${selectedYear}) PDF berhasil diunduh!`, 'success');
+                  } catch {
+                    showToast('Gagal membuat file PDF laporan kinerja bulanan.', 'error');
+                  }
+                }}
+                className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-display font-extrabold text-xs flex items-center gap-1.5 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Unduh Laporan Bulanan (PDF)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  try {
                     exportMonthlyPerformanceToExcel({
                       year: selectedYear,
                       month: selectedMonth,
@@ -3937,7 +4040,7 @@ export const InputAktivitasKinerjaTab: React.FC<Props> = ({
                 className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 text-white font-display font-extrabold text-xs flex items-center gap-1.5 cursor-pointer no-print"
               >
                 <Printer className="w-3.5 h-3.5" />
-                <span>Cetak</span>
+                <span>Cetak Formal</span>
               </button>
             </div>
           </div>
@@ -4153,6 +4256,99 @@ export const InputAktivitasKinerjaTab: React.FC<Props> = ({
                   })}
                 </tbody>
               </table>
+            </div>
+          </div>
+          </div>
+
+          {/* Tampilan Cetak Resmi Hitam Putih Capaian Kinerja Bulanan */}
+          <div className="hidden print:block bg-white text-black p-4 space-y-4">
+            <div className="text-center border-b-2 border-black pb-2">
+              <div className="text-xs font-bold uppercase">Pemerintah Provinsi DKI Jakarta • Dinas Pendidikan</div>
+              <div className="text-base font-black uppercase">{profileSettings.unitKerja || profile?.name || 'SDN RAWA BADAK UTARA 21'}</div>
+              <div className="text-[11px]">NPSN: {safeNpsn} • Jl. F. Gg. L. Rt.01/05 No.35, Koja, Jakarta Utara</div>
+            </div>
+            <div className="text-center">
+              <div className="text-sm font-black uppercase">Laporan Capaian Kinerja Bulanan Pegawai</div>
+              <div className="text-xs">Periode: {INDONESIAN_MONTH_NAMES[selectedMonth - 1]} {selectedYear}</div>
+            </div>
+            <table className="w-full border-collapse border border-black text-xs">
+              <tbody>
+                <tr>
+                  <td className="border border-black px-2 py-1 font-bold w-36">Nama Pegawai</td>
+                  <td className="border border-black px-2 py-1">{profileSettings.pegawaiNama || '-'}</td>
+                  <td className="border border-black px-2 py-1 font-bold w-36">Pejabat Penilai</td>
+                  <td className="border border-black px-2 py-1">{profileSettings.penilaiNama || 'Darti Isyanti, M.Pd'}</td>
+                </tr>
+                <tr>
+                  <td className="border border-black px-2 py-1 font-bold">NIP / Jabatan</td>
+                  <td className="border border-black px-2 py-1">{profileSettings.pegawaiNip || '-'} / {profileSettings.pegawaiJabatan || 'Guru Kelas'}</td>
+                  <td className="border border-black px-2 py-1 font-bold">Predikat Periodik</td>
+                  <td className="border border-black px-2 py-1 font-bold">{currentMonthTrendRow?.periodicPredicate || 'Menunggu Nilai Perilaku'}</td>
+                </tr>
+              </tbody>
+            </table>
+            <table className="w-full border-collapse border border-black text-xs">
+              <thead>
+                <tr className="bg-gray-100">
+                  <th className="border border-black px-2 py-1 text-left">Komponen Persentase Wajib</th>
+                  <th className="border border-black px-2 py-1 text-left">Rincian</th>
+                  <th className="border border-black px-2 py-1 text-center w-24">Capaian</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td className="border border-black px-2 py-1">1. Penilaian Perilaku Kerja (Kepsek)</td>
+                  <td className="border border-black px-2 py-1">{threePercentages.jumlahNilaiPerilaku} / 14 × 100%</td>
+                  <td className="border border-black px-2 py-1 text-center font-bold">{threePercentages.perilakuPercent.toLocaleString('id-ID')}%</td>
+                </tr>
+                <tr>
+                  <td className="border border-black px-2 py-1">2. Realisasi Indikator ({INDONESIAN_MONTH_NAMES[selectedMonth - 1]})</td>
+                  <td className="border border-black px-2 py-1">{threePercentages.scheduledTotalNilaiBulan} / {threePercentages.scheduledCountBulan} indikator</td>
+                  <td className="border border-black px-2 py-1 text-center font-bold">{threePercentages.realisasiIndikatorBulanPercent.toLocaleString('id-ID')}%</td>
+                </tr>
+                <tr>
+                  <td className="border border-black px-2 py-1">3. Aktivitas Harian (Cap Maks. Target)</td>
+                  <td className="border border-black px-2 py-1">{threePercentages.countedWaktuAktivitasMenit.toLocaleString('id-ID')} / {threePercentages.targetWaktuKinerjaBulanMenit.toLocaleString('id-ID')} menit</td>
+                  <td className="border border-black px-2 py-1 text-center font-bold">{threePercentages.aktivitasPercent}%</td>
+                </tr>
+              </tbody>
+            </table>
+            <table className="w-full border-collapse border border-black text-[11px]">
+              <thead>
+                <tr className="bg-gray-100">
+                  <th className="border border-black px-2 py-1 text-center w-8">No</th>
+                  <th className="border border-black px-2 py-1 text-left">Indikator Rencana Kinerja (Renkin)</th>
+                  <th className="border border-black px-2 py-1 text-center w-24">Target</th>
+                  <th className="border border-black px-2 py-1 text-center w-24">Realisasi</th>
+                  <th className="border border-black px-2 py-1 text-center w-20">Capaian</th>
+                </tr>
+              </thead>
+              <tbody>
+                {scheduledRenkinProgress.map((row, idx) => (
+                  <tr key={row.indicator.id || idx}>
+                    <td className="border border-black px-2 py-1 text-center">{idx + 1}</td>
+                    <td className="border border-black px-2 py-1">{row.indicator.title}</td>
+                    <td className="border border-black px-2 py-1 text-center">{row.targetBulan} {row.indicator.satuan || ''}</td>
+                    <td className="border border-black px-2 py-1 text-center">{row.realisasiBulan} {row.indicator.satuan || ''}</td>
+                    <td className="border border-black px-2 py-1 text-center font-bold">{row.percentBulan}%</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <div className="pt-4 grid grid-cols-2 gap-8 text-xs">
+              <div>
+                <div>Pejabat Penilai / Kepala Sekolah,</div>
+                <div className="h-14" />
+                <div className="font-bold underline">{profileSettings.penilaiNama || 'Darti Isyanti, M.Pd'}</div>
+                <div>NIP. {profileSettings.penilaiNip || '197710102017082001'}</div>
+              </div>
+              <div>
+                <div>Jakarta, {INDONESIAN_MONTH_NAMES[selectedMonth - 1]} {selectedYear}</div>
+                <div>Pegawai Yang Dinilai,</div>
+                <div className="h-14" />
+                <div className="font-bold underline">{profileSettings.pegawaiNama || '-'}</div>
+                <div>NIP. {profileSettings.pegawaiNip || '-'}</div>
+              </div>
             </div>
           </div>
         </div>

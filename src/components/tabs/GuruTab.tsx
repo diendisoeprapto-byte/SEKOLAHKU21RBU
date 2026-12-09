@@ -14,7 +14,9 @@ import {
   ArrowDown,
   Search,
   X,
+  CloudUpload,
 } from 'lucide-react';
+import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { Teacher } from '../../types';
 import {
   downloadTemplateTeachersXLSX,
@@ -22,7 +24,10 @@ import {
   parseImportTeachersXLSX,
   generateAccountUsername,
 } from '../../utils/excel';
-import { MAX_TEACHERS } from '../../utils/teacherFirestore';
+import { MAX_TEACHERS, saveTeachersToFirestoreBatch } from '../../utils/teacherFirestore';
+import { saveStudentsToFirestoreBatch } from '../../utils/studentFirestore';
+import { CLASSES_LIST, getStoredAdminPassword, getStoredStudents } from '../../utils/storage';
+import { db, notifyCloudSyncState } from '../../utils/firebase';
 import {
   extractImageFilesFromClipboard,
   extractImageFilesFromDataTransfer,
@@ -73,13 +78,49 @@ export const GuruTab: React.FC<Props> = ({
   const [tmtPertama, setTmtPertama] = useState('');
   const [statusPernikahan, setStatusPernikahan] = useState<'Menikah' | 'Belum Menikah' | 'Janda' | 'Duda'>('Menikah');
   const [penugasan, setPenugasan] = useState('Tata Usaha');
+  const [tugasTambahanKelas, setTugasTambahanKelas] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('123');
   const [fotoUrl, setFotoUrl] = useState('https://images.unsplash.com/photo-1544005313-94ddf0286df2?w=150');
   const [deletingTeacher, setDeletingTeacher] = useState<Teacher | null>(null);
   const [isDraggingPhoto, setIsDraggingPhoto] = useState(false);
+  const [isSyncingAccounts, setIsSyncingAccounts] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const photoFileInputRef = useRef<HTMLInputElement>(null);
+
+  const handleSyncAccountsToCloud = async () => {
+    if (isSyncingAccounts) return;
+    setIsSyncingAccounts(true);
+    notifyCloudSyncState('syncing');
+    try {
+      const localStudents = getStoredStudents();
+      await saveTeachersToFirestoreBatch(teachers);
+      if (localStudents.length > 0) {
+        await saveStudentsToFirestoreBatch(localStudents);
+      }
+      const adminPass = getStoredAdminPassword().trim() || 'admin';
+      await setDoc(
+        doc(db, 'settings', 'admin_credentials'),
+        {
+          password: adminPass,
+          active: true,
+          updatedAt: new Date().toISOString(),
+          serverTime: serverTimestamp(),
+        },
+        { merge: true }
+      );
+      notifyCloudSyncState('connected');
+      showToast(
+        `Berhasil menyinkronkan ${teachers.length} akun Guru/Pegawai, ${localStudents.length} akun Siswa, & password Admin ke Cloud Firestore!`,
+        'success'
+      );
+    } catch (err: any) {
+      notifyCloudSyncState('offline');
+      showToast(`Gagal sinkronisasi akun ke Cloud: ${err?.message || 'Periksa koneksi internet'}`, 'error');
+    } finally {
+      setIsSyncingAccounts(false);
+    }
+  };
 
   const isAtMaxCapacity = teachers.length >= MAX_TEACHERS;
 
@@ -188,6 +229,7 @@ export const GuruTab: React.FC<Props> = ({
     setTmtPertama(t.tmtPertama);
     setStatusPernikahan(t.statusPernikahan);
     setPenugasan(t.penugasan);
+    setTugasTambahanKelas(t.tugasTambahanKelas || '');
     setUsername(t.username);
     setPassword(t.password);
     setFotoUrl(t.fotoUrl);
@@ -203,6 +245,7 @@ export const GuruTab: React.FC<Props> = ({
     setTmtPertama('');
     setStatusPernikahan('Menikah');
     setPenugasan('Kelas 6A');
+    setTugasTambahanKelas('');
     setUsername('');
     setPassword('123');
     setFotoUrl('https://images.unsplash.com/photo-1544005313-94ddf0286df2?w=150');
@@ -225,6 +268,7 @@ export const GuruTab: React.FC<Props> = ({
     );
     const finalUsername = username.trim() || generateAccountUsername(nama, nip, existingUsernames);
     const finalPassword = password.trim() || '123';
+    const cleanTugasTambahan = tugasTambahanKelas.trim() || undefined;
 
     if (editId) {
       const updated = teachers.map((t) =>
@@ -239,6 +283,7 @@ export const GuruTab: React.FC<Props> = ({
               tmtPertama,
               statusPernikahan,
               penugasan,
+              tugasTambahanKelas: cleanTugasTambahan,
               username: finalUsername,
               password: finalPassword,
               fotoUrl,
@@ -258,6 +303,7 @@ export const GuruTab: React.FC<Props> = ({
         tmtPertama,
         statusPernikahan,
         penugasan,
+        tugasTambahanKelas: cleanTugasTambahan,
         username: finalUsername,
         password: finalPassword,
         fotoUrl,
@@ -422,6 +468,16 @@ export const GuruTab: React.FC<Props> = ({
             >
               <FileSpreadsheet className="w-4 h-4" /> Export Guru (.XLSX)
             </button>
+            <button
+              type="button"
+              disabled={isSyncingAccounts}
+              onClick={handleSyncAccountsToCloud}
+              className="bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white font-display font-extrabold px-3.5 py-2 rounded-xl text-xs shadow-xs flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+              title="Kirim seluruh akun Guru, Siswa, dan Admin ke Cloud Firestore agar bisa login di semua perangkat"
+            >
+              <CloudUpload className="w-4 h-4" />
+              <span>{isSyncingAccounts ? 'Menyinkronkan...' : 'Sinkronkan Akun Lokal ke Cloud'}</span>
+            </button>
           </div>
         </div>
 
@@ -545,6 +601,25 @@ export const GuruTab: React.FC<Props> = ({
                 <option value="Guru Bahasa Inggris">Guru Bahasa Inggris</option>
                 <option value="Guru PAKBP">Guru PAKBP</option>
               </optgroup>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-extrabold text-slate-600 mb-1">
+              Tugas Tambahan (Wali Kelas)
+            </label>
+            <select
+              value={tugasTambahanKelas}
+              onChange={(e) => setTugasTambahanKelas(e.target.value)}
+              className="w-full px-3.5 py-2 rounded-xl border border-indigo-200 text-xs font-bold bg-indigo-50/40 text-indigo-950"
+              title="Opsional untuk Guru Mapel yang merangkap menjadi Wali Kelas"
+            >
+              <option value="">Tidak Ada (Sesuai Penugasan Utama)</option>
+              {CLASSES_LIST.map((cls) => (
+                <option key={cls} value={cls}>
+                  Wali {cls}
+                </option>
+              ))}
             </select>
           </div>
 
@@ -951,9 +1026,16 @@ export const GuruTab: React.FC<Props> = ({
                         <div className="text-[11px] text-slate-400">TMT: {t.tmtPertama}</div>
                       </td>
                       <td className="p-3 text-center">
-                        <span className={`inline-block px-3 py-1 rounded-full text-xs border shadow-2xs ${getJabatanBadge(t.penugasan)}`}>
-                          {t.penugasan}
-                        </span>
+                        <div className="flex flex-col items-center gap-1">
+                          <span className={`inline-block px-3 py-1 rounded-full text-xs border shadow-2xs ${getJabatanBadge(t.penugasan)}`}>
+                            {t.penugasan}
+                          </span>
+                          {t.tugasTambahanKelas && (
+                            <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-indigo-50 text-indigo-800 border border-indigo-200 whitespace-nowrap">
+                              Wali Tambahan: {t.tugasTambahanKelas}
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="p-3 text-center font-mono text-xs">
                         <span className="font-bold text-slate-800">{t.username}</span>

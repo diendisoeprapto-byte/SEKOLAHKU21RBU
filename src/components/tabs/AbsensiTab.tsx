@@ -1952,6 +1952,15 @@ export const AbsensiTab: React.FC<Props> = ({
       faceStreamRef.current = null;
       stopFaceCameraStream(enrollStreamRef.current, enrollVideoRef.current);
       enrollStreamRef.current = null;
+      try {
+        const sharedVideo = document.querySelector('#html5qr-code-full-region video') as HTMLVideoElement | null;
+        if (sharedVideo && sharedVideo.srcObject instanceof MediaStream) {
+          sharedVideo.srcObject.getTracks().forEach((t) => t.stop());
+          sharedVideo.srcObject = null;
+        }
+      } catch {
+        // ignore cleanup errors
+      }
     };
   }, []);
 

@@ -23,14 +23,77 @@ export const db = getFirestore(app);
 export const auth = getAuth(app);
 
 // Connection test helper
+export type CloudConnectionState = 'connected' | 'syncing' | 'offline';
+
+let currentCloudState: CloudConnectionState =
+  typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'connected';
+const cloudStatusListeners = new Set<(state: CloudConnectionState) => void>();
+let syncingTimer: ReturnType<typeof setTimeout> | null = null;
+
+export function notifyCloudSyncState(state: CloudConnectionState): void {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false && state !== 'offline') {
+    state = 'offline';
+  }
+  currentCloudState = state;
+  cloudStatusListeners.forEach((cb) => {
+    try {
+      cb(state);
+    } catch {
+      // ignore subscriber errors
+    }
+  });
+  if (state === 'syncing') {
+    if (syncingTimer) clearTimeout(syncingTimer);
+    syncingTimer = setTimeout(() => {
+      if (currentCloudState === 'syncing') {
+        notifyCloudSyncState(
+          typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'connected'
+        );
+      }
+    }, 3500);
+  }
+}
+
+export function subscribeCloudConnectionStatus(
+  cb: (state: CloudConnectionState) => void
+): () => void {
+  cloudStatusListeners.add(cb);
+  cb(currentCloudState);
+
+  const handleOnline = () => {
+    notifyCloudSyncState('syncing');
+    void testConnection().then((ok) => {
+      notifyCloudSyncState(ok ? 'connected' : 'offline');
+    });
+  };
+  const handleOffline = () => {
+    notifyCloudSyncState('offline');
+  };
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+  }
+
+  return () => {
+    cloudStatusListeners.delete(cb);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    }
+  };
+}
+
 export async function testConnection(): Promise<boolean> {
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
     console.log('Firebase connection established successfully to appadministrasi.');
+    notifyCloudSyncState('connected');
     return true;
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
       console.error('Please check your Firebase configuration or internet connection.');
+      notifyCloudSyncState('offline');
     } else {
       console.log('Firebase ping check completed:', error);
     }

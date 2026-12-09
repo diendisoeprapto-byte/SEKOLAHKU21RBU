@@ -1,5 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import * as XLSX from 'xlsx';
+import jsPDF from 'jspdf';
+import autoTable from 'jspdf-autotable';
+import { collection, onSnapshot } from 'firebase/firestore';
 import {
   AlertCircle,
   Calendar,
@@ -7,10 +10,14 @@ import {
   Clock,
   Download,
   FileSpreadsheet,
+  FileText,
   Layers,
   Lock,
   Power,
+  Printer,
+  Radio,
   RefreshCw,
+  RotateCcw,
   Save,
   Search,
   ShieldCheck,
@@ -29,7 +36,18 @@ import {
 } from '../types';
 import { getLocalTimeStr, getLocalTodayStr, formatTanggalIndo } from '../utils/dateUtils';
 import { getActiveSchoolNpsn } from '../utils/examAnswerKeyFirestore';
-import { AttendanceRecordItem, getStoredAttendance } from '../utils/storage';
+import { db } from '../utils/firebase';
+import { TKA_JENIS_LIST } from '../data/defaultData';
+import {
+  AttendanceRecordItem,
+  TKASubmissionItem,
+  deleteSingleTkaSubmissionFromStorage,
+  getStoredAttendance,
+} from '../utils/storage';
+import {
+  TKA_SUBMISSIONS_COLLECTION,
+  deleteSingleTkaSubmissionFromFirestore,
+} from '../utils/tkaFirestore';
 import {
   buildDefaultTkaSessionConfig,
   buildTkaSessionPreviewSchedule,
@@ -88,7 +106,17 @@ export const TkaSettingPanel: React.FC<TkaSettingPanelProps> = ({
     text: string;
   } | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
+  const [monitorPaketFilter, setMonitorPaketFilter] = useState<string>('all');
+  const [monitorStatusFilter, setMonitorStatusFilter] = useState<'all' | 'belum' | 'sedang' | 'selesai'>('all');
+  const [liveSubmissions, setLiveSubmissions] = useState<TKASubmissionItem[]>([]);
+  const [unlockingStudentId, setUnlockingStudentId] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState<Date>(() => new Date());
+
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebouncedSearchQuery(searchQuery), 250);
+    return () => window.clearTimeout(t);
+  }, [searchQuery]);
 
   // Update clock every 15s for live session status indicators
   useEffect(() => {
@@ -97,6 +125,35 @@ export const TkaSettingPanel: React.FC<TkaSettingPanelProps> = ({
     }, 15000);
     return () => window.clearInterval(timer);
   }, []);
+
+  // Scoped listener untuk Monitor Live Sesi TKA (unsubscribe otomatis saat keluar menu)
+  useEffect(() => {
+    if (!hasAccess) return;
+    let isMounted = true;
+    const unsub = onSnapshot(
+      collection(db, TKA_SUBMISSIONS_COLLECTION),
+      (snapshot) => {
+        if (!isMounted) return;
+        const rows: TKASubmissionItem[] = [];
+        snapshot.forEach((docSnap) => {
+          const raw = docSnap.data() as any;
+          const { serverTime: _st, ...rest } = raw || {};
+          rows.push({
+            ...(rest as TKASubmissionItem),
+            id: docSnap.id,
+          });
+        });
+        setLiveSubmissions(rows);
+      },
+      (err) => {
+        console.warn('Monitor Live TKA listener warning:', err?.message || err);
+      }
+    );
+    return () => {
+      isMounted = false;
+      unsub();
+    };
+  }, [hasAccess]);
 
   // Subscribe config from Firestore
   useEffect(() => {
@@ -200,6 +257,108 @@ export const TkaSettingPanel: React.FC<TkaSettingPanelProps> = ({
 
   const nowHHMM = useMemo(() => getLocalTimeStr(nowTick, false), [nowTick]);
   const nowMinutes = useMemo(() => parseTimeToMinutes(nowHHMM, 0), [nowHHMM]);
+
+  const sessionLookupByStudentId = useMemo(() => {
+    const map = new Map<string, { sessionName: string; timeRange: string }>();
+    sessionsDoc?.sessions?.forEach((sess) => {
+      const range = computeSessionTimeRange(sess.sessionNumber, config);
+      sess.participants.forEach((p) => {
+        if (p.studentId) {
+          map.set(p.studentId, {
+            sessionName: sess.sessionName,
+            timeRange: `${range.startTime}–${range.endTime} WIB`,
+          });
+        }
+      });
+    });
+    return map;
+  }, [sessionsDoc, config]);
+
+  const monitorRows = useMemo(() => {
+    const q = debouncedSearchQuery.trim().toLowerCase();
+    return eligibleStudents
+      .map((student) => {
+        const studentSubs = liveSubmissions.filter((sub) => {
+          const sameStudent =
+            sub.studentId === student.id ||
+            (student.nisn && sub.nisn === student.nisn);
+          if (!sameStudent) return false;
+          if (monitorPaketFilter === 'all') return true;
+          const basePaket = (sub.paketDasar || sub.paket || '').replace(/\s*\([^)]*\)\s*$/, '').trim();
+          return basePaket === monitorPaketFilter || sub.paket === monitorPaketFilter;
+        });
+
+        const hasCompleted = studentSubs.some(
+          (s) =>
+            s.statusPengerjaan === 'selesai' ||
+            s.isLocked === true ||
+            (Array.isArray(s.completedMapels) && s.completedMapels.length > 0)
+        );
+        const isInProgress = !hasCompleted && studentSubs.some((s) => s.statusPengerjaan === 'sedang_mengerjakan');
+        const liveStatus: 'belum' | 'sedang' | 'selesai' = hasCompleted
+          ? 'selesai'
+          : isInProgress
+          ? 'sedang'
+          : 'belum';
+
+        const latestSub = [...studentSubs].sort((a, b) =>
+          (b.updatedAt || '').localeCompare(a.updatedAt || '')
+        )[0];
+
+        const sessionInfo = sessionLookupByStudentId.get(student.id);
+
+        return {
+          student,
+          studentSubs,
+          latestSub,
+          liveStatus,
+          sessionInfo,
+        };
+      })
+      .filter((row) => {
+        if (monitorStatusFilter !== 'all' && row.liveStatus !== monitorStatusFilter) return false;
+        if (!q) return true;
+        return (
+          row.student.nama.toLowerCase().includes(q) ||
+          String(row.student.nisn || '').toLowerCase().includes(q) ||
+          String(row.student.kelas || '').toLowerCase().includes(q)
+        );
+      });
+  }, [
+    eligibleStudents,
+    liveSubmissions,
+    monitorPaketFilter,
+    monitorStatusFilter,
+    debouncedSearchQuery,
+    sessionLookupByStudentId,
+  ]);
+
+  const monitorCounts = useMemo(() => {
+    let selesai = 0;
+    let sedang = 0;
+    let belum = 0;
+    eligibleStudents.forEach((student) => {
+      const studentSubs = liveSubmissions.filter((sub) => {
+        const sameStudent =
+          sub.studentId === student.id || (student.nisn && sub.nisn === student.nisn);
+        if (!sameStudent) return false;
+        if (monitorPaketFilter === 'all') return true;
+        const basePaket = (sub.paketDasar || sub.paket || '').replace(/\s*\([^)]*\)\s*$/, '').trim();
+        return basePaket === monitorPaketFilter || sub.paket === monitorPaketFilter;
+      });
+      const hasCompleted = studentSubs.some(
+        (s) =>
+          s.statusPengerjaan === 'selesai' ||
+          s.isLocked === true ||
+          (Array.isArray(s.completedMapels) && s.completedMapels.length > 0)
+      );
+      const isInProgress = !hasCompleted && studentSubs.some((s) => s.statusPengerjaan === 'sedang_mengerjakan');
+      if (hasCompleted) selesai += 1;
+      else if (isInProgress) sedang += 1;
+      else belum += 1;
+    });
+    return { total: eligibleStudents.length, selesai, sedang, belum };
+  }, [eligibleStudents, liveSubmissions, monitorPaketFilter]);
 
   if (!hasAccess) {
     return (
@@ -387,10 +546,275 @@ export const TkaSettingPanel: React.FC<TkaSettingPanelProps> = ({
     XLSX.writeFile(wb, `Sesi_TKA_${selectedDate}.xlsx`);
   };
 
-  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const handleAllowSusulan = async (student: Student, matchedSubmissions: TKASubmissionItem[]) => {
+    setUnlockingStudentId(student.id);
+    setFeedback(null);
+    try {
+      for (const sub of matchedSubmissions) {
+        if (sub?.id) {
+          await deleteSingleTkaSubmissionFromFirestore(sub.id);
+        }
+        deleteSingleTkaSubmissionFromStorage({
+          id: sub?.id,
+          studentId: student.id,
+          nisn: student.nisn,
+          studentName: student.nama,
+          paket: sub?.paket || (monitorPaketFilter !== 'all' ? monitorPaketFilter : undefined),
+        });
+      }
+
+      if (matchedSubmissions.length === 0) {
+        deleteSingleTkaSubmissionFromStorage({
+          studentId: student.id,
+          nisn: student.nisn,
+          studentName: student.nama,
+          paket: monitorPaketFilter !== 'all' ? monitorPaketFilter : undefined,
+        });
+      }
+
+      // Bila jadwal sesi sudah di-generate dan siswa belum masuk sesi manapun, masukkan ke Sesi Susulan agar bisa login saat sakelar ON
+      if (sessionsDoc && !sessionLookupByStudentId.has(student.id)) {
+        const nextSessions = sessionsDoc.sessions.map((s) => ({
+          ...s,
+          participants: [...s.participants],
+          classesIncluded: [...s.classesIncluded],
+        }));
+        const existingSusulanIdx = nextSessions.findIndex((s) =>
+          s.sessionName.toLowerCase().includes('susulan')
+        );
+        const sameClassStudents = eligibleStudents
+          .filter((st) => st.kelas === student.kelas)
+          .sort((a, b) => a.nama.localeCompare(b.nama, 'id'));
+        const absenIdx = sameClassStudents.findIndex((st) => st.id === student.id);
+        const participantEntry = {
+          studentId: student.id,
+          nisn: student.nisn || '-',
+          nama: student.nama,
+          kelas: student.kelas || 'Kelas 6',
+          absenNumber: absenIdx >= 0 ? absenIdx + 1 : 1,
+          attendanceTime: 'Susulan',
+          attendanceStatus: 'H' as const,
+        };
+        if (existingSusulanIdx >= 0) {
+          const targetSess = nextSessions[existingSusulanIdx];
+          targetSess.participants.push(participantEntry);
+          targetSess.participantCount = targetSess.participants.length;
+          targetSess.capacity = Math.max(targetSess.capacity, targetSess.participantCount);
+          if (!targetSess.classesIncluded.includes(participantEntry.kelas)) {
+            targetSess.classesIncluded.push(participantEntry.kelas);
+          }
+        } else {
+          const nextNum = nextSessions.reduce((mx, s) => Math.max(mx, s.sessionNumber), 0) + 1;
+          const range = computeSessionTimeRange(nextNum, config);
+          nextSessions.push({
+            sessionNumber: nextNum,
+            sessionName: `Sesi ${nextNum} (Susulan)`,
+            capacity: Math.max(1, config.capacityPerSession || 20),
+            participantCount: 1,
+            classesIncluded: [participantEntry.kelas],
+            startTime: range.startTime,
+            endTime: range.endTime,
+            participants: [participantEntry],
+          });
+        }
+        const totalEligibleCount = nextSessions.reduce((acc, s) => acc + s.participants.length, 0);
+        const updatedDoc: TkaSessionsDateDoc = {
+          ...sessionsDoc,
+          totalPresentEligible: totalEligibleCount,
+          sessions: nextSessions,
+          updatedAt: new Date().toISOString(),
+        };
+        const savedDoc = await saveTkaSessionsToFirestore(updatedDoc, activeNpsn);
+        setSessionsDoc(savedDoc);
+      }
+
+      setFeedback({
+        type: 'success',
+        text: `Izin Susulan aktif untuk ${student.nama} (${student.kelas}). Kunci sesi sebelumnya telah dibuka dan siswa dapat mengerjakan ujian susulan.`,
+      });
+    } catch (err: any) {
+      setFeedback({
+        type: 'error',
+        text: err?.message || `Gagal memproses izin susulan untuk ${student.nama}.`,
+      });
+    } finally {
+      setUnlockingStudentId(null);
+    }
+  };
+
+  const handleDownloadAttendancePdf = () => {
+    const docPdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+    const sessionGroups =
+      sessionsDoc && sessionsDoc.sessions.length > 0
+        ? sessionsDoc.sessions.map((sess) => ({
+            title: `${sess.sessionName} (${computeSessionTimeRange(sess.sessionNumber, config).startTime} – ${computeSessionTimeRange(sess.sessionNumber, config).endTime} WIB)`,
+            rows: sess.participants.map((p, idx) => [
+              String(idx + 1),
+              String(p.absenNumber || '-'),
+              p.nama,
+              p.nisn || '-',
+              p.kelas || '-',
+              p.attendanceTime || '-',
+              '',
+            ]),
+          }))
+        : [
+            {
+              title: 'Daftar Peserta Kelas 6 (Belum Dibagi Sesi)',
+              rows: eligibleStudents.map((s, idx) => [
+                String(idx + 1),
+                String(idx + 1),
+                s.nama,
+                s.nisn || '-',
+                s.kelas || '-',
+                '-',
+                '',
+              ]),
+            },
+          ];
+
+    sessionGroups.forEach((group, gIdx) => {
+      if (gIdx > 0) docPdf.addPage();
+      docPdf.setFont('helvetica', 'bold');
+      docPdf.setFontSize(11);
+      docPdf.text('PEMERINTAH PROVINSI DKI JAKARTA • DINAS PENDIDIKAN', 105, 14, { align: 'center' });
+      docPdf.setFontSize(13);
+      docPdf.text('SDN RAWA BADAK UTARA 21', 105, 20, { align: 'center' });
+      docPdf.setFont('helvetica', 'normal');
+      docPdf.setFontSize(8.5);
+      docPdf.text(`NPSN: ${activeNpsn} • Jl. F. Gg. L. Rt.01/05 No.35, Rawabadak Utara, Koja, Jakarta Utara`, 105, 25, { align: 'center' });
+      docPdf.setLineWidth(0.6);
+      docPdf.line(14, 28, 196, 28);
+
+      docPdf.setFont('helvetica', 'bold');
+      docPdf.setFontSize(11);
+      docPdf.text('DAFTAR HADIR PESERTA TES KEMAMPUAN AKADEMIK (TKA)', 105, 35, { align: 'center' });
+      docPdf.setFont('helvetica', 'normal');
+      docPdf.setFontSize(9);
+      docPdf.text(`Tanggal: ${formatTanggalIndo(selectedDate)}   |   ${group.title}`, 105, 41, { align: 'center' });
+
+      autoTable(docPdf, {
+        startY: 46,
+        head: [['No', 'No. Absen', 'Nama Peserta', 'NISN', 'Kelas', 'Jam Hadir', 'Tanda Tangan']],
+        body: group.rows,
+        theme: 'grid',
+        styles: {
+          fontSize: 8.5,
+          cellPadding: 2.2,
+          textColor: [0, 0, 0],
+          lineColor: [0, 0, 0],
+          lineWidth: 0.2,
+        },
+        headStyles: {
+          fillColor: [240, 240, 240],
+          textColor: [0, 0, 0],
+          fontStyle: 'bold',
+          halign: 'center',
+        },
+        columnStyles: {
+          0: { halign: 'center', cellWidth: 10 },
+          1: { halign: 'center', cellWidth: 18 },
+          2: { cellWidth: 55 },
+          3: { halign: 'center', cellWidth: 26 },
+          4: { halign: 'center', cellWidth: 20 },
+          5: { halign: 'center', cellWidth: 22 },
+          6: { cellWidth: 31 },
+        },
+      });
+
+      const finalY = Math.min(255, ((docPdf as any).lastAutoTable?.finalY || 180) + 12);
+      docPdf.setFontSize(9);
+      docPdf.text('Mengetahui,', 132, finalY);
+      docPdf.text('Kepala SDN Rawa Badak Utara 21', 132, finalY + 5);
+      docPdf.setFont('helvetica', 'bold');
+      docPdf.text('Darti Isyanti, M.Pd', 132, finalY + 23);
+      docPdf.setFont('helvetica', 'normal');
+      docPdf.text('NIP. 197710102017082001', 132, finalY + 28);
+    });
+
+    docPdf.save(`Daftar_Hadir_TKA_${selectedDate}.pdf`);
+  };
+
+  const handleDownloadSessionCardsPdf = () => {
+    const participantsForCards =
+      sessionsDoc && sessionsDoc.sessions.length > 0
+        ? sessionsDoc.sessions.flatMap((sess) => {
+            const range = computeSessionTimeRange(sess.sessionNumber, config);
+            return sess.participants.map((p) => ({
+              nama: p.nama,
+              nisn: p.nisn || '-',
+              kelas: p.kelas || '-',
+              absen: p.absenNumber || '-',
+              sesi: sess.sessionName,
+              waktu: `${range.startTime} – ${range.endTime} WIB`,
+            }));
+          })
+        : eligibleStudents.map((s, idx) => ({
+            nama: s.nama,
+            nisn: s.nisn || '-',
+            kelas: s.kelas || '-',
+            absen: idx + 1,
+            sesi: 'Sesi Umum',
+            waktu: `${config.session1StartTime} WIB`,
+          }));
+
+    if (participantsForCards.length === 0) return;
+
+    const docPdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+    const cardW = 86;
+    const cardH = 60;
+    const marginX = 14;
+    const marginY = 14;
+    const gapX = 10;
+    const gapY = 8;
+
+    participantsForCards.forEach((item, idx) => {
+      const pageSlot = idx % 8;
+      if (idx > 0 && pageSlot === 0) {
+        docPdf.addPage();
+      }
+      const col = pageSlot % 2;
+      const row = Math.floor(pageSlot / 2);
+      const x = marginX + col * (cardW + gapX);
+      const y = marginY + row * (cardH + gapY);
+
+      docPdf.setDrawColor(0, 0, 0);
+      docPdf.setLineWidth(0.35);
+      docPdf.rect(x, y, cardW, cardH);
+
+      docPdf.setFont('helvetica', 'bold');
+      docPdf.setFontSize(8.5);
+      docPdf.text('KARTU PESERTA TES KEMAMPUAN AKADEMIK (TKA)', x + cardW / 2, y + 6, { align: 'center' });
+      docPdf.setFontSize(7.5);
+      docPdf.text(`SDN RAWA BADAK UTARA 21 • NPSN ${activeNpsn}`, x + cardW / 2, y + 10.5, { align: 'center' });
+      docPdf.line(x + 3, y + 12.5, x + cardW - 3, y + 12.5);
+
+      docPdf.setFont('helvetica', 'normal');
+      docPdf.setFontSize(8);
+      docPdf.text(`Nama   : ${item.nama.slice(0, 28)}`, x + 4, y + 18);
+      docPdf.text(`NISN   : ${item.nisn}`, x + 4, y + 23);
+      docPdf.text(`Kelas  : ${item.kelas}  |  No. Absen: ${item.absen}`, x + 4, y + 28);
+      docPdf.setFont('helvetica', 'bold');
+      docPdf.text(`Sesi   : ${item.sesi}`, x + 4, y + 34);
+      docPdf.setFont('helvetica', 'normal');
+      docPdf.text(`Jadwal : ${formatTanggalIndo(selectedDate)} (${item.waktu})`, x + 4, y + 39);
+
+      docPdf.setFontSize(7);
+      docPdf.text('Kepala Sekolah,', x + cardW - 36, y + 46);
+      docPdf.setFont('helvetica', 'bold');
+      docPdf.text('Darti Isyanti, M.Pd', x + cardW - 36, y + 54);
+      docPdf.setFont('helvetica', 'normal');
+      docPdf.text('NIP. 197710102017082001', x + cardW - 36, y + 57.5);
+    });
+
+    docPdf.save(`Kartu_Sesi_TKA_${selectedDate}.pdf`);
+  };
+
+  const normalizedQuery = debouncedSearchQuery.trim().toLowerCase();
 
   return (
     <div className="space-y-6">
+      <div className="space-y-6 print:hidden">
       {/* Header Banner */}
       <div className="bg-gradient-to-r from-indigo-700 via-blue-700 to-cyan-700 rounded-2xl p-6 text-white shadow-lg">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
@@ -826,11 +1250,35 @@ export const TkaSettingPanel: React.FC<TkaSettingPanelProps> = ({
                 className="pl-9 pr-3 py-2 text-xs border border-slate-300 rounded-xl focus:ring-2 focus:ring-indigo-500 w-56"
               />
             </div>
+            <button
+              type="button"
+              onClick={handleDownloadAttendancePdf}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-bold transition cursor-pointer"
+            >
+              <FileText className="w-4 h-4 text-rose-600" />
+              Daftar Hadir (PDF)
+            </button>
+            <button
+              type="button"
+              onClick={handleDownloadSessionCardsPdf}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-bold transition cursor-pointer"
+            >
+              <Download className="w-4 h-4 text-indigo-600" />
+              Kartu Sesi (PDF)
+            </button>
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold transition cursor-pointer"
+            >
+              <Printer className="w-4 h-4" />
+              Cetak Formal
+            </button>
             {sessionsDoc && sessionsDoc.sessions.length > 0 && (
               <button
                 type="button"
                 onClick={handleExportSessionsExcel}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold transition"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold transition cursor-pointer"
               >
                 <FileSpreadsheet className="w-4 h-4" />
                 Export Excel Sesi
@@ -960,6 +1408,199 @@ export const TkaSettingPanel: React.FC<TkaSettingPanelProps> = ({
             })}
           </div>
         )}
+      </div>
+
+      {/* Monitor Sesi TKA Real-Time & Izin Susulan */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 border-b border-slate-100 pb-4">
+          <div>
+            <h3 className="text-lg font-bold text-slate-900 flex items-center gap-2">
+              <Radio className="w-5 h-5 text-emerald-600 animate-pulse" />
+              Monitor Sesi TKA Real-Time &amp; Izin Susulan
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Pantau status pengerjaan siswa secara langsung dari koleksi <code className="font-mono">tka_submissions</code> dan buka kunci bila siswa perlu mengikuti ujian susulan.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-800 text-xs font-bold">
+              Total: {monitorCounts.total}
+            </span>
+            <span className="px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-800 text-xs font-bold">
+              Selesai: {monitorCounts.selesai}
+            </span>
+            <span className="px-2.5 py-1 rounded-lg bg-amber-100 text-amber-800 text-xs font-bold">
+              Sedang Mengerjakan: {monitorCounts.sedang}
+            </span>
+            <span className="px-2.5 py-1 rounded-lg bg-rose-100 text-rose-800 text-xs font-bold">
+              Belum Masuk: {monitorCounts.belum}
+            </span>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          <select
+            value={monitorPaketFilter}
+            onChange={(e) => setMonitorPaketFilter(e.target.value)}
+            className="px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-800"
+          >
+            <option value="all">Semua Paket TKA</option>
+            {TKA_JENIS_LIST.map((p) => (
+              <option key={p} value={p}>
+                {p}
+              </option>
+            ))}
+          </select>
+          <select
+            value={monitorStatusFilter}
+            onChange={(e) => setMonitorStatusFilter(e.target.value as any)}
+            className="px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-800"
+          >
+            <option value="all">Semua Status Pengerjaan</option>
+            <option value="belum">Belum Masuk</option>
+            <option value="sedang">Sedang Mengerjakan</option>
+            <option value="selesai">Selesai / Terkunci</option>
+          </select>
+        </div>
+
+        <div className="overflow-x-auto rounded-xl border border-slate-200">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="bg-slate-900 text-white text-[11px] uppercase">
+                <th className="py-2.5 px-3 font-bold w-10">No</th>
+                <th className="py-2.5 px-3 font-bold">Nama Peserta</th>
+                <th className="py-2.5 px-3 font-bold">Kelas / NISN</th>
+                <th className="py-2.5 px-3 font-bold">Jadwal Sesi</th>
+                <th className="py-2.5 px-3 font-bold">Status Live</th>
+                <th className="py-2.5 px-3 font-bold">Progres Mapel &amp; Skor</th>
+                <th className="py-2.5 px-3 font-bold text-right">Aksi Pengawas</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 bg-white">
+              {monitorRows.map(({ student, studentSubs, latestSub, liveStatus, sessionInfo }, idx) => (
+                <tr key={student.id} className="hover:bg-slate-50">
+                  <td className="py-2.5 px-3 font-mono font-bold text-slate-500">{idx + 1}</td>
+                  <td className="py-2.5 px-3 font-bold text-slate-900">{student.nama}</td>
+                  <td className="py-2.5 px-3 text-slate-600">
+                    <span className="font-semibold text-slate-800">{student.kelas}</span> • {student.nisn || '-'}
+                  </td>
+                  <td className="py-2.5 px-3">
+                    {sessionInfo ? (
+                      <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-800 font-semibold">
+                        {sessionInfo.sessionName} ({sessionInfo.timeRange})
+                      </span>
+                    ) : (
+                      <span className="text-slate-400 italic">Belum terjadwal</span>
+                    )}
+                  </td>
+                  <td className="py-2.5 px-3">
+                    {liveStatus === 'selesai' ? (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold">
+                        <CheckCircle2 className="w-3.5 h-3.5" /> Selesai
+                      </span>
+                    ) : liveStatus === 'sedang' ? (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-bold">
+                        <Clock className="w-3.5 h-3.5" /> Sedang Mengerjakan
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-100 text-slate-600 font-bold">
+                        Belum Masuk
+                      </span>
+                    )}
+                  </td>
+                  <td className="py-2.5 px-3 text-slate-700">
+                    {latestSub ? (
+                      <span>
+                        <strong>{latestSub.paketDasar || latestSub.paket}</strong> • Skor:{' '}
+                        <strong>{latestSub.skorTotal ?? 0}</strong>{' '}
+                        {Array.isArray(latestSub.completedMapels) && latestSub.completedMapels.length > 0
+                          ? `(${latestSub.completedMapels.length} mapel)`
+                          : ''}
+                      </span>
+                    ) : (
+                      <span className="text-slate-400">-</span>
+                    )}
+                  </td>
+                  <td className="py-2.5 px-3 text-right">
+                    <button
+                      type="button"
+                      disabled={unlockingStudentId === student.id}
+                      onClick={() => handleAllowSusulan(student, studentSubs)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 font-bold text-[11px] cursor-pointer disabled:opacity-50 transition"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      {unlockingStudentId === student.id ? 'Memproses...' : 'Izinkan Susulan'}
+                    </button>
+                  </td>
+                </tr>
+              ))}
+              {monitorRows.length === 0 && (
+                <tr>
+                  <td colSpan={7} className="py-6 text-center text-slate-400 italic">
+                    Tidak ada peserta sesuai filter pencarian.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      </div>
+
+      {/* Format Cetak Resmi Hitam Putih (Daftar Hadir TKA) */}
+      <div className="hidden print:block bg-white text-black p-4 space-y-4">
+        <div className="text-center border-b-2 border-black pb-2">
+          <div className="text-xs font-bold uppercase">Pemerintah Provinsi DKI Jakarta • Dinas Pendidikan</div>
+          <div className="text-base font-black uppercase">SDN RAWA BADAK UTARA 21</div>
+          <div className="text-[11px]">NPSN: {activeNpsn} • Jl. F. Gg. L. Rt.01/05 No.35, Koja, Jakarta Utara</div>
+        </div>
+        <div className="text-center">
+          <div className="text-sm font-black uppercase">Daftar Hadir &amp; Pembagian Sesi Tes Kemampuan Akademik (TKA)</div>
+          <div className="text-xs">Tanggal: {formatTanggalIndo(selectedDate)}</div>
+        </div>
+        {(sessionsDoc?.sessions || []).map((sess) => {
+          const range = computeSessionTimeRange(sess.sessionNumber, config);
+          return (
+            <div key={sess.sessionNumber} className="space-y-1.5 break-inside-avoid">
+              <div className="text-xs font-bold">
+                {sess.sessionName} • Pukul {range.startTime} – {range.endTime} WIB ({sess.participantCount} Peserta)
+              </div>
+              <table className="w-full border-collapse border border-black text-[11px]">
+                <thead>
+                  <tr className="bg-gray-100">
+                    <th className="border border-black px-2 py-1 text-center w-8">No</th>
+                    <th className="border border-black px-2 py-1 text-center w-16">Absen</th>
+                    <th className="border border-black px-2 py-1 text-left">Nama Peserta</th>
+                    <th className="border border-black px-2 py-1 text-center w-24">NISN</th>
+                    <th className="border border-black px-2 py-1 text-center w-16">Kelas</th>
+                    <th className="border border-black px-2 py-1 text-center w-28">Tanda Tangan</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {sess.participants.map((p, idx) => (
+                    <tr key={p.studentId}>
+                      <td className="border border-black px-2 py-1 text-center">{idx + 1}</td>
+                      <td className="border border-black px-2 py-1 text-center">{p.absenNumber}</td>
+                      <td className="border border-black px-2 py-1">{p.nama}</td>
+                      <td className="border border-black px-2 py-1 text-center">{p.nisn || '-'}</td>
+                      <td className="border border-black px-2 py-1 text-center">{p.kelas}</td>
+                      <td className="border border-black px-2 py-1" />
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          );
+        })}
+        <div className="pt-4 flex justify-end text-xs">
+          <div className="w-64">
+            <div>Mengetahui,</div>
+            <div>Kepala SDN Rawa Badak Utara 21</div>
+            <div className="h-14" />
+            <div className="font-bold underline">Darti Isyanti, M.Pd</div>
+            <div>NIP. 197710102017082001</div>
+          </div>
+        </div>
       </div>
     </div>
   );

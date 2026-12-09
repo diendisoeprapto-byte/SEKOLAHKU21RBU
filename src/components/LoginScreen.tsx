@@ -16,13 +16,21 @@ import {
   Users,
   Briefcase,
   Info,
+  Loader2,
 } from 'lucide-react';
-import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
+import { doc, getDoc, getDocFromServer, serverTimestamp, setDoc } from 'firebase/firestore';
 import { SchoolProfile, Teacher, Student, ActiveUser } from '../types';
 import { TabId } from './Sidebar';
-import { getStoredAdminPassword, saveStoredAdminPassword } from '../utils/storage';
+import {
+  getStoredAdminPassword,
+  saveStoredAdminPassword,
+  saveStoredStudents,
+  saveStoredTeachers,
+} from '../utils/storage';
 import { SYSTEM_CREDIT_TEXT } from '../utils/ownershipWatermark';
 import { db } from '../utils/firebase';
+import { fetchTeachersFromFirestore } from '../utils/teacherFirestore';
+import { fetchStudentsFromFirestore } from '../utils/studentFirestore';
 import {
   AdminCredentialsDoc,
   clearLocalAdminLockout,
@@ -136,6 +144,7 @@ export const LoginScreen: React.FC<Props> = ({
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loginError, setLoginError] = useState('');
+  const [isAuthenticating, setIsAuthenticating] = useState(false);
   const [heroSrcIdx, setHeroSrcIdx] = useState(0);
   const [heroAllFailed, setHeroAllFailed] = useState(false);
   const [schoolLogoSrc, setSchoolLogoSrc] = useState<string>(
@@ -199,8 +208,26 @@ export const LoginScreen: React.FC<Props> = ({
     }
   };
 
-  const handleLogin = (e: React.FormEvent) => {
+  const matchTeacherAccount = (list: Teacher[], uLower: string) =>
+    list.find(
+      (t) => Boolean(t.username?.trim()) && t.username.trim().toLowerCase() === uLower
+    );
+
+  const matchStudentAccounts = (list: Student[], uLower: string) =>
+    list.filter((s) => {
+      const sUser = (s.username || '').trim().toLowerCase();
+      const sNisn = (s.nisn || '').trim().toLowerCase();
+      const sBarcode = (s.barcodeId || '').trim().toLowerCase();
+      return (
+        (sUser !== '' && sUser === uLower) ||
+        (sNisn !== '' && sNisn === uLower) ||
+        (sBarcode !== '' && sBarcode === uLower)
+      );
+    });
+
+  const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isAuthenticating) return;
     setLoginError('');
 
     if (selectedRole === 'guest') {
@@ -230,155 +257,236 @@ export const LoginScreen: React.FC<Props> = ({
       return;
     }
 
-    // 1. Verifikasi Akun Administrator
-    const cloudAdminPass = typeof adminCreds?.password === 'string' ? adminCreds.password.trim() : '';
-    const storedAdminPass = cloudAdminPass || getStoredAdminPassword().trim();
-    const isAdminPassCustomized =
-      Boolean(cloudAdminPass) || localStorage.getItem('sekolahku_admin_password') !== null;
-    if (u === 'admin') {
-      if (selectedRole !== 'admin' && selectedRole !== 'guru') {
-        const msg = 'Akun Administrator menggunakan pilihan peran "Admin". Silakan pilih peran Admin.';
-        setLoginError(msg);
-        showToast(msg, 'error');
-        return;
-      }
-
-      const localLock = getLocalAdminLockout();
-      const activeLockedUntil = Math.max(
-        Number(adminCreds?.lockedUntil || 0),
-        Number(localLock.lockedUntil || 0)
-      );
-      if (activeLockedUntil > Date.now()) {
-        const minsLeft = Math.max(1, Math.ceil((activeLockedUntil - Date.now()) / 60000));
-        const msg = `Akun Administrator terkunci sementara karena percobaan sandi salah (${minsLeft} menit lagi) atau hubungi Endi Soeprapto untuk pemulihan.`;
-        setLoginError(msg);
-        showToast(msg, 'error');
-        return;
-      }
-
-      if (p === storedAdminPass || (!isAdminPassCustomized && (p === 'admin' || p === '123'))) {
-        clearLocalAdminLockout();
-        if (adminCreds && ((adminCreds.failedAttempts || 0) > 0 || adminCreds.lockedUntil)) {
-          void setDoc(
-            doc(db, 'settings', 'admin_credentials'),
-            { failedAttempts: 0, lockedUntil: null, updatedAt: new Date().toISOString(), serverTime: serverTimestamp() },
-            { merge: true }
-          ).catch(() => {});
+    setIsAuthenticating(true);
+    try {
+      // 1. Verifikasi Akun Administrator (dengan fallback cek Firestore langsung jika perangkat baru)
+      if (u === 'admin') {
+        if (selectedRole !== 'admin' && selectedRole !== 'guru') {
+          const msg = 'Akun Administrator menggunakan pilihan peran "Admin". Silakan pilih peran Admin.';
+          setLoginError(msg);
+          showToast(msg, 'error');
+          return;
         }
-        persistRememberPreference(rememberMe, username, 'admin');
-        onLoginSuccess({
-          role: 'admin',
-          username: 'admin',
-          name: 'Administrator Utama',
-          detail: `Admin ${profile.name}`,
-          fotoUrl: profile.adminFotoUrl || profile.logoSekolahUrl,
-        });
-        showToast('Berhasil masuk sebagai Administrator!', 'success');
-        return;
-      }
 
-      const nextFailed = Math.max(Number(adminCreds?.failedAttempts || 0), localLock.failedAttempts) + 1;
-      const nextLockedUntil = nextFailed >= 5 ? Date.now() + 15 * 60 * 1000 : null;
-      saveLocalAdminLockout({ failedAttempts: nextFailed, lockedUntil: nextLockedUntil });
-      void setDoc(
-        doc(db, 'settings', 'admin_credentials'),
-        {
-          failedAttempts: nextFailed,
-          lockedUntil: nextLockedUntil,
-          updatedAt: new Date().toISOString(),
-          serverTime: serverTimestamp(),
-        },
-        { merge: true }
-      ).catch(() => {});
+        let liveAdminCreds = adminCreds;
+        let cloudAdminPass = typeof liveAdminCreds?.password === 'string' ? liveAdminCreds.password.trim() : '';
+        let storedAdminPass = cloudAdminPass || getStoredAdminPassword().trim();
+        let isAdminPassCustomized =
+          Boolean(cloudAdminPass) || localStorage.getItem('sekolahku_admin_password') !== null;
 
-      const msg = nextLockedUntil
-        ? 'Terlalu banyak percobaan salah. Akun Admin dikunci sementara 15 menit (dapat dibuka oleh Endi Soeprapto).'
-        : `Password Administrator tidak sesuai dengan data aplikasi SERBU 21 (Percobaan ${nextFailed}/5).`;
-      setLoginError(msg);
-      showToast(msg, 'error');
-      return;
-    }
+        // Jika belum cocok secara lokal / snapshot belum selesai termuat, tarik langsung dari server Firestore
+        if (p !== storedAdminPass && !(!isAdminPassCustomized && (p === 'admin' || p === '123'))) {
+          try {
+            const adminDocSnap = await getDocFromServer(doc(db, 'settings', 'admin_credentials')).catch(() =>
+              getDoc(doc(db, 'settings', 'admin_credentials'))
+            );
+            if (adminDocSnap.exists()) {
+              liveAdminCreds = adminDocSnap.data() as AdminCredentialsDoc;
+              setAdminCreds(liveAdminCreds);
+              if (typeof liveAdminCreds.password === 'string' && liveAdminCreds.password.trim()) {
+                cloudAdminPass = liveAdminCreds.password.trim();
+                storedAdminPass = cloudAdminPass;
+                isAdminPassCustomized = true;
+                saveStoredAdminPassword(cloudAdminPass);
+              }
+            }
+          } catch {
+            // fallback ke cache lokal
+          }
+        }
 
-    // 2. Verifikasi Akun Guru / Pegawai
-    const matchedTeacherByUsername = teachers.find(
-      (t) => Boolean(t.username?.trim()) && t.username.trim().toLowerCase() === u
-    );
-    if (matchedTeacherByUsername) {
-      if (selectedRole === 'siswa' || selectedRole === 'wali_murid') {
-        const msg = 'Username ini terdaftar sebagai Guru/Pegawai. Silakan pilih peran "Guru".';
+        const localLock = getLocalAdminLockout();
+        const activeLockedUntil = Math.max(
+          Number(liveAdminCreds?.lockedUntil || 0),
+          Number(localLock.lockedUntil || 0)
+        );
+        if (activeLockedUntil > Date.now()) {
+          const minsLeft = Math.max(1, Math.ceil((activeLockedUntil - Date.now()) / 60000));
+          const msg = `Akun Administrator terkunci sementara karena percobaan sandi salah (${minsLeft} menit lagi) atau hubungi Endi Soeprapto untuk pemulihan.`;
+          setLoginError(msg);
+          showToast(msg, 'error');
+          return;
+        }
+
+        if (p === storedAdminPass || (!isAdminPassCustomized && (p === 'admin' || p === '123'))) {
+          clearLocalAdminLockout();
+          if (liveAdminCreds && ((liveAdminCreds.failedAttempts || 0) > 0 || liveAdminCreds.lockedUntil)) {
+            void setDoc(
+              doc(db, 'settings', 'admin_credentials'),
+              { failedAttempts: 0, lockedUntil: null, updatedAt: new Date().toISOString(), serverTime: serverTimestamp() },
+              { merge: true }
+            ).catch(() => {});
+          }
+          persistRememberPreference(rememberMe, username, 'admin');
+          onLoginSuccess({
+            role: 'admin',
+            username: 'admin',
+            name: 'Administrator Utama',
+            detail: `Admin ${profile.name}`,
+            fotoUrl: profile.adminFotoUrl || profile.logoSekolahUrl,
+          });
+          showToast('Berhasil masuk sebagai Administrator!', 'success');
+          return;
+        }
+
+        const nextFailed = Math.max(Number(liveAdminCreds?.failedAttempts || 0), localLock.failedAttempts) + 1;
+        const nextLockedUntil = nextFailed >= 5 ? Date.now() + 15 * 60 * 1000 : null;
+        saveLocalAdminLockout({ failedAttempts: nextFailed, lockedUntil: nextLockedUntil });
+        void setDoc(
+          doc(db, 'settings', 'admin_credentials'),
+          {
+            failedAttempts: nextFailed,
+            lockedUntil: nextLockedUntil,
+            updatedAt: new Date().toISOString(),
+            serverTime: serverTimestamp(),
+          },
+          { merge: true }
+        ).catch(() => {});
+
+        const msg = nextLockedUntil
+          ? 'Terlalu banyak percobaan salah. Akun Admin dikunci sementara 15 menit (dapat dibuka oleh Endi Soeprapto).'
+          : `Password Administrator tidak sesuai dengan data aplikasi SERBU 21 (Percobaan ${nextFailed}/5).`;
         setLoginError(msg);
         showToast(msg, 'error');
         return;
       }
-      const expectedTeacherPass = (matchedTeacherByUsername.password || '').trim();
-      if (expectedTeacherPass && p === expectedTeacherPass) {
-        persistRememberPreference(rememberMe, username, 'guru');
-        onLoginSuccess({
-          role: 'guru',
-          username: matchedTeacherByUsername.username,
-          name: matchedTeacherByUsername.nama,
-          detail: matchedTeacherByUsername.penugasan,
-          fotoUrl: matchedTeacherByUsername.fotoUrl,
-          kelasDiampu: matchedTeacherByUsername.penugasan.startsWith('Kelas')
-            ? matchedTeacherByUsername.penugasan
-            : undefined,
-        });
-        showToast(`Selamat datang, ${matchedTeacherByUsername.nama}!`, 'success');
+
+      // 2. Verifikasi Akun Guru / Pegawai (Cek props lokal terlebih dahulu, lalu fallback Cloud Firestore)
+      let matchedTeacher = matchTeacherAccount(teachers, u);
+      const localTeacherPassOk =
+        Boolean(matchedTeacher) && (matchedTeacher?.password || '').trim() === p;
+
+      if (!matchedTeacher || !localTeacherPassOk) {
+        try {
+          const cloudTeachers = await fetchTeachersFromFirestore();
+          if (cloudTeachers.length > 0) {
+            const cloudMatch = matchTeacherAccount(cloudTeachers, u);
+            if (cloudMatch) {
+              matchedTeacher = cloudMatch;
+              saveStoredTeachers(cloudTeachers);
+            }
+          }
+          if (!matchedTeacher || (matchedTeacher.password || '').trim() !== p) {
+            const primarySnap = await getDoc(doc(db, 'school_data', 'primary_data'));
+            if (primarySnap.exists()) {
+              const pData = primarySnap.data() as any;
+              if (Array.isArray(pData?.teachers) && pData.teachers.length > 0) {
+                const snapMatch = matchTeacherAccount(pData.teachers, u);
+                if (snapMatch) {
+                  matchedTeacher = snapMatch;
+                }
+              }
+            }
+          }
+        } catch {
+          // Abaikan kesalahan jaringan dan lanjut ke pengecekan lokal
+        }
+      }
+
+      if (matchedTeacher) {
+        if (selectedRole === 'siswa' || selectedRole === 'wali_murid') {
+          const msg = 'Username ini terdaftar sebagai Guru/Pegawai. Silakan pilih peran "Guru".';
+          setLoginError(msg);
+          showToast(msg, 'error');
+          return;
+        }
+        const expectedTeacherPass = (matchedTeacher.password || '').trim();
+        if (expectedTeacherPass && p === expectedTeacherPass) {
+          persistRememberPreference(rememberMe, username, 'guru');
+          const primaryClass = matchedTeacher.penugasan.startsWith('Kelas')
+            ? matchedTeacher.penugasan
+            : undefined;
+          onLoginSuccess({
+            role: 'guru',
+            username: matchedTeacher.username,
+            name: matchedTeacher.nama,
+            detail: matchedTeacher.tugasTambahanKelas
+              ? `${matchedTeacher.penugasan} • Wali ${matchedTeacher.tugasTambahanKelas}`
+              : matchedTeacher.penugasan,
+            fotoUrl: matchedTeacher.fotoUrl,
+            kelasDiampu: primaryClass || matchedTeacher.tugasTambahanKelas || undefined,
+            tugasTambahanKelas: matchedTeacher.tugasTambahanKelas || undefined,
+          });
+          showToast(`Selamat datang, ${matchedTeacher.nama}!`, 'success');
+          return;
+        }
+        const msg = 'Password Guru/Pegawai tidak sesuai dengan data aplikasi SERBU 21.';
+        setLoginError(msg);
+        showToast(msg, 'error');
         return;
       }
-      const msg = 'Password Guru/Pegawai tidak sesuai dengan data aplikasi SERBU 21.';
-      setLoginError(msg);
-      showToast(msg, 'error');
-      return;
-    }
 
-    // 3. Verifikasi Akun Siswa / Wali Murid
-    const matchedStudents = students.filter((s) => {
-      const sUser = (s.username || '').trim().toLowerCase();
-      const sNisn = (s.nisn || '').trim().toLowerCase();
-      const sBarcode = (s.barcodeId || '').trim().toLowerCase();
-      return (
-        (sUser !== '' && sUser === u) ||
-        (sNisn !== '' && sNisn === u) ||
-        (sBarcode !== '' && sBarcode === u)
-      );
-    });
-
-    if (matchedStudents.length > 0) {
-      const validStudent = matchedStudents.find((s) => {
+      // 3. Verifikasi Akun Siswa / Wali Murid (dengan fallback Cloud Firestore)
+      let matchedStudents = matchStudentAccounts(students, u);
+      let validStudent = matchedStudents.find((s) => {
         const expectedStudentPass = (s.password || '').trim();
         return expectedStudentPass !== '' && p === expectedStudentPass;
       });
-      if (validStudent) {
-        persistRememberPreference(rememberMe, username, selectedRole);
-        const isWali = selectedRole === 'wali_murid';
-        onLoginSuccess({
-          role: isWali ? 'wali_murid' : 'siswa',
-          username: validStudent.username,
-          name: validStudent.nama,
-          detail: isWali
-            ? `Wali Murid · ${validStudent.kelas} • ${validStudent.nisn}`
-            : `${validStudent.kelas} • ${validStudent.nisn}`,
-          fotoUrl: validStudent.fotoUrl,
-          studentData: validStudent,
-        });
-        showToast(
-          isWali
-            ? `Selamat datang, Wali Murid dari ${validStudent.nama}!`
-            : `Selamat datang, ${validStudent.nama}!`,
-          'success'
-        );
+
+      if (!validStudent) {
+        try {
+          const cloudStudents = await fetchStudentsFromFirestore();
+          if (cloudStudents.length > 0) {
+            const cloudMatches = matchStudentAccounts(cloudStudents, u);
+            if (cloudMatches.length > 0) {
+              matchedStudents = cloudMatches;
+              validStudent = cloudMatches.find((s) => (s.password || '').trim() === p);
+              saveStoredStudents(cloudStudents);
+            }
+          }
+          if (!validStudent) {
+            const primarySnap = await getDoc(doc(db, 'school_data', 'primary_data'));
+            if (primarySnap.exists()) {
+              const pData = primarySnap.data() as any;
+              if (Array.isArray(pData?.students) && pData.students.length > 0) {
+                const snapMatches = matchStudentAccounts(pData.students, u);
+                if (snapMatches.length > 0) {
+                  matchedStudents = snapMatches;
+                  validStudent = snapMatches.find((s) => (s.password || '').trim() === p);
+                }
+              }
+            }
+          }
+        } catch {
+          // Abaikan kesalahan jaringan
+        }
+      }
+
+      if (matchedStudents.length > 0) {
+        if (validStudent) {
+          persistRememberPreference(rememberMe, username, selectedRole);
+          const isWali = selectedRole === 'wali_murid';
+          onLoginSuccess({
+            role: isWali ? 'wali_murid' : 'siswa',
+            username: validStudent.username,
+            name: validStudent.nama,
+            detail: isWali
+              ? `Wali Murid · ${validStudent.kelas} • ${validStudent.nisn}`
+              : `${validStudent.kelas} • ${validStudent.nisn}`,
+            fotoUrl: validStudent.fotoUrl,
+            studentData: validStudent,
+          });
+          showToast(
+            isWali
+              ? `Selamat datang, Wali Murid dari ${validStudent.nama}!`
+              : `Selamat datang, ${validStudent.nama}!`,
+            'success'
+          );
+          return;
+        }
+        const msg = 'Password Siswa/Wali Murid tidak sesuai dengan data aplikasi SERBU 21.';
+        setLoginError(msg);
+        showToast(msg, 'error');
         return;
       }
-      const msg = 'Password Siswa/Wali Murid tidak sesuai dengan data aplikasi SERBU 21.';
+
+      const msg =
+        'Login ditolak! Username/NISN atau password tidak ditemukan. Pastikan perangkat Admin sudah menekan "Sinkronkan Akun Lokal ke Cloud" dan koneksi internet aktif.';
       setLoginError(msg);
       showToast(msg, 'error');
-      return;
+    } finally {
+      setIsAuthenticating(false);
     }
-
-    const msg = 'Login ditolak! Username/NISN atau password tidak terdaftar di data aplikasi SERBU 21.';
-    setLoginError(msg);
-    showToast(msg, 'error');
   };
 
   const activeRoleHint =
@@ -633,10 +741,20 @@ export const LoginScreen: React.FC<Props> = ({
 
             <button
               type="submit"
-              className="w-full bg-rose-600 hover:bg-rose-700 text-white font-display font-black py-3 rounded-xl shadow-md shadow-rose-600/20 transition flex items-center justify-center gap-2 text-sm cursor-pointer"
+              disabled={isAuthenticating}
+              className="w-full bg-rose-600 hover:bg-rose-700 disabled:opacity-65 text-white font-display font-black py-3 rounded-xl shadow-md shadow-rose-600/20 transition flex items-center justify-center gap-2 text-sm cursor-pointer"
             >
-              <span>Masuk ke Sistem</span>
-              <ArrowRight className="w-4 h-4" />
+              {isAuthenticating ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Memverifikasi Akun ke Cloud...</span>
+                </>
+              ) : (
+                <>
+                  <span>Masuk ke Sistem</span>
+                  <ArrowRight className="w-4 h-4" />
+                </>
+              )}
             </button>
 
             <div className="pt-2 space-y-2.5">

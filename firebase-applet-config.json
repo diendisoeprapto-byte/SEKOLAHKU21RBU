@@ -3,7 +3,10 @@
   "appId": "1:656212188216:web:1d7ca777550627f5de9acd",
   "apiKey": "AIzaSyCsZr3o19fL_Rl0K9cDuv2sDQaRPaQpMDA",
   "authDomain": "appadministrasi.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-sekolahkusdnrawa-2c2c24f0-83a4-4b8f-9f8e-269a8e95de29",
   "storageBucket": "appadministrasi.firebasestorage.app",
   "messagingSenderId": "656212188216",
-  "measurementId": "G-R8MTNPS69M"
+  "measurementId": "G-R8MTNPS69M",
+  "oAuthClientId": "656212188216-l0gqfma2lcroh4t9o5g5riifplul3m4a.apps.googleusercontent.com",
+  "recaptchaSiteKey": ""
 }

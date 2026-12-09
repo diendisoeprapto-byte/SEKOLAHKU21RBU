@@ -1,7 +1,8 @@
 import React, { useMemo, useEffect, useState, useRef } from 'react';
-import { Menu, Calendar, Clock, GraduationCap, Power, KeyRound, Lock, Camera, MapPin, Compass, ChevronDown, Palette, Sun, Moon, Info } from 'lucide-react';
+import { Menu, Calendar, Clock, GraduationCap, Power, KeyRound, Lock, Camera, MapPin, Compass, ChevronDown, Palette, Sun, Moon, Info, Cloud, CloudOff, RefreshCw } from 'lucide-react';
 import { SchoolProfile, ActiveUser, ActiveExamHeaderStatus, canUseDarkLightMode, hasAdminMenuAccess, isReadOnlyRole } from '../types';
 import { ACADEMIC_YEARS, CLASSES_LIST } from '../utils/storage';
+import { CloudConnectionState, subscribeCloudConnectionStatus } from '../utils/firebase';
 import { getDynamicThemeLocal } from '../utils/dynamicThemeEngine';
 import { useLiveLocation } from '../utils/liveLocation';
 import { LiveLocationModal } from './modals/LiveLocationModal';
@@ -47,8 +48,15 @@ export const Header: React.FC<Props> = ({
 }) => {
   const [isLocationModalOpen, setIsLocationModalOpen] = useState(false);
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
+  const [cloudConnectionState, setCloudConnectionState] = useState<CloudConnectionState>('connected');
   const userMenuRef = useRef<HTMLDivElement>(null);
   const { location, isCalibrating, refreshLocation } = useLiveLocation();
+
+  useEffect(() => {
+    return subscribeCloudConnectionStatus((state) => {
+      setCloudConnectionState(state);
+    });
+  }, []);
 
   // Kunci tombol keluar HANYA berlaku jika siswa sedang aktif mengerjakan soal ujian (timer & soal berjalan).
   // Ketika belum masuk/mulai ujian atau sedang membuka menu lain, tombol keluar selalu aktif.
@@ -83,7 +91,21 @@ export const Header: React.FC<Props> = ({
     };
   }, [isUserMenuOpen]);
 
-  // Deteksi peran user: Kepsek, Administrator, Guru Mata Pelajaran, Tata Usaha, atau Guru Kelas
+  // Deteksi peran user: Kepsek, Administrator, Guru Mata Pelajaran, Tata Usaha, atau Guru Kelas murni
+  const isGuruMapelWithHomeroom = useMemo(() => {
+    if (activeUser.role !== 'guru') return false;
+    const detailLower = (activeUser.detail || '').toLowerCase();
+    const isMapel =
+      detailLower.includes('mata pelajaran') ||
+      detailLower.includes('mapel') ||
+      detailLower.includes('paibp') ||
+      detailLower.includes('pakbp') ||
+      detailLower.includes('agama') ||
+      detailLower.includes('pjok') ||
+      detailLower.includes('inggris');
+    return isMapel && Boolean(activeUser.tugasTambahanKelas);
+  }, [activeUser]);
+
   const isGuruKelas = useMemo(() => {
     if (activeUser.role !== 'guru') return false;
     const detailLower = (activeUser.detail || '').toLowerCase();
@@ -94,14 +116,15 @@ export const Header: React.FC<Props> = ({
       return false;
     }
     // Tata Usaha
-    if (detailLower.includes('tata usaha') || detailLower.includes('tu') || usernameLower.includes('tu')) {
+    if (detailLower.includes('tata usaha') || /\btu\b/.test(detailLower) || usernameLower.includes('tatausaha')) {
       return false;
     }
-    // Guru Mata Pelajaran
+    // Guru Mata Pelajaran (tetap bebas pilih seluruh rombel untuk Mapel; jika punya tugasTambahanKelas tampilkan tombol pintas wali kelas)
     if (
       detailLower.includes('mata pelajaran') ||
       detailLower.includes('mapel') ||
       detailLower.includes('paibp') ||
+      detailLower.includes('pakbp') ||
       detailLower.includes('agama') ||
       detailLower.includes('pjok') ||
       detailLower.includes('inggris')
@@ -113,9 +136,13 @@ export const Header: React.FC<Props> = ({
     return Boolean(activeUser.kelasDiampu || detailLower.startsWith('kelas'));
   }, [activeUser]);
 
-  const assignedClass = activeUser.kelasDiampu || (activeUser.detail?.match(/Kelas\s*[1-6][A-B]/i)?.[0]) || kelas;
+  const assignedClass =
+    activeUser.tugasTambahanKelas ||
+    activeUser.kelasDiampu ||
+    activeUser.detail?.match(/Kelas\s*[1-6][A-B]/i)?.[0] ||
+    kelas;
 
-  // Pastikan kelas aktif guru kelas otomatis terkunci ke kelas yang diampunya
+  // Pastikan kelas aktif guru kelas murni otomatis terkunci ke kelas yang diampunya
   useEffect(() => {
     if (isGuruKelas && assignedClass && kelas !== assignedClass) {
       onFilterChange(year, semester, assignedClass);
@@ -245,6 +272,20 @@ export const Header: React.FC<Props> = ({
                       </option>
                     ))}
                   </select>
+                  {isGuruMapelWithHomeroom && activeUser.tugasTambahanKelas && (
+                    <button
+                      type="button"
+                      onClick={() => onFilterChange(year, semester, activeUser.tugasTambahanKelas!)}
+                      className={`px-2 py-1 rounded-xl text-[10px] font-black transition cursor-pointer whitespace-nowrap border ${
+                        kelas === activeUser.tugasTambahanKelas
+                          ? 'bg-yellow-300 text-slate-900 border-yellow-200'
+                          : 'bg-white/20 hover:bg-white/30 text-yellow-100 border-yellow-300/60'
+                      }`}
+                      title={`Tugas Tambahan: Wali ${activeUser.tugasTambahanKelas} — Klik untuk fokus ke kelas wali Anda`}
+                    >
+                      Wali {activeUser.tugasTambahanKelas}
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -290,7 +331,39 @@ export const Header: React.FC<Props> = ({
           {/* Stack: Location Badge (Above) & User Profile Button (Below) */}
           <div className="flex flex-col items-end gap-1.5">
             {!isStudentTakingExam && (
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center justify-end gap-1.5">
+                <span
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border text-[10px] font-extrabold whitespace-nowrap shadow-2xs ${
+                    cloudConnectionState === 'offline'
+                      ? 'bg-rose-950/60 border-rose-300/50 text-rose-100'
+                      : cloudConnectionState === 'syncing'
+                      ? 'bg-amber-950/50 border-amber-300/60 text-amber-100'
+                      : 'bg-emerald-950/45 border-emerald-300/50 text-emerald-100'
+                  }`}
+                  title="Status koneksi database Firebase Cloud Firestore"
+                >
+                  {cloudConnectionState === 'offline' ? (
+                    <CloudOff className="w-3 h-3 text-rose-300 shrink-0" />
+                  ) : cloudConnectionState === 'syncing' ? (
+                    <RefreshCw className="w-3 h-3 text-amber-300 animate-spin shrink-0" />
+                  ) : (
+                    <Cloud className="w-3 h-3 text-emerald-300 shrink-0" />
+                  )}
+                  <span className="hidden md:inline">
+                    {cloudConnectionState === 'offline'
+                      ? 'Offline / Mode Lokal'
+                      : cloudConnectionState === 'syncing'
+                      ? 'Menyinkronkan...'
+                      : 'Live Cloud Connected'}
+                  </span>
+                  <span className="md:hidden">
+                    {cloudConnectionState === 'offline'
+                      ? 'Lokal'
+                      : cloudConnectionState === 'syncing'
+                      ? 'Sync...'
+                      : 'Cloud'}
+                  </span>
+                </span>
                 <PWAInstallButton variant="header" />
                 <button
                   type="button"

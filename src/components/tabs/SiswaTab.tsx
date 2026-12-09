@@ -128,6 +128,7 @@ export const SiswaTab: React.FC<Props> = ({
   const [newNisn, setNewNisn] = useState('');
   const [newAgama, setNewAgama] = useState<ReligionType>('Islam');
   const [newKebutuhanKhusus, setNewKebutuhanKhusus] = useState<string>('Tidak Ada (Reguler)');
+  const [newLearningStatus, setNewLearningStatus] = useState<'reguler' | 'inklusi'>('reguler');
   const [newNamaAyah, setNewNamaAyah] = useState('');
   const [newNamaIbu, setNewNamaIbu] = useState('');
   const [newNoTelpOrtu, setNewNoTelpOrtu] = useState('');
@@ -140,12 +141,22 @@ export const SiswaTab: React.FC<Props> = ({
   const [isImporting, setIsImporting] = useState<boolean>(false);
   const [importStatusMessage, setImportStatusMessage] = useState<string>('');
 
-  // Filter kelas, pencarian, auto-flag validasi kelas & pengurutan siswa (default A -> Z)
+  // Filter kelas, pencarian (debounced 250ms), paginasi (25 baris/halaman), auto-flag validasi kelas & pengurutan siswa
   const [selectedFilterClass, setSelectedFilterClass] = useState<string>(activeClass);
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState<string>('');
+  const [currentPage, setCurrentPage] = useState<number>(1);
   const [sortBy, setSortBy] = useState<StudentSortOption>('nama-asc');
   const [onlyShowFlagged, setOnlyShowFlagged] = useState<boolean>(false);
   const [isAutoFixingClasses, setIsAutoFixingClasses] = useState<boolean>(false);
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setDebouncedSearchQuery(searchQuery);
+      setCurrentPage(1);
+    }, 250);
+    return () => clearTimeout(t);
+  }, [searchQuery]);
 
   // State konfirmasi hapus (menghindari window.confirm yang diblokir iframe)
   const [deletingStudent, setDeletingStudent] = useState<Student | null>(null);
@@ -283,8 +294,8 @@ export const SiswaTab: React.FC<Props> = ({
       }
       const matchesClass = selectedFilterClass === 'SEMUA' ? true : s.kelas === selectedFilterClass;
       if (!matchesClass) return false;
-      if (!searchQuery.trim()) return true;
-      const q = searchQuery.toLowerCase().trim();
+      if (!debouncedSearchQuery.trim()) return true;
+      const q = debouncedSearchQuery.toLowerCase().trim();
       return (
         s.nama.toLowerCase().includes(q) ||
         s.nisn.toLowerCase().includes(q) ||
@@ -337,7 +348,15 @@ export const SiswaTab: React.FC<Props> = ({
           return compareName();
       }
     });
-  }, [students, selectedFilterClass, searchQuery, sortBy, onlyShowFlagged, classValidationReport]);
+  }, [students, selectedFilterClass, debouncedSearchQuery, sortBy, onlyShowFlagged, classValidationReport]);
+
+  const SISWA_PAGE_SIZE = 25;
+  const totalStudentPages = Math.max(1, Math.ceil(filteredStudents.length / SISWA_PAGE_SIZE));
+  const safeStudentPage = Math.min(currentPage, totalStudentPages);
+  const paginatedStudents = useMemo(() => {
+    const start = (safeStudentPage - 1) * SISWA_PAGE_SIZE;
+    return filteredStudents.slice(start, start + SISWA_PAGE_SIZE);
+  }, [filteredStudents, safeStudentPage]);
 
   const handleToggleColumnSort = (col: 'nama' | 'nisn' | 'jk' | 'kelas') => {
     setSortBy((prev) => {
@@ -727,7 +746,13 @@ export const SiswaTab: React.FC<Props> = ({
       tanggalLahir: newTanggalLahir || '2014-01-01',
       nik: newNik || `317201${Date.now().toString().slice(-10)}`,
       nisn: newNisn,
-      kebutuhanKhusus: newKebutuhanKhusus,
+      kebutuhanKhusus:
+        newLearningStatus === 'inklusi'
+          ? isSiswaInklusi(newKebutuhanKhusus)
+            ? newKebutuhanKhusus
+            : 'Tunagrahita (Hambatan intelektual)'
+          : 'Tidak Ada (Reguler)',
+      learningStatus: newLearningStatus,
       namaAyah: newNamaAyah || '-',
       namaIbu: newNamaIbu || '-',
       noTelpOrtu: newNoTelpOrtu.trim(),
@@ -755,6 +780,8 @@ export const SiswaTab: React.FC<Props> = ({
       setNewAlamat('');
       setNewUser('');
       setNewPass('123');
+      setNewLearningStatus('reguler');
+      setNewKebutuhanKhusus('Tidak Ada (Reguler)');
     } catch (err: any) {
       showToast(`Gagal menyimpan ke database: ${err?.message || 'Kendala jaringan'}`, 'error');
     }
@@ -1070,19 +1097,43 @@ export const SiswaTab: React.FC<Props> = ({
             </div>
 
             <div>
-              <label className="text-[11px] font-extrabold text-slate-600 block mb-1">Kebutuhan Khusus</label>
+              <label className="text-[11px] font-extrabold text-slate-600 block mb-1">Status Layanan Belajar</label>
               <select
-                value={newKebutuhanKhusus}
-                onChange={(e) => setNewKebutuhanKhusus(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border border-amber-400 text-xs font-bold bg-amber-50 text-amber-900"
+                value={newLearningStatus}
+                onChange={(e) => {
+                  const val = e.target.value as 'reguler' | 'inklusi';
+                  setNewLearningStatus(val);
+                  if (val === 'reguler') {
+                    setNewKebutuhanKhusus('Tidak Ada (Reguler)');
+                  } else if (!isSiswaInklusi(newKebutuhanKhusus)) {
+                    setNewKebutuhanKhusus('Tunagrahita (Hambatan intelektual)');
+                  }
+                }}
+                className="w-full px-3 py-2 rounded-xl border border-indigo-400 text-xs font-extrabold bg-indigo-50 text-indigo-900"
               >
-                {KEBUTUHAN_KHUSUS_OPTIONS.map((opt) => (
-                  <option key={opt} value={opt}>
-                    {opt}
-                  </option>
-                ))}
+                <option value="reguler">Reguler (CP &amp; TP Umum)</option>
+                <option value="inklusi">Inklusi / PDBK (CP &amp; TP Adaptif)</option>
               </select>
             </div>
+
+            {newLearningStatus === 'inklusi' && (
+              <div>
+                <label className="text-[11px] font-extrabold text-amber-800 block mb-1">
+                  Jenis Inklusi / Kebutuhan Khusus (PDBK)
+                </label>
+                <select
+                  value={newKebutuhanKhusus}
+                  onChange={(e) => setNewKebutuhanKhusus(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-amber-400 text-xs font-bold bg-amber-50 text-amber-900"
+                >
+                  {KEBUTUHAN_KHUSUS_OPTIONS.filter((opt) => isSiswaInklusi(opt)).map((opt) => (
+                    <option key={opt} value={opt}>
+                      {opt}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             <div>
               <label className="text-[11px] font-extrabold text-slate-600 block mb-1">Nama Ayah</label>
@@ -1249,6 +1300,7 @@ export const SiswaTab: React.FC<Props> = ({
                 value={selectedFilterClass}
                 onChange={(e) => {
                   setSelectedFilterClass(e.target.value);
+                  setCurrentPage(1);
                   if (e.target.value !== 'SEMUA' && onSelectClass) {
                     onSelectClass(e.target.value);
                   }
@@ -1503,7 +1555,7 @@ export const SiswaTab: React.FC<Props> = ({
                   </td>
                 </tr>
               ) : (
-                filteredStudents.map((s) => {
+                paginatedStudents.map((s) => {
                   const studentFlag = classValidationReport.flaggedStudentMap[s.id];
                   const todayRec = resolvedAttendanceMap[`${todayDateStr}_${s.id}`];
                   const attendanceStatusForWa: 'H' | 'S' | 'I' | 'A' =
@@ -1703,6 +1755,35 @@ export const SiswaTab: React.FC<Props> = ({
             </tbody>
           </table>
         </div>
+        {filteredStudents.length > SISWA_PAGE_SIZE && (
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-100 text-xs">
+            <span className="font-bold text-slate-600">
+              Menampilkan {(safeStudentPage - 1) * SISWA_PAGE_SIZE + 1}–
+              {Math.min(safeStudentPage * SISWA_PAGE_SIZE, filteredStudents.length)} dari {filteredStudents.length} peserta didik
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={safeStudentPage <= 1}
+                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                className="px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 font-bold disabled:opacity-40 cursor-pointer"
+              >
+                Sebelumnya
+              </button>
+              <span className="px-2.5 font-mono font-black text-slate-800">
+                Hal {safeStudentPage} / {totalStudentPages}
+              </span>
+              <button
+                type="button"
+                disabled={safeStudentPage >= totalStudentPages}
+                onClick={() => setCurrentPage((p) => Math.min(totalStudentPages, p + 1))}
+                className="px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 font-bold disabled:opacity-40 cursor-pointer"
+              >
+                Berikutnya
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Modal Konfirmasi Hapus 1 Siswa */}
@@ -2152,19 +2233,59 @@ export const SiswaTab: React.FC<Props> = ({
                 </div>
 
                 <div>
-                  <label className="font-bold text-slate-700 block mb-1">Kebutuhan Khusus</label>
+                  <label className="font-bold text-slate-700 block mb-1">Status Layanan Belajar</label>
                   <select
-                    value={editingStudent.kebutuhanKhusus || 'Tidak Ada (Reguler)'}
-                    onChange={(e) => setEditingStudent({ ...editingStudent, kebutuhanKhusus: e.target.value })}
-                    className="w-full px-3 py-2 rounded-xl border border-amber-400 font-bold bg-amber-50 text-amber-900"
+                    value={
+                      editingStudent.learningStatus === 'inklusi' ||
+                      isSiswaInklusi(editingStudent.kebutuhanKhusus)
+                        ? 'inklusi'
+                        : 'reguler'
+                    }
+                    onChange={(e) => {
+                      const val = e.target.value as 'reguler' | 'inklusi';
+                      setEditingStudent({
+                        ...editingStudent,
+                        learningStatus: val,
+                        kebutuhanKhusus:
+                          val === 'reguler'
+                            ? 'Tidak Ada (Reguler)'
+                            : isSiswaInklusi(editingStudent.kebutuhanKhusus)
+                            ? editingStudent.kebutuhanKhusus
+                            : 'Tunagrahita (Hambatan intelektual)',
+                      });
+                    }}
+                    className="w-full px-3 py-2 rounded-xl border border-indigo-400 font-extrabold bg-indigo-50 text-indigo-900"
                   >
-                    {KEBUTUHAN_KHUSUS_OPTIONS.map((opt) => (
-                      <option key={opt} value={opt}>
-                        {opt}
-                      </option>
-                    ))}
+                    <option value="reguler">Reguler (CP &amp; TP Umum)</option>
+                    <option value="inklusi">Inklusi / PDBK (CP &amp; TP Adaptif)</option>
                   </select>
                 </div>
+
+                {(editingStudent.learningStatus === 'inklusi' ||
+                  isSiswaInklusi(editingStudent.kebutuhanKhusus)) && (
+                  <div>
+                    <label className="font-bold text-amber-800 block mb-1">
+                      Jenis Inklusi / Kebutuhan Khusus (PDBK)
+                    </label>
+                    <select
+                      value={editingStudent.kebutuhanKhusus || 'Tunagrahita (Hambatan intelektual)'}
+                      onChange={(e) =>
+                        setEditingStudent({
+                          ...editingStudent,
+                          learningStatus: 'inklusi',
+                          kebutuhanKhusus: e.target.value,
+                        })
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-amber-400 font-bold bg-amber-50 text-amber-900"
+                    >
+                      {KEBUTUHAN_KHUSUS_OPTIONS.filter((opt) => isSiswaInklusi(opt)).map((opt) => (
+                        <option key={opt} value={opt}>
+                          {opt}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
 
                 <div>
                   <label className="font-bold text-slate-700 block mb-1">Nama Ayah</label>

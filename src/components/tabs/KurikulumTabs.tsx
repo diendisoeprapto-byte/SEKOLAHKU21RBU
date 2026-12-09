@@ -25,8 +25,20 @@ import {
   GraduationCap,
   Layers,
   BookOpen,
+  Upload,
+  Download,
+  FileSpreadsheet,
+  FileText,
+  AlertCircle,
 } from 'lucide-react';
-import { Subject, Student, Teacher } from '../../types';
+import {
+  Subject,
+  Student,
+  Teacher,
+  SchoolProfile,
+  ActiveUser,
+  KEBUTUHAN_KHUSUS_OPTIONS,
+} from '../../types';
 import {
   saveStoredSubjects,
   getStoredTeachers,
@@ -38,6 +50,29 @@ import {
 } from '../../utils/storage';
 import { getGradeNumberFromClass } from '../../data/classCurriculumData';
 import { pushAllDataToCloud } from '../../utils/cloudSync';
+import {
+  KOKURIKULER_EIGHT_DIMENSIONS,
+  MAX_KOKURIKULER_DIMENSIONS,
+  DEFAULT_THREE_DIMENSION_IDS,
+  KokurikulerPredikatCode,
+  getStoredKokurikulerConfig,
+  loadKokurikulerConfigFromCloud,
+  saveKokurikulerConfig,
+  clampSelectedDimensions,
+} from '../../utils/kokurikulerStorage';
+import { computeKktpIntervals } from '../../utils/kktpInterval';
+import { KKTPIntervalSimulator } from '../KKTPIntervalSimulator';
+import {
+  InklusiCpTpItem,
+  subscribeToInklusiCurriculum,
+  saveInklusiCpTpItem,
+  saveBatchInklusiCpTpItems,
+  deleteInklusiCpTpItem,
+  downloadInklusiTemplateXlsx,
+  downloadInklusiTemplateDocx,
+  parseInklusiExcelFile,
+  parseInklusiWordFile,
+} from '../../utils/inklusiCurriculumFirestore';
 
 interface Props {
   subType: 'cp' | 'tp' | 'kktp' | 'ekskul' | 'kokurikuler';
@@ -45,6 +80,10 @@ interface Props {
   teachers?: Teacher[];
   onUpdateSubjects?: (updated: Subject[], targetClass?: string) => void;
   activeClass: string;
+  activeYear?: string;
+  activeSemester?: string;
+  profile?: SchoolProfile;
+  activeUser?: ActiveUser;
   students?: Student[];
   showToast: (msg: string, type?: 'success' | 'error') => void;
   isReadOnly?: boolean;
@@ -65,12 +104,46 @@ export const KurikulumTabs: React.FC<Props> = ({
   teachers,
   onUpdateSubjects,
   activeClass,
+  activeYear = '2026/2027',
+  activeSemester = 'Semester 1',
+  profile,
+  activeUser,
   students = [],
   showToast,
   isReadOnly = false,
 }) => {
   const teacherList = teachers && teachers.length > 0 ? teachers : getStoredTeachers();
   const [selectedClass, setSelectedClass] = useState<string>(activeClass || 'Kelas 6A');
+
+  // Sub-tab CP & TP: Reguler vs Inklusi/PDBK
+  const [cpTpMode, setCpTpMode] = useState<'reguler' | 'inklusi'>('reguler');
+  const [inklusiItems, setInklusiItems] = useState<InklusiCpTpItem[]>([]);
+  const [inklusiSearch, setInklusiSearch] = useState('');
+  const [inklusiJenisFilter, setInklusiJenisFilter] = useState('ALL');
+  const [isImportingInklusi, setIsImportingInklusi] = useState(false);
+  const [inkFormJenis, setInkFormJenis] = useState<string>(KEBUTUHAN_KHUSUS_OPTIONS[4]);
+  const [inkFormMapel, setInkFormMapel] = useState<string>('Bahasa Indonesia');
+  const [inkFormKelasFase, setInkFormKelasFase] = useState<string>('Fase C / Kelas 6');
+  const [inkFormSemester, setInkFormSemester] = useState<string>(activeSemester || 'Semester 1');
+  const [inkFormKodeCp, setInkFormKodeCp] = useState<string>('CP-INK-01');
+  const [inkFormDeskripsiCp, setInkFormDeskripsiCp] = useState<string>('');
+  const [inkFormKodeTp, setInkFormKodeTp] = useState<string>('TP-INK-01');
+  const [inkFormDeskripsiTp, setInkFormDeskripsiTp] = useState<string>('');
+  const [inkFormAmbang, setInkFormAmbang] = useState<number>(60);
+  const [inkFormNisn, setInkFormNisn] = useState<string>('');
+
+  // Scoped Firestore listener HANYA saat sub-tab Inklusi dibuka
+  useEffect(() => {
+    if ((subType !== 'cp' && subType !== 'tp') || cpTpMode !== 'inklusi') {
+      return;
+    }
+    const unsub = subscribeToInklusiCurriculum(
+      (items) => setInklusiItems(items),
+      undefined,
+      profile?.npsn
+    );
+    return () => unsub();
+  }, [subType, cpTpMode, profile?.npsn]);
 
   useEffect(() => {
     setSelectedClass(activeClass || 'Kelas 6A');
@@ -154,89 +227,29 @@ export const KurikulumTabs: React.FC<Props> = ({
   const [tempPembinaName, setTempPembinaName] = useState('');
 
   // -------------------------------------------------------------
-  // KOKURIKULER (P5) STATES (FAITHFUL TO USER IMAGE 2)
+  // KOKURIKULER (P5) STATES — MAKSIMAL 3 DIMENSI PROFIL LULUSAN
   // -------------------------------------------------------------
-  const [temaProyek, setTemaProyek] = useState(
-    'Gerakan 7 Kebiasaan Anak Indonesia Hebat & Gaya Hidup Berkelanjutan'
-  );
-  const [namaProyek, setNamaProyek] = useState('Napas Hijau: Tanam, Kompos, Lestari!');
-  const [deskripsiProyek, setDeskripsiProyek] = useState(
-    'Peserta didik melaksanakan kegiatan penghijauan lingkungan sekolah, pengelolaan sampah organik menjadi kompos, serta pembiasaan karakter 7 Kebiasaan Anak Indonesia Hebat secara kolaboratif.'
+  const initialKokuConfig = useMemo(
+    () => getStoredKokurikulerConfig(activeYear, activeSemester, selectedClass),
+    [activeYear, activeSemester, selectedClass]
   );
 
-  // 8 Dimensi Profil Pelajar Pancasila matching Image 2
-  const [dimensiList, setDimensiList] = useState<DimensiItem[]>([
-    {
-      id: 'dim_1',
-      no: 1,
-      judul: '1. Beriman, Bertakwa kepada Tuhan YME, dan Berakhlak Mulia',
-      tag: 'Keimanan dan Ketakwaan terhadap Tuhan Yang Maha Esa',
-      elemen: 'Elemen Akhlak Beragama: Mengenali sifat-sifat Tuhan dan memahami ajaran agama/kepercayaannya.',
-      checked: true,
-    },
-    {
-      id: 'dim_2',
-      no: 2,
-      judul: '2. Berkebinekaan Global',
-      tag: 'Kewargaan',
-      elemen: 'Elemen Mengenal dan Menghargai Budaya: Mengenali identitas diri, kebiasaan budaya, dan keragaman budaya di Indonesia maupun dunia.',
-      checked: false,
-    },
-    {
-      id: 'dim_3',
-      no: 3,
-      judul: '3. Bergotong Royong',
-      tag: 'Kolaborasi',
-      elemen: 'Elemen Kolaborasi: Mampu bekerja bersama-sama dengan orang lain untuk mencapai tujuan bersama yang dicanangkan.',
-      checked: true,
-    },
-    {
-      id: 'dim_4',
-      no: 4,
-      judul: '4. Mandiri',
-      tag: 'Kemandirian',
-      elemen: 'Elemen Kesadaran Diri dan Situasi yang Dihadapi: Mengenali emosi, kekuatan, serta kelemahan diri sendiri dan menyadari kebutuhan belajarnya.',
-      checked: false,
-    },
-    {
-      id: 'dim_5',
-      no: 5,
-      judul: '5. Bernalar Kritis',
-      tag: 'Penalaran Kritis',
-      elemen: 'Elemen Memperoleh dan Memproses Informasi/Gagasan: Mengajukan pertanyaan, mencari, dan mengolah informasi dari berbagai sumber.',
-      checked: true,
-    },
-    {
-      id: 'dim_6',
-      no: 6,
-      judul: '6. Kreatif',
-      tag: 'Kreativitas',
-      elemen: 'Elemen Menghasilkan Gagasan yang Orisinal: Mampu mencetuskan ide-ide baru atau cara-cara baru dalam menyelesaikan masalah.',
-      checked: true,
-    },
-    {
-      id: 'dim_7',
-      no: 7,
-      judul: '7. Kesehatan Jasmani, Rohani & Hidup Bersih',
-      tag: 'Kesehatan',
-      elemen: 'Elemen Pembiasaan Hidup Sehat: Menjaga kebugaran tubuh, memilih makanan bergizi seimbang, istirahat cukup, dan menerapkan Gerakan 7 Kebiasaan Anak Indonesia Hebat.',
-      checked: false,
-    },
-    {
-      id: 'dim_8',
-      no: 8,
-      judul: '8. Komunikasi Efektif & Santun',
-      tag: 'Komunikasi',
-      elemen: 'Elemen Menyampaikan Gagasan & Menyimak Aktif: Mampu menyampaikan pendapat secara lisan maupun tulisan dengan bahasa yang santun, runtut, dan menghargai lawan bicara.',
-      checked: false,
-    },
-  ]);
+  const [temaProyek, setTemaProyek] = useState(initialKokuConfig.temaProyek);
+  const [namaProyek, setNamaProyek] = useState(initialKokuConfig.namaProyek);
+  const [deskripsiProyek, setDeskripsiProyek] = useState(initialKokuConfig.deskripsiProyek);
+
+  const [dimensiList, setDimensiList] = useState<DimensiItem[]>(() =>
+    KOKURIKULER_EIGHT_DIMENSIONS.map((d) => ({
+      ...d,
+      checked: initialKokuConfig.selectedDimensionIds.includes(d.id),
+    }))
+  );
 
   // Dropdown selector state inside Card 1
   const [selectedDimensiDropdown, setSelectedDimensiDropdown] = useState('dim_1');
 
   // Student assessment state
-  const classStudents = students.filter((s) => s.kelas === activeClass);
+  const classStudents = students.filter((s) => s.kelas === selectedClass);
   const activeStudentList = classStudents.length > 0 ? classStudents : students;
   const [selectedStudentId, setSelectedStudentId] = useState(
     activeStudentList[0]?.id || 'std_01'
@@ -248,75 +261,149 @@ export const KurikulumTabs: React.FC<Props> = ({
       id: 'std_demo',
       nama: 'AIRA RAHMA NUR MAULIDA',
       nisn: '0123456789',
-      kelas: activeClass,
+      kelas: selectedClass,
       barcodeId: 'SDN21-6B-001',
       fotoUrl: 'https://images.unsplash.com/photo-1544005313-94ddf0286df2?w=150',
     };
 
   // Student ratings: studentId_dimensiId -> 'MB' | 'SB' | 'BSH' | 'SAB'
-  const [ratings, setRatings] = useState<Record<string, string>>({
-    [`${selectedStudent.id}_dim_1`]: 'BSH',
-    [`${selectedStudent.id}_dim_3`]: 'BSH',
-    [`${selectedStudent.id}_dim_5`]: 'SAB',
-    [`${selectedStudent.id}_dim_6`]: 'BSH',
-  });
+  const [ratings, setRatings] = useState<Record<string, KokurikulerPredikatCode>>(
+    initialKokuConfig.ratings || {}
+  );
+  const [studentNotes, setStudentNotes] = useState<Record<string, string>>(
+    initialKokuConfig.studentNotes || {}
+  );
 
-  const [studentNotes, setStudentNotes] = useState<Record<string, string>>({});
+  // Muat dari Firestore saat membuka tab kokurikuler / berganti semester atau rombel
+  useEffect(() => {
+    if (subType !== 'kokurikuler') return;
+    let active = true;
+    void loadKokurikulerConfigFromCloud(
+      activeYear,
+      activeSemester,
+      selectedClass,
+      profile?.npsn
+    ).then((cfg) => {
+      if (!active) return;
+      setTemaProyek(cfg.temaProyek);
+      setNamaProyek(cfg.namaProyek);
+      setDeskripsiProyek(cfg.deskripsiProyek);
+      setDimensiList(
+        KOKURIKULER_EIGHT_DIMENSIONS.map((d) => ({
+          ...d,
+          checked: cfg.selectedDimensionIds.includes(d.id),
+        }))
+      );
+      setRatings(cfg.ratings || {});
+      setStudentNotes(cfg.studentNotes || {});
+    });
+    return () => {
+      active = false;
+    };
+  }, [subType, activeYear, activeSemester, selectedClass, profile?.npsn]);
+
   const currentStudentNote =
     studentNotes[selectedStudent.id] ??
-    `Ananda ${selectedStudent.nama} menunjukkan partisipasi aktif, antusiasme tinggi, serta kolaborasi yang sangat baik dalam menyelesaikan proyek kokurikuler dan pembiasaan Profil Pelajar Pancasila semester ini.`;
+    `Ananda ${selectedStudent.nama} menunjukkan partisipasi aktif, antusiasme tinggi, serta kolaborasi yang sangat baik dalam menyelesaikan proyek kokurikuler dan pembiasaan karakter Profil Lulusan semester ini.`;
 
   const activeCheckedDimensions = dimensiList.filter((d) => d.checked);
+  const isMaxDimensionsReached = activeCheckedDimensions.length >= MAX_KOKURIKULER_DIMENSIONS;
 
-  // Toggle single dimension checkbox
+  const persistKokurikulerState = (
+    nextDims: DimensiItem[],
+    nextRatings = ratings,
+    nextNotes = studentNotes
+  ) => {
+    const selectedIds = clampSelectedDimensions(
+      nextDims.filter((d) => d.checked).map((d) => d.id)
+    );
+    void saveKokurikulerConfig(
+      {
+        id: '',
+        academicYear: activeYear,
+        semester: activeSemester,
+        className: selectedClass,
+        temaProyek,
+        namaProyek,
+        deskripsiProyek,
+        selectedDimensionIds: selectedIds,
+        ratings: nextRatings,
+        studentNotes: nextNotes,
+        updatedAt: new Date().toISOString(),
+        updatedBy: activeUser?.name || 'Guru',
+      },
+      profile?.npsn
+    );
+  };
+
+  // Toggle single dimension checkbox (Maksimal 3 Dimensi)
   const handleToggleDimensi = (dimId: string) => {
     if (isReadOnly) return;
-    setDimensiList((prev) =>
-      prev.map((d) => (d.id === dimId ? { ...d, checked: !d.checked } : d))
+    const target = dimensiList.find((d) => d.id === dimId);
+    if (!target) return;
+    if (!target.checked && activeCheckedDimensions.length >= MAX_KOKURIKULER_DIMENSIONS) {
+      showToast(
+        'Maksimal 3 Dimensi Profil Lulusan telah dipilih; hapus centang salah satu untuk mengganti.',
+        'error'
+      );
+      return;
+    }
+    const nextList = dimensiList.map((d) =>
+      d.id === dimId ? { ...d, checked: !d.checked } : d
     );
+    setDimensiList(nextList);
+    persistKokurikulerState(nextList);
   };
 
-  // Ceklis Semua
-  const handleCheckAll = () => {
-    if (isReadOnly) return;
-    setDimensiList((prev) => prev.map((d) => ({ ...d, checked: true })));
-    showToast('Seluruh 8 Dimensi berhasil diceklis!', 'success');
-  };
-
-  // Reset Default (4 Dimensi)
+  // Reset Default (3 Dimensi)
   const handleResetDefaultDimensi = () => {
     if (isReadOnly) return;
-    const defaults = ['dim_1', 'dim_3', 'dim_5', 'dim_6'];
-    setDimensiList((prev) =>
-      prev.map((d) => ({ ...d, checked: defaults.includes(d.id) }))
-    );
-    showToast('Dimensi berhasil di-reset ke standar 4 Dimensi!', 'success');
+    const nextList = dimensiList.map((d) => ({
+      ...d,
+      checked: DEFAULT_THREE_DIMENSION_IDS.includes(d.id),
+    }));
+    setDimensiList(nextList);
+    persistKokurikulerState(nextList);
+    showToast('Dimensi berhasil di-reset ke standar 3 Dimensi Profil Lulusan!', 'success');
   };
 
-  // Terapkan & Ceklis from dropdown
+  // Terapkan & Ceklis from dropdown (menghormati batas maks 3)
   const handleApplyDropdownDimensi = () => {
     if (isReadOnly) return;
-    setDimensiList((prev) =>
-      prev.map((d) => (d.id === selectedDimensiDropdown ? { ...d, checked: true } : d))
+    const target = dimensiList.find((d) => d.id === selectedDimensiDropdown);
+    if (!target) return;
+    if (!target.checked && activeCheckedDimensions.length >= MAX_KOKURIKULER_DIMENSIONS) {
+      showToast(
+        'Maksimal 3 Dimensi Profil Lulusan telah dipilih; hapus centang salah satu untuk mengganti.',
+        'error'
+      );
+      return;
+    }
+    const nextList = dimensiList.map((d) =>
+      d.id === selectedDimensiDropdown ? { ...d, checked: true } : d
     );
+    setDimensiList(nextList);
+    persistKokurikulerState(nextList);
     showToast('Dimensi berhasil diterapkan dan diceklis!', 'success');
   };
 
   // Set Semua Mahir (BSH)
   const handleSetSemuaMahir = () => {
     if (isReadOnly) return;
-    const newRatings = { ...ratings };
+    const newRatings: Record<string, KokurikulerPredikatCode> = { ...ratings };
     activeCheckedDimensions.forEach((dim) => {
       newRatings[`${selectedStudent.id}_${dim.id}`] = 'BSH';
     });
     setRatings(newRatings);
+    persistKokurikulerState(dimensiList, newRatings, studentNotes);
     showToast(`Seluruh dimensi aktif untuk ${selectedStudent.nama} diset BSH (Mahir)!`, 'success');
   };
 
   // Save assessment for current student
   const handleSaveStudentAssessment = () => {
     if (isReadOnly) return;
-    showToast(`Penilaian Kokurikuler ${selectedStudent.nama} berhasil disimpan ke e-Rapor!`, 'success');
+    persistKokurikulerState(dimensiList, ratings, studentNotes);
+    showToast(`Penilaian Kokurikuler ${selectedStudent.nama} (maks 3 dimensi) berhasil disimpan ke e-Rapor!`, 'success');
   };
 
   const handleAddEkskul = (e: React.FormEvent) => {
@@ -641,10 +728,374 @@ export const KurikulumTabs: React.FC<Props> = ({
     }
   };
 
+  const handleImportInklusiFile = async (e: React.ChangeEvent<HTMLInputElement>, fileType: 'excel' | 'word') => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || isReadOnly) return;
+    setIsImportingInklusi(true);
+    try {
+      const parsed =
+        fileType === 'excel'
+          ? await parseInklusiExcelFile(file, activeUser?.name || 'Guru')
+          : await parseInklusiWordFile(file, activeUser?.name || 'Guru');
+      if (parsed.length === 0) {
+        showToast('Tidak ditemukan baris CP & TP Inklusi valid pada file tersebut. Pastikan menggunakan header template resmi.', 'error');
+        return;
+      }
+      await saveBatchInklusiCpTpItems(parsed, profile?.npsn);
+      showToast(`Berhasil mengimpor ${parsed.length} butir CP & TP Inklusi/PDBK ke Firestore!`, 'success');
+    } catch (err: any) {
+      showToast(`Gagal mengimpor file: ${err?.message || 'Format tidak valid'}`, 'error');
+    } finally {
+      setIsImportingInklusi(false);
+    }
+  };
+
+  const handleAddManualInklusi = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isReadOnly) return;
+    if (!inkFormDeskripsiTp.trim()) {
+      showToast('Deskripsi TP Adaptif wajib diisi!', 'error');
+      return;
+    }
+    try {
+      await saveInklusiCpTpItem(
+        {
+          jenis_inklusi: inkFormJenis,
+          mata_pelajaran: inkFormMapel,
+          kelas_fase: inkFormKelasFase,
+          semester: inkFormSemester,
+          kode_cp: inkFormKodeCp.trim() || 'CP-INK',
+          deskripsi_cp: inkFormDeskripsiCp.trim() || inkFormDeskripsiTp.trim(),
+          kode_tp: inkFormKodeTp.trim() || 'TP-INK',
+          deskripsi_tp: inkFormDeskripsiTp.trim(),
+          ambang_kktp: inkFormAmbang,
+          nisn_siswa: inkFormNisn.trim(),
+          updatedBy: activeUser?.name || 'Guru',
+        },
+        profile?.npsn
+      );
+      setInkFormDeskripsiTp('');
+      setInkFormNisn('');
+      showToast('CP & TP Adaptif Inklusi/PDBK berhasil disimpan!', 'success');
+    } catch (err: any) {
+      showToast(`Gagal menyimpan CP/TP Inklusi: ${err?.message || ''}`, 'error');
+    }
+  };
+
+  const filteredInklusiItems = useMemo(() => {
+    const q = inklusiSearch.trim().toLowerCase();
+    return inklusiItems.filter((item) => {
+      if (inklusiJenisFilter !== 'ALL' && item.jenis_inklusi !== inklusiJenisFilter) return false;
+      if (!q) return true;
+      return (
+        item.jenis_inklusi.toLowerCase().includes(q) ||
+        item.mata_pelajaran.toLowerCase().includes(q) ||
+        item.deskripsi_tp.toLowerCase().includes(q) ||
+        item.kode_tp.toLowerCase().includes(q) ||
+        (item.nisn_siswa || '').includes(q)
+      );
+    });
+  }, [inklusiItems, inklusiSearch, inklusiJenisFilter]);
+
   return (
     <section className="space-y-6">
+      {(subType === 'cp' || subType === 'tp') && (
+        <div className="bg-white p-2 rounded-2xl border border-slate-200 shadow-2xs inline-flex flex-wrap gap-1.5">
+          <button
+            type="button"
+            onClick={() => setCpTpMode('reguler')}
+            className={`px-4 py-2 rounded-xl font-display font-black text-xs transition cursor-pointer ${
+              cpTpMode === 'reguler'
+                ? 'bg-amber-600 text-white shadow-xs'
+                : 'text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            CP &amp; TP Reguler
+          </button>
+          <button
+            type="button"
+            onClick={() => setCpTpMode('inklusi')}
+            className={`px-4 py-2 rounded-xl font-display font-black text-xs transition cursor-pointer flex items-center gap-1.5 ${
+              cpTpMode === 'inklusi'
+                ? 'bg-indigo-600 text-white shadow-xs'
+                : 'text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>CP &amp; TP Inklusi / PDBK (Adaptif + Impor Excel &amp; Word)</span>
+          </button>
+        </div>
+      )}
+
+      {(subType === 'cp' || subType === 'tp') && cpTpMode === 'inklusi' && (
+        <div className="bg-white p-6 rounded-3xl shadow-md border border-indigo-200 space-y-5">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-100 pb-4">
+            <div>
+              <span className="text-xs font-extrabold uppercase bg-indigo-100 text-indigo-900 px-3 py-1 rounded-full">
+                Kurikulum Adaptif Anak Inklusi / PDBK &amp; PPI
+              </span>
+              <h2 className="text-xl font-display font-black text-slate-900 mt-1 flex items-center gap-2">
+                <Users className="w-5 h-5 text-indigo-600" /> Pengaturan CP &amp; TP Inklusi / PDBK
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Mendukung impor massal Excel (.xlsx) &amp; Word (.docx) serta Program Pembelajaran Individual (PPI) berbasis NISN. Otomatis terhubung ke Input Nilai Akhir Rapor &amp; e-Rapor Merdeka.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={downloadInklusiTemplateXlsx}
+                className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5 text-emerald-600" /> Template Excel (.xlsx)
+              </button>
+              <button
+                type="button"
+                onClick={() => void downloadInklusiTemplateDocx()}
+                className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5 text-indigo-600" /> Template Word (.docx)
+              </button>
+              {!isReadOnly && (
+                <>
+                  <label className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center gap-1.5 cursor-pointer shadow-xs">
+                    <FileSpreadsheet className="w-3.5 h-3.5" />
+                    <span>{isImportingInklusi ? 'Mengimpor...' : 'Impor Excel'}</span>
+                    <input
+                      type="file"
+                      accept=".xlsx,.xls"
+                      onChange={(e) => void handleImportInklusiFile(e, 'excel')}
+                      className="sr-only"
+                    />
+                  </label>
+                  <label className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black flex items-center gap-1.5 cursor-pointer shadow-xs">
+                    <FileText className="w-3.5 h-3.5" />
+                    <span>{isImportingInklusi ? 'Mengimpor...' : 'Impor Word (.docx)'}</span>
+                    <input
+                      type="file"
+                      accept=".docx"
+                      onChange={(e) => void handleImportInklusiFile(e, 'word')}
+                      className="sr-only"
+                    />
+                  </label>
+                </>
+              )}
+            </div>
+          </div>
+
+          {!isReadOnly && (
+            <form onSubmit={(e) => void handleAddManualInklusi(e)} className="p-4 rounded-2xl bg-indigo-50/50 border border-indigo-200 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div>
+                <label className="block text-[11px] font-black text-slate-700 mb-1">Jenis Inklusi / PDBK</label>
+                <select
+                  value={inkFormJenis}
+                  onChange={(e) => setInkFormJenis(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-bold"
+                >
+                  {KEBUTUHAN_KHUSUS_OPTIONS.filter((o) => !o.includes('Tidak Ada')).map((opt) => (
+                    <option key={opt} value={opt}>{opt}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-black text-slate-700 mb-1">Mata Pelajaran</label>
+                <select
+                  value={inkFormMapel}
+                  onChange={(e) => setInkFormMapel(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-bold"
+                >
+                  {currentClassSubjects.map((s) => (
+                    <option key={s.id} value={s.name}>{s.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-black text-slate-700 mb-1">Kelas / Fase &amp; Semester</label>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <input
+                    type="text"
+                    value={inkFormKelasFase}
+                    onChange={(e) => setInkFormKelasFase(e.target.value)}
+                    placeholder="Fase C / Kelas 6"
+                    className="px-2.5 py-2 rounded-xl border border-slate-300 bg-white text-xs font-bold"
+                  />
+                  <select
+                    value={inkFormSemester}
+                    onChange={(e) => setInkFormSemester(e.target.value)}
+                    className="px-2 py-2 rounded-xl border border-slate-300 bg-white text-xs font-bold"
+                  >
+                    <option value="Semester 1">Semester 1</option>
+                    <option value="Semester 2">Semester 2</option>
+                    <option value="Semua Semester">Semua</option>
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="block text-[11px] font-black text-slate-700 mb-1">Ambang KKTP &amp; NISN PPI (Opsional)</label>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <input
+                    type="number"
+                    min={40}
+                    max={95}
+                    value={inkFormAmbang}
+                    onChange={(e) => setInkFormAmbang(Number(e.target.value) || 60)}
+                    className="px-2.5 py-2 rounded-xl border border-slate-300 bg-white text-xs font-mono font-bold text-center"
+                  />
+                  <input
+                    type="text"
+                    value={inkFormNisn}
+                    onChange={(e) => setInkFormNisn(e.target.value)}
+                    placeholder="NISN PPI (opsional)"
+                    className="px-2.5 py-2 rounded-xl border border-slate-300 bg-white text-xs font-mono"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-[11px] font-black text-slate-700 mb-1">Kode CP &amp; Kode TP</label>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <input
+                    type="text"
+                    value={inkFormKodeCp}
+                    onChange={(e) => setInkFormKodeCp(e.target.value)}
+                    placeholder="CP-INK-1"
+                    className="px-2.5 py-2 rounded-xl border border-slate-300 bg-white text-xs font-mono font-bold"
+                  />
+                  <input
+                    type="text"
+                    value={inkFormKodeTp}
+                    onChange={(e) => setInkFormKodeTp(e.target.value)}
+                    placeholder="TP-INK-1"
+                    className="px-2.5 py-2 rounded-xl border border-slate-300 bg-white text-xs font-mono font-bold"
+                  />
+                </div>
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-[11px] font-black text-slate-700 mb-1">Deskripsi CP Adaptif</label>
+                <input
+                  type="text"
+                  value={inkFormDeskripsiCp}
+                  onChange={(e) => setInkFormDeskripsiCp(e.target.value)}
+                  placeholder="Ringkasan capaian pembelajaran adaptif..."
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs"
+                />
+              </div>
+              <div className="lg:col-span-4 flex flex-col sm:flex-row gap-2 items-stretch sm:items-end">
+                <div className="flex-1">
+                  <label className="block text-[11px] font-black text-slate-700 mb-1">Deskripsi TP Adaptif / PPI</label>
+                  <input
+                    type="text"
+                    required
+                    value={inkFormDeskripsiTp}
+                    onChange={(e) => setInkFormDeskripsiTp(e.target.value)}
+                    placeholder="Contoh: Siswa mampu mengenali 5 huruf vokal menggunakan kartu visual..."
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-medium"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-display font-black text-xs flex items-center justify-center gap-1.5 cursor-pointer shrink-0 h-[36px]"
+                >
+                  <Plus className="w-4 h-4" /> Tambah TP Inklusi
+                </button>
+              </div>
+            </form>
+          )}
+
+          {/* Filter Daftar Inklusi */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
+                <input
+                  type="text"
+                  value={inklusiSearch}
+                  onChange={(e) => setInklusiSearch(e.target.value)}
+                  placeholder="Cari mapel, jenis PDBK, TP, atau NISN..."
+                  className="pl-8 pr-3 py-1.5 rounded-xl border border-slate-300 text-xs w-64"
+                />
+              </div>
+              <select
+                value={inklusiJenisFilter}
+                onChange={(e) => setInklusiJenisFilter(e.target.value)}
+                className="px-3 py-1.5 rounded-xl border border-slate-300 text-xs font-bold bg-white"
+              >
+                <option value="ALL">Semua Jenis PDBK ({inklusiItems.length})</option>
+                {KEBUTUHAN_KHUSUS_OPTIONS.filter((o) => !o.includes('Tidak Ada')).map((opt) => (
+                  <option key={opt} value={opt}>{opt}</option>
+                ))}
+              </select>
+            </div>
+            <span className="text-xs font-bold text-slate-500">
+              Menampilkan {filteredInklusiItems.length} butir CP &amp; TP Adaptif
+            </span>
+          </div>
+
+          <div className="overflow-x-auto rounded-2xl border border-slate-200">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-100 text-slate-700 font-extrabold border-b">
+                <tr>
+                  <th className="p-3">Jenis Inklusi / PPI</th>
+                  <th className="p-3">Mapel &amp; Fase</th>
+                  <th className="p-3">Kode &amp; Deskripsi TP Adaptif</th>
+                  <th className="p-3 text-center">KKTP</th>
+                  {!isReadOnly && <th className="p-3 text-right">Aksi</th>}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {filteredInklusiItems.length === 0 ? (
+                  <tr>
+                    <td colSpan={isReadOnly ? 4 : 5} className="p-8 text-center text-slate-400 italic">
+                      Belum ada butir CP &amp; TP Inklusi/PDBK tersimpan. Unduh template Excel/Word atau tambahkan manual di atas.
+                    </td>
+                  </tr>
+                ) : (
+                  filteredInklusiItems.map((it) => (
+                    <tr key={it.id} className="hover:bg-slate-50">
+                      <td className="p-3 font-bold text-indigo-900">
+                        <div>{it.jenis_inklusi}</div>
+                        {it.nisn_siswa && (
+                          <span className="inline-block mt-1 px-2 py-0.5 rounded bg-rose-100 text-rose-800 font-mono text-[10px] font-black">
+                            PPI NISN: {it.nisn_siswa}
+                          </span>
+                        )}
+                      </td>
+                      <td className="p-3">
+                        <div className="font-bold text-slate-800">{it.mata_pelajaran}</div>
+                        <div className="text-[11px] text-slate-500">{it.kelas_fase} • {it.semester}</div>
+                      </td>
+                      <td className="p-3 max-w-md">
+                        <div className="font-mono text-[10px] font-bold text-indigo-700">{it.kode_cp} / {it.kode_tp}</div>
+                        <div className="font-semibold text-slate-800 mt-0.5">{it.deskripsi_tp}</div>
+                        {it.deskripsi_cp && it.deskripsi_cp !== it.deskripsi_tp && (
+                          <div className="text-[10px] text-slate-500 mt-0.5 line-clamp-2">CP: {it.deskripsi_cp}</div>
+                        )}
+                      </td>
+                      <td className="p-3 text-center font-mono font-black text-emerald-700">{it.ambang_kktp}</td>
+                      {!isReadOnly && (
+                        <td className="p-3 text-right">
+                          <button
+                            type="button"
+                            onClick={() => void deleteInklusiCpTpItem(it.id, profile?.npsn)}
+                            className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer"
+                            title="Hapus item inklusi"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </td>
+                      )}
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
       {/* 3.1 Capaian Pembelajaran (CP) */}
-      {subType === 'cp' && (
+      {subType === 'cp' && cpTpMode === 'reguler' && (
         <div className="bg-white p-6 rounded-3xl shadow-md border border-slate-100 space-y-5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-4">
             <div>
@@ -799,7 +1250,7 @@ export const KurikulumTabs: React.FC<Props> = ({
       )}
 
       {/* 3.2 Tujuan Pembelajaran (TP) */}
-      {subType === 'tp' && (
+      {subType === 'tp' && cpTpMode === 'reguler' && (
         <div className="bg-white p-6 rounded-3xl shadow-md border border-slate-100 space-y-5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-4">
             <div>
@@ -1136,63 +1587,105 @@ export const KurikulumTabs: React.FC<Props> = ({
 
       {/* 3.3 KKTP */}
       {subType === 'kktp' && (
-        <div className="bg-white p-6 rounded-3xl shadow-md border border-slate-100 space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
-            <div>
-              <span className="text-xs font-extrabold uppercase bg-amber-100 text-amber-900 px-3 py-1 rounded-full">
-                Menu 3. Kurikulum & Perangkat
-              </span>
-              <h2 className="text-xl font-display font-black text-slate-800 mt-1 flex items-center gap-2">
-                <CheckSquare className="w-5 h-5 text-amber-600" /> KKTP Kurikulum Merdeka ({selectedClass} • {faseName})
-              </h2>
-              <p className="text-xs text-slate-500">
-                Kriteria Ketercapaian Tujuan Pembelajaran interval nilai (0-60: Belum Mencapai, 61-74: Cukup, 75-84: Baik, 85-100: Sangat Baik).
-              </p>
+        <div className="space-y-6">
+          <KKTPIntervalSimulator
+            initialAmbang={selectedSubject?.kktp || 76}
+            subjectLabel={selectedSubject?.name}
+            readOnly={isReadOnly}
+            onApplyAmbang={(newAmbang) => {
+              if (isReadOnly || !selectedSubject) return;
+              const updated = currentClassSubjects.map((s) =>
+                s.id === selectedSubject.id ? { ...s, kktp: newAmbang } : s
+              );
+              saveStoredSubjectsForClass(selectedClass, updated);
+              onUpdateSubjects?.(updated, selectedClass);
+              showToast(
+                `Ambang KKTP ${selectedSubject.name} diperbarui menjadi ${newAmbang} (disinkronkan se-jenjang)!`,
+                'success'
+              );
+            }}
+          />
+
+          <div className="bg-white p-6 rounded-3xl shadow-md border border-slate-100 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+              <div>
+                <span className="text-xs font-extrabold uppercase bg-amber-100 text-amber-900 px-3 py-1 rounded-full">
+                  Menu 3. Kurikulum &amp; Perangkat
+                </span>
+                <h2 className="text-xl font-display font-black text-slate-800 mt-1 flex items-center gap-2">
+                  <CheckSquare className="w-5 h-5 text-amber-600" /> Tabel Interval KKTP per Mapel ({selectedClass} • {faseName})
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Dihitung otomatis menggunakan rumus baku i = (100 − Ambang KKTP) / 3 untuk kategori PI, C, B, dan SB.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={selectedSubjectId}
+                  onChange={(e) => setSelectedSubjectId(e.target.value)}
+                  className="px-3 py-1.5 rounded-xl border border-amber-300 bg-white text-xs font-black text-slate-800"
+                >
+                  {currentClassSubjects.map((s) => (
+                    <option key={s.id} value={s.id}>{s.name}</option>
+                  ))}
+                </select>
+                <div className="flex items-center gap-1.5 bg-amber-50 border border-amber-300 px-3 py-1.5 rounded-xl shadow-2xs">
+                  <GraduationCap className="w-4 h-4 text-amber-700" />
+                  <span className="text-[11px] font-bold text-amber-950">Rombel:</span>
+                  <select
+                    value={selectedClass}
+                    onChange={(e) => setSelectedClass(e.target.value)}
+                    className="bg-white border border-amber-300 rounded-lg px-2 py-0.5 text-xs font-black text-amber-950 cursor-pointer outline-none"
+                  >
+                    {CLASSES_LIST.map((cls) => (
+                      <option key={cls} value={cls}>
+                        {cls}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
             </div>
 
-            {/* Selector Rombel / Kelas */}
-            <div className="flex items-center gap-1.5 bg-amber-50 border border-amber-300 px-3 py-1.5 rounded-xl shadow-2xs">
-              <GraduationCap className="w-4 h-4 text-amber-700" />
-              <span className="text-[11px] font-bold text-amber-950">Rombel:</span>
-              <select
-                value={selectedClass}
-                onChange={(e) => setSelectedClass(e.target.value)}
-                className="bg-white border border-amber-300 rounded-lg px-2 py-0.5 text-xs font-black text-amber-950 cursor-pointer outline-none"
-              >
-                {CLASSES_LIST.map((cls) => (
-                  <option key={cls} value={cls}>
-                    {cls}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div className="overflow-x-auto rounded-2xl border border-slate-200">
-            <table className="w-full text-xs text-left">
-              <thead className="bg-slate-100 text-slate-700 font-extrabold border-b">
-                <tr>
-                  <th className="p-3">Mata Pelajaran</th>
-                  <th className="p-3 text-center">KKTP Target</th>
-                  <th className="p-3">Interval 0-60</th>
-                  <th className="p-3">Interval 61-74</th>
-                  <th className="p-3">Interval 75-84</th>
-                  <th className="p-3">Interval 85-100</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {currentClassSubjects.map((s) => (
-                  <tr key={s.id} className="hover:bg-slate-50">
-                    <td className="p-3 font-bold text-slate-800">{s.name}</td>
-                    <td className="p-3 text-center font-mono font-bold text-rose-700">{s.kktp}</td>
-                    <td className="p-3 text-slate-500">Perlu Bimbingan</td>
-                    <td className="p-3 text-amber-700">Cukup Mampu</td>
-                    <td className="p-3 text-sky-700 font-bold">Mampu &amp; Terampil</td>
-                    <td className="p-3 text-emerald-700 font-bold">Sangat Mahir</td>
+            <div className="overflow-x-auto rounded-2xl border border-slate-200">
+              <table className="w-full text-xs text-left">
+                <thead className="bg-slate-100 text-slate-700 font-extrabold border-b">
+                  <tr>
+                    <th className="p-3">Mata Pelajaran</th>
+                    <th className="p-3 text-center">Ambang KKTP</th>
+                    <th className="p-3 text-center">Lebar (i)</th>
+                    <th className="p-3">PI (Belum Tuntas)</th>
+                    <th className="p-3">C (Tuntas)</th>
+                    <th className="p-3">B (Tuntas)</th>
+                    <th className="p-3">SB (Tuntas)</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {currentClassSubjects.map((s) => {
+                    const iv = computeKktpIntervals(s.kktp || 76);
+                    const [pi, c, b, sb] = iv.brackets;
+                    return (
+                      <tr
+                        key={s.id}
+                        onClick={() => setSelectedSubjectId(s.id)}
+                        className={`cursor-pointer hover:bg-amber-50/40 ${
+                          s.id === selectedSubjectId ? 'bg-amber-50/70' : ''
+                        }`}
+                      >
+                        <td className="p-3 font-bold text-slate-800">{s.name}</td>
+                        <td className="p-3 text-center font-mono font-black text-rose-700">{iv.ambang}</td>
+                        <td className="p-3 text-center font-mono text-slate-600">{iv.intervalLabel}</td>
+                        <td className="p-3 font-mono text-rose-700">{pi.min}–{pi.max}</td>
+                        <td className="p-3 font-mono text-amber-800">{c.min}–{c.max}</td>
+                        <td className="p-3 font-mono text-sky-800 font-bold">{b.min}–{b.max}</td>
+                        <td className="p-3 font-mono text-emerald-800 font-bold">{sb.min}–{sb.max}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       )}
@@ -1602,21 +2095,36 @@ export const KurikulumTabs: React.FC<Props> = ({
       )}
 
       {/* ============================================================== */}
-      {/* 3.5 MENU KOKURIKULER (P5) - EXACT MATCH WITH USER'S IMAGE 2     */}
+      {/* 3.5 MENU KOKURIKULER (MAKSIMAL 3 DIMENSI PROFIL LULUSAN)        */}
       {/* ============================================================== */}
       {subType === 'kokurikuler' && (
         <div className="space-y-6">
-          {/* CARD 1: PENGATURAN NAMA PROYEK, PILIHAN DIMENSI & INDIKATOR (GREEN BORDER MATCHING IMAGE 2) */}
+          {/* CARD 1: PENGATURAN NAMA PROYEK, PILIHAN DIMENSI & INDIKATOR */}
           <div className="bg-white rounded-3xl p-6 border-2 border-emerald-400 shadow-sm space-y-5">
-            {/* Header with pill counter */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-emerald-100 pb-3">
-              <h3 className="font-display font-black text-sm sm:text-base text-slate-900 flex items-center gap-2">
-                <span className="text-emerald-600">🌱</span> 1. Pengaturan Nama Proyek, Pilihan Dimensi &amp; Indikator (Metode Dropdown)
-              </h3>
-              <span className="text-xs font-display font-black text-emerald-800 bg-emerald-100/70 border border-emerald-300 px-3 py-1 rounded-full self-start sm:self-auto">
-                {activeCheckedDimensions.length} dari {dimensiList.length} Dimensi Diceklis
+              <div>
+                <h3 className="font-display font-black text-sm sm:text-base text-slate-900 flex items-center gap-2">
+                  <span className="text-emerald-600">🌱</span> 1. Pengaturan Proyek &amp; Dimensi Profil Lulusan (Maksimal 3 Dimensi)
+                </h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Rombel {selectedClass} • {activeSemester} ({activeYear}) — otomatis masuk ke e-Rapor Merdeka.
+                </p>
+              </div>
+              <span className={`text-xs font-display font-black px-3 py-1 rounded-full border self-start sm:self-auto ${
+                isMaxDimensionsReached
+                  ? 'bg-amber-100 text-amber-900 border-amber-300'
+                  : 'bg-emerald-100/70 text-emerald-800 border-emerald-300'
+              }`}>
+                Terpilih: {activeCheckedDimensions.length} / {MAX_KOKURIKULER_DIMENSIONS} Dimensi
               </span>
             </div>
+
+            {isMaxDimensionsReached && (
+              <div className="p-3 rounded-2xl bg-amber-50 border border-amber-300 text-amber-950 text-xs flex items-center gap-2 font-semibold">
+                <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>Maksimal 3 Dimensi Profil Lulusan telah dipilih; hapus centang salah satu untuk mengganti.</span>
+              </div>
+            )}
 
             {/* Row 1: Tema & Deskripsi */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
@@ -1682,29 +2190,21 @@ export const KurikulumTabs: React.FC<Props> = ({
               </div>
             </div>
 
-            {/* SUB-CARD: CEKLIS DIMENSI & PILIH INDIKATOR (MATCHING IMAGE 2) */}
+            {/* SUB-CARD: CEKLIS DIMENSI & PILIH INDIKATOR */}
             <div className="p-4 sm:p-5 rounded-3xl border border-emerald-300 bg-emerald-50/20 space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-emerald-200/60 pb-2.5">
                 <span className="font-display font-black text-xs text-emerald-950 flex items-center gap-1.5">
                   <CheckSquare className="w-4 h-4 text-emerald-700" />
-                  Ceklis Dimensi &amp; Pilih Indikator yang Dinilai pada Proyek Ini (Hanya yang Diceklis yang Masuk Rapor):
+                  Pilih Maksimal 3 dari 8 Dimensi Profil Lulusan yang Dinilai pada Semester Ini:
                 </span>
                 {!isReadOnly && (
                   <div className="flex items-center gap-3 text-xs font-display font-black text-emerald-700 self-end sm:self-auto">
                     <button
                       type="button"
-                      onClick={handleCheckAll}
-                      className="hover:underline cursor-pointer"
-                    >
-                      Ceklis Semua
-                    </button>
-                    <span className="text-slate-300">•</span>
-                    <button
-                      type="button"
                       onClick={handleResetDefaultDimensi}
                       className="hover:underline cursor-pointer"
                     >
-                      Reset Default (4 Dimensi)
+                      Reset Default (3 Dimensi)
                     </button>
                   </div>
                 )}
@@ -1749,7 +2249,11 @@ export const KurikulumTabs: React.FC<Props> = ({
                     <button
                       type="button"
                       onClick={handleApplyDropdownDimensi}
-                      className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-display font-black px-4 py-2 rounded-2xl text-xs flex items-center justify-center gap-1.5 cursor-pointer shadow-xs transition"
+                      disabled={
+                        isMaxDimensionsReached &&
+                        !dimensiList.find((d) => d.id === selectedDimensiDropdown)?.checked
+                      }
+                      className="w-full bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-display font-black px-4 py-2 rounded-2xl text-xs flex items-center justify-center gap-1.5 cursor-pointer shadow-xs transition"
                     >
                       <Check className="w-4 h-4" /> Terapkan &amp; Ceklis
                     </button>
@@ -1757,53 +2261,64 @@ export const KurikulumTabs: React.FC<Props> = ({
                 )}
               </div>
 
-              {/* 8 Dimensi Items List (Matching Image 2) */}
+              {/* 8 Dimensi Items List with strict 3-dimension limit */}
               <div className="space-y-2.5 pt-2">
-                {dimensiList.map((dim) => (
-                  <div
-                    key={dim.id}
-                    onClick={() => handleToggleDimensi(dim.id)}
-                    className={`p-3.5 rounded-2xl border transition flex items-center justify-between gap-3 cursor-pointer ${
-                      dim.checked
-                        ? 'bg-white border-emerald-400 shadow-xs ring-1 ring-emerald-200'
-                        : 'bg-slate-50/70 border-slate-200 opacity-75 hover:opacity-100'
-                    }`}
-                  >
-                    <div className="flex items-start gap-3 min-w-0">
-                      <input
-                        type="checkbox"
-                        checked={dim.checked}
-                        onChange={() => {}} // Handled by container onClick
-                        className="w-4 h-4 mt-1 rounded text-emerald-600 cursor-pointer"
-                      />
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <h4 className="font-display font-black text-xs text-slate-900 truncate">
-                            {dim.judul}
-                          </h4>
-                          <span className="text-[10px] font-medium text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full border border-slate-200">
-                            {dim.tag}
-                          </span>
+                {dimensiList.map((dim) => {
+                  const isLockedByLimit = !dim.checked && isMaxDimensionsReached;
+                  return (
+                    <div
+                      key={dim.id}
+                      onClick={() => !isLockedByLimit && handleToggleDimensi(dim.id)}
+                      title={
+                        isLockedByLimit
+                          ? 'Maksimal 3 Dimensi Profil Lulusan telah dipilih; hapus centang salah satu untuk mengganti'
+                          : undefined
+                      }
+                      className={`p-3.5 rounded-2xl border transition flex items-center justify-between gap-3 ${
+                        isLockedByLimit
+                          ? 'bg-slate-100 border-slate-200 opacity-50 cursor-not-allowed'
+                          : dim.checked
+                          ? 'bg-white border-emerald-400 shadow-xs ring-1 ring-emerald-200 cursor-pointer'
+                          : 'bg-slate-50/70 border-slate-200 opacity-80 hover:opacity-100 cursor-pointer'
+                      }`}
+                    >
+                      <div className="flex items-start gap-3 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={dim.checked}
+                          disabled={isReadOnly || isLockedByLimit}
+                          onChange={() => {}}
+                          className="w-4 h-4 mt-1 rounded text-emerald-600 cursor-pointer disabled:cursor-not-allowed"
+                        />
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h4 className="font-display font-black text-xs text-slate-900 truncate">
+                              {dim.judul}
+                            </h4>
+                            <span className="text-[10px] font-medium text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full border border-slate-200">
+                              {dim.tag}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-600 mt-0.5 leading-snug">
+                            {dim.elemen}
+                          </p>
                         </div>
-                        <p className="text-[11px] text-slate-600 mt-0.5 leading-snug">
-                          {dim.elemen}
-                        </p>
+                      </div>
+
+                      <div className="shrink-0">
+                        {dim.checked ? (
+                          <span className="text-[10px] font-black uppercase text-emerald-800 bg-emerald-100 border border-emerald-300 px-3 py-1 rounded-xl flex items-center gap-1">
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" /> Dipakai
+                          </span>
+                        ) : (
+                          <span className="text-[10px] font-bold text-slate-400 bg-slate-100 border border-slate-200 px-3 py-1 rounded-xl">
+                            {isLockedByLimit ? 'Batas 3 Terpenuhi' : 'Tidak Dipakai'}
+                          </span>
+                        )}
                       </div>
                     </div>
-
-                    <div className="shrink-0">
-                      {dim.checked ? (
-                        <span className="text-[10px] font-black uppercase text-emerald-800 bg-emerald-100 border border-emerald-300 px-3 py-1 rounded-xl flex items-center gap-1">
-                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" /> Dipakai
-                        </span>
-                      ) : (
-                        <span className="text-[10px] font-bold text-slate-400 bg-slate-100 border border-slate-200 px-3 py-1 rounded-xl">
-                          Tidak Dipakai
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           </div>
@@ -1887,7 +2402,7 @@ export const KurikulumTabs: React.FC<Props> = ({
                             if (isReadOnly) return;
                             setRatings({
                               ...ratings,
-                              [`${selectedStudent.id}_${dim.id}`]: lvl.code,
+                              [`${selectedStudent.id}_${dim.id}`]: lvl.code as KokurikulerPredikatCode,
                             });
                           }}
                           title={lvl.label}

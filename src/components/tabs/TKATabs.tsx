@@ -250,6 +250,7 @@ import {
   resolveExamKkm,
   subscribeToExamEvalSettings,
 } from '../../utils/examResultEvaluation';
+import { classifyKktpScore } from '../../utils/kktpInterval';
 
 function slugifyTkaId(val: string): string {
   return String(val || '')
@@ -2806,11 +2807,43 @@ export const TKATabs: React.FC<Props> = ({
   };
   handleSubmitSimRef.current = handleSubmitSim;
 
-  const filteredTkaQuestions = tkaQuestions.filter((q) => {
-    if (filterJenisTka !== 'all' && q.jenisTka !== filterJenisTka) return false;
-    if (filterMapelTka !== 'all' && q.mapel !== filterMapelTka) return false;
-    return true;
-  });
+  const [bankSearchQuery, setBankSearchQuery] = useState('');
+  const [debouncedBankSearch, setDebouncedBankSearch] = useState('');
+  const [bankPage, setBankPage] = useState(1);
+  const TKA_BANK_PAGE_SIZE = 25;
+
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedBankSearch(bankSearchQuery), 250);
+    return () => clearTimeout(t);
+  }, [bankSearchQuery]);
+
+  useEffect(() => {
+    setBankPage(1);
+  }, [filterJenisTka, filterMapelTka, debouncedBankSearch]);
+
+  const filteredTkaQuestions = useMemo(() => {
+    const qLower = debouncedBankSearch.trim().toLowerCase();
+    return tkaQuestions.filter((q) => {
+      if (filterJenisTka !== 'all' && q.jenisTka !== filterJenisTka) return false;
+      if (filterMapelTka !== 'all' && q.mapel !== filterMapelTka) return false;
+      if (qLower) {
+        const hay = `${q.pertanyaan || ''} ${q.judulTeks || ''} ${q.mapel || ''} ${q.tipe || ''} ${q.pembahasan || ''}`.toLowerCase();
+        if (!hay.includes(qLower)) return false;
+      }
+      return true;
+    });
+  }, [tkaQuestions, filterJenisTka, filterMapelTka, debouncedBankSearch]);
+
+  const totalBankPages = Math.max(1, Math.ceil(filteredTkaQuestions.length / TKA_BANK_PAGE_SIZE));
+  const safeBankPage = Math.min(bankPage, totalBankPages);
+  const paginatedTkaQuestions = useMemo(
+    () =>
+      filteredTkaQuestions.slice(
+        (safeBankPage - 1) * TKA_BANK_PAGE_SIZE,
+        safeBankPage * TKA_BANK_PAGE_SIZE
+      ),
+    [filteredTkaQuestions, safeBankPage]
+  );
 
   const activeFormBucketCount = useMemo(
     () => tkaQuestions.filter((q) => q.jenisTka === formPaket && q.mapel === formMapel).length,
@@ -5034,6 +5067,16 @@ export const TKATabs: React.FC<Props> = ({
 
               {/* Filters */}
               <div className="flex flex-wrap items-center gap-2">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={bankSearchQuery}
+                    onChange={(e) => setBankSearchQuery(e.target.value)}
+                    placeholder="Cari soal TKA..."
+                    className="pl-8 pr-3 py-1.5 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-700 w-44"
+                  />
+                </div>
                 <div className="flex items-center gap-1.5 text-xs font-bold text-slate-600">
                   <Filter className="w-3.5 h-3.5 text-slate-400" /> Filter Paket:
                 </div>
@@ -5154,9 +5197,9 @@ export const TKATabs: React.FC<Props> = ({
               </div>
             </div>
 
-            {/* Cards for each created TKA Question */}
+            {/* Cards for each created TKA Question (paginated 25 per page) */}
             <div className="space-y-3.5">
-              {filteredTkaQuestions.map((q, idx) => (
+              {paginatedTkaQuestions.map((q, idx) => (
                 <div
                   key={q.id}
                   className="p-4 sm:p-5 rounded-2xl border border-slate-200 hover:border-amber-400 transition bg-white space-y-3"
@@ -5164,7 +5207,7 @@ export const TKATabs: React.FC<Props> = ({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-mono font-black text-xs bg-slate-100 text-slate-700 px-2 py-0.5 rounded-md">
-                        #{idx + 1}
+                        #{(safeBankPage - 1) * TKA_BANK_PAGE_SIZE + idx + 1}
                       </span>
                       <span className="text-xs font-black uppercase bg-rose-100 text-rose-900 px-2.5 py-0.5 rounded-full border border-rose-200">
                         {q.jenisTka}
@@ -5313,6 +5356,32 @@ export const TKATabs: React.FC<Props> = ({
               {filteredTkaQuestions.length === 0 && (
                 <div className="p-8 text-center text-xs text-slate-400 italic bg-slate-50 rounded-2xl border">
                   Belum ada butir soal pada filter ini. Gunakan form di atas untuk menambahkan butir soal TKA.
+                </div>
+              )}
+
+              {filteredTkaQuestions.length > TKA_BANK_PAGE_SIZE && (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 text-xs">
+                  <span className="text-slate-600 font-semibold">
+                    Halaman <strong>{safeBankPage}</strong> dari <strong>{totalBankPages}</strong> (menampilkan {paginatedTkaQuestions.length} dari {filteredTkaQuestions.length} soal)
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={safeBankPage <= 1}
+                      onClick={() => setBankPage((p) => Math.max(1, p - 1))}
+                      className="px-3 py-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 font-bold disabled:opacity-40 cursor-pointer"
+                    >
+                      Sebelumnya
+                    </button>
+                    <button
+                      type="button"
+                      disabled={safeBankPage >= totalBankPages}
+                      onClick={() => setBankPage((p) => Math.min(totalBankPages, p + 1))}
+                      className="px-3 py-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 font-bold disabled:opacity-40 cursor-pointer"
+                    >
+                      Berikutnya
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
@@ -11259,6 +11328,25 @@ export const TKATabs: React.FC<Props> = ({
                 }}
                 statusBannerSlot={
                   <div className="space-y-2.5">
+                    {(() => {
+                      const kktpInfo = classifyKktpScore(displayScore, resolvedKkm);
+                      return (
+                        <div className={`px-3.5 py-2.5 rounded-2xl border text-left flex flex-wrap items-center justify-between gap-2 ${kktpInfo.bracket.cardClass}`}>
+                          <div>
+                            <div className="text-[10px] font-black uppercase tracking-wide opacity-80">
+                              Kategori Interval KKTP TKA (Ambang {kktpInfo.intervals.ambang} • Interval i = {kktpInfo.intervals.intervalWidth})
+                            </div>
+                            <div className="text-xs font-extrabold mt-0.5">
+                              {kktpInfo.bracket.label} ({kktpInfo.bracket.min}–{kktpInfo.bracket.max}) •{' '}
+                              {kktpInfo.bracket.isTuntas ? 'TUNTAS' : 'PERLU INTERVENSI'}
+                            </div>
+                          </div>
+                          <span className={`px-2.5 py-1 rounded-xl text-xs font-black border ${kktpInfo.bracket.badgeClass}`}>
+                            {kktpInfo.bracket.code}
+                          </span>
+                        </div>
+                      );
+                    })()}
                     {tkaOfflineNotice && (
                       <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-300 text-amber-900 text-xs font-semibold text-left">
                         {tkaOfflineNotice}

@@ -22,6 +22,13 @@ import {
   getSiblingClassesForGrade,
 } from '../../utils/storage';
 import { APP_VERSION } from '../../utils/appVersion';
+import {
+  InklusiCpTpItem,
+  resolveAdaptiveCurriculumForStudent,
+  subscribeToInklusiCurriculum,
+} from '../../utils/inklusiCurriculumFirestore';
+import { syncRaporSemesterToBukuInduk } from '../../utils/bukuIndukFirestore';
+import { classifyKktpScore } from '../../utils/kktpInterval';
 
 interface Props {
   profile: SchoolProfile;
@@ -83,6 +90,17 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [isResetConfirmOpen, setIsResetConfirmOpen] = useState<boolean>(false);
+  const [inklusiItems, setInklusiItems] = useState<InklusiCpTpItem[]>([]);
+
+  // Scoped Firestore listener khusus tab Input Nilai Akhir (auto-unsubscribe saat pindah menu)
+  useEffect(() => {
+    const unsub = subscribeToInklusiCurriculum(
+      (list) => setInklusiItems(list),
+      () => {},
+      profile.npsn
+    );
+    return () => unsub();
+  }, [profile.npsn]);
 
   useEffect(() => {
     if (availableSubjects.length > 0 && !availableSubjects.some((s) => s.id === selectedSubjectId)) {
@@ -141,21 +159,29 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
     };
   }, [selectedYear, selectedSemester, selectedClass, selectedSubjectId, profile.npsn]);
 
-  // Ensure local state for each filtered student
+  // Ensure local state for each filtered student (including adaptive TP for Inklusi/PDBK)
   const studentRows = useMemo(() => {
     return filteredStudents.map((st) => {
       const docKey = `${selectedYear}_${selectedSemester}_${selectedClass}_${selectedSubjectId}_${st.id}`;
       const existing = gradesMap[docKey];
+      const adaptive = resolveAdaptiveCurriculumForStudent({
+        student: st,
+        subject: selectedSubject,
+        className: selectedClass,
+        semester: selectedSemester,
+        inklusiItems,
+      });
       return {
         student: st,
         docKey,
+        adaptive,
         nilaiAkhir: existing?.nilaiAkhir !== undefined ? existing.nilaiAkhir : '',
         tpTerbaik: existing?.tpTerbaik || [],
         tpKurang: existing?.tpKurang || [],
         deskripsiOtomatis: existing?.deskripsiOtomatis || '',
       };
     });
-  }, [filteredStudents, gradesMap, selectedYear, selectedSemester, selectedClass, selectedSubjectId]);
+  }, [filteredStudents, gradesMap, selectedYear, selectedSemester, selectedClass, selectedSubjectId, selectedSubject, inklusiItems]);
 
   const [rowEdits, setRowEdits] = useState<Record<string, { nilaiAkhir: number | ''; tpTerbaik: number[]; tpKurang: number[] }>>({});
 
@@ -185,9 +211,13 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
 
   const tpList = getTpList();
 
-  const generateAutoDescription = (tpBest: number[], tpWorst: number[]): string => {
-    const bestTexts = tpBest.map((idx) => tpList[idx - 1]).filter(Boolean);
-    const worstTexts = tpWorst.map((idx) => tpList[idx - 1]).filter(Boolean);
+  const generateAutoDescription = (
+    tpBest: number[],
+    tpWorst: number[],
+    studentTpList: string[] = tpList
+  ): string => {
+    const bestTexts = tpBest.map((idx) => studentTpList[idx - 1]).filter(Boolean);
+    const worstTexts = tpWorst.map((idx) => studentTpList[idx - 1]).filter(Boolean);
 
     let parts: string[] = [];
     if (bestTexts.length > 0) {
@@ -263,13 +293,14 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
       const promises: Array<Promise<void>> = [];
       const nextMap: Record<string, FinalGradeItem> = { ...gradesMap };
 
+      const updatedStudentsForInduk: Student[] = [];
       studentRows.forEach((r) => {
         const edit = rowEdits[r.student.id] || { nilaiAkhir: '', tpTerbaik: [], tpKurang: [] };
         if (edit.nilaiAkhir === '' && edit.tpTerbaik.length === 0 && edit.tpKurang.length === 0) {
           return;
         }
 
-        const desc = generateAutoDescription(edit.tpTerbaik, edit.tpKurang);
+        const desc = generateAutoDescription(edit.tpTerbaik, edit.tpKurang, r.adaptive.tps);
         const item: FinalGradeItem = {
           id: r.docKey,
           studentId: r.student.id,
@@ -288,11 +319,31 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
 
         nextMap[r.docKey] = item;
         promises.push(saveFinalGradeItem(item, profile.npsn));
+        updatedStudentsForInduk.push(r.student);
       });
 
       await Promise.all(promises);
       setGradesMap(nextMap);
-      showToast('Semua Nilai Akhir Rapor berhasil disimpan dan disinkronkan ke e-Rapor & Leger!', 'success');
+
+      // Rekam otomatis ke Buku Induk siswa dalam try/catch tanpa menimpa semester terdahulu
+      try {
+        await Promise.allSettled(
+          updatedStudentsForInduk.map((st) =>
+            syncRaporSemesterToBukuInduk({
+              student: st,
+              academicYear: selectedYear,
+              semester: selectedSemester,
+              className: selectedClass,
+              subjects: availableSubjects,
+              npsn: profile.npsn,
+            })
+          )
+        );
+      } catch {
+        // Sinkronisasi Buku Induk non-blocking
+      }
+
+      showToast('Semua Nilai Akhir Rapor berhasil disimpan, disinkronkan ke e-Rapor, Leger & Buku Induk!', 'success');
     } catch (err: any) {
       showToast(`Gagal menyimpan nilai akhir: ${err?.message || 'Kesalahan sistem'}`, 'error');
     } finally {
@@ -560,7 +611,11 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
               <tbody className="divide-y divide-slate-100">
                 {studentRows.map((row, index) => {
                   const edit = rowEdits[row.student.id] || { nilaiAkhir: '', tpTerbaik: [], tpKurang: [] };
-                  const previewDesc = generateAutoDescription(edit.tpTerbaik, edit.tpKurang);
+                  const rowTps = row.adaptive.tps;
+                  const previewDesc = generateAutoDescription(edit.tpTerbaik, edit.tpKurang, rowTps);
+                  const numericScore = edit.nilaiAkhir === '' ? null : Number(edit.nilaiAkhir);
+                  const kktpResult =
+                    numericScore !== null ? classifyKktpScore(numericScore, row.adaptive.ambangKktp) : null;
 
                   // Check regular assessment status
                   const assessmentKey = `${selectedYear}_${selectedSemester}_${selectedClass}_${selectedSubjectId}`;
@@ -568,12 +623,21 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
                   const hasRegScore = regData && (regData.asts > 0 || regData.asas > 0 || Object.keys(regData.sumatif || {}).length > 0);
 
                   return (
-                    <tr key={row.student.id} className="hover:bg-slate-50/70 transition">
+                    <tr key={row.student.id} className={`hover:bg-slate-50/70 transition ${row.adaptive.isInklusi ? 'bg-amber-50/30' : ''}`}>
                       <td className="p-3.5 text-center font-bold text-slate-500">{index + 1}</td>
                       <td className="p-3.5">
                         <div className="font-display font-black text-slate-900">{row.student.nama}</div>
                         <div className="text-[11px] text-slate-500 font-mono">NISN: {row.student.nisn || '-'}</div>
-                        <div className="mt-1">
+                        <div className="mt-1 flex flex-wrap gap-1">
+                          {row.adaptive.isInklusi && (
+                            <span
+                              title={`TP Adaptif aktif • Ambang KKTP: ${row.adaptive.ambangKktp}`}
+                              className="inline-block px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-black"
+                            >
+                              Inklusi: {row.adaptive.jenisInklusi.split('(')[0].trim()}
+                              {row.adaptive.isPpiMatch ? ' (PPI)' : ''} • KKTP {row.adaptive.ambangKktp}
+                            </span>
+                          )}
                           {hasRegScore ? (
                             <span className="inline-block px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold">
                               Reguler Tersedia
@@ -596,15 +660,21 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
                           placeholder="Kosong"
                           className="w-24 text-center px-3 py-2 rounded-xl border-2 border-slate-300 focus:border-indigo-600 font-display font-black text-sm text-slate-900 outline-none disabled:bg-slate-100"
                         />
+                        {kktpResult && (
+                          <div className={`mt-1 text-[10px] font-black ${kktpResult.bracket.isTuntas ? 'text-emerald-700' : 'text-rose-700'}`}>
+                            {kktpResult.bracket.code} • {kktpResult.bracket.isTuntas ? 'Tuntas' : 'Perlu Intervensi'}
+                          </div>
+                        )}
                       </td>
                       <td className="p-3.5">
                         <div className="flex flex-wrap gap-1.5">
-                          {tpList.map((_, tpIdx) => {
+                          {rowTps.map((tpText, tpIdx) => {
                             const tpNum = tpIdx + 1;
                             const isChecked = edit.tpTerbaik.includes(tpNum);
                             return (
                               <label
                                 key={tpNum}
+                                title={tpText}
                                 className={`px-2 py-1 rounded-lg border text-[11px] font-bold flex items-center gap-1 select-none transition ${
                                   isFormDisabled ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
                                 } ${
@@ -620,7 +690,7 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
                                   onChange={() => handleFieldChange(row.student.id, 'tpTerbaik', tpNum)}
                                   className="hidden"
                                 />
-                                <span>TP {tpNum}</span>
+                                <span>{row.adaptive.isInklusi ? `TP-Ad ${tpNum}` : `TP ${tpNum}`}</span>
                               </label>
                             );
                           })}
@@ -628,12 +698,13 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
                       </td>
                       <td className="p-3.5">
                         <div className="flex flex-wrap gap-1.5">
-                          {tpList.map((_, tpIdx) => {
+                          {rowTps.map((tpText, tpIdx) => {
                             const tpNum = tpIdx + 1;
                             const isChecked = edit.tpKurang.includes(tpNum);
                             return (
                               <label
                                 key={tpNum}
+                                title={tpText}
                                 className={`px-2 py-1 rounded-lg border text-[11px] font-bold flex items-center gap-1 select-none transition ${
                                   isFormDisabled ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
                                 } ${
@@ -649,7 +720,7 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
                                   onChange={() => handleFieldChange(row.student.id, 'tpKurang', tpNum)}
                                   className="hidden"
                                 />
-                                <span>TP {tpNum}</span>
+                                <span>{row.adaptive.isInklusi ? `TP-Ad ${tpNum}` : `TP ${tpNum}`}</span>
                               </label>
                             );
                           })}

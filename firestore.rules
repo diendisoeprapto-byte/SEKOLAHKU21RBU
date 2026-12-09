@@ -694,6 +694,18 @@ service cloud.firestore {
           request.resource.data.jenisTka is string &&
           request.resource.data.mapel is string;
       }
+
+      // Buku Induk Siswa Berkelanjutan (Kelas 1 s.d. Lulus) per NPSN sekolah
+      match /buku_induk/{studentId} {
+        allow get, create, update, delete: if isValidTenantId(npsn) && isValidTenantId(studentId);
+        allow list: if isValidTenantId(npsn);
+      }
+
+      // Pengaturan CP & TP Adaptif Inklusi / PDBK per NPSN sekolah
+      match /kktp_cp_tp_inklusi/{itemId} {
+        allow get, create, update, delete: if isValidTenantId(npsn) && isValidTenantId(itemId);
+        allow list: if isValidTenantId(npsn);
+      }
     }
 
     // Pustaka Berbagi Perangkat Ajar Lintas Sekolah (Ekosistem KKG)

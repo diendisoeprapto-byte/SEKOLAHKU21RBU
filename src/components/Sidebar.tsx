@@ -98,6 +98,7 @@ export type TabId =
   | 'pengaturan-cbt'
   | 'analisis-soal'
   | 'rapor'
+  | 'buku-induk'
   | 'backup'
   | 'siswa-tka'
   | 'cp-tp-tka'
@@ -1059,6 +1060,19 @@ export const Sidebar: React.FC<Props> = ({
                     >
                       <Edit3 className="w-4 h-4 text-amber-300" />
                       <span>Input Nilai Akhir Rapor</span>
+                    </button>
+                  )}
+                  {(!searchQuery || 'buku induk siswa nis nisn ijazah mutasi kelas 1 6 longitudinal'.includes(searchQuery)) && (
+                    <button
+                      onClick={() => onSelectTab('buku-induk')}
+                      className={`w-full px-3 py-2 rounded-xl font-display font-extrabold text-xs flex items-center gap-2.5 text-left transition ${
+                        activeTab === 'buku-induk'
+                          ? 'bg-emerald-600 text-white shadow-xs'
+                          : 'text-slate-700 hover:bg-emerald-50'
+                      }`}
+                    >
+                      <BookOpen className="w-4 h-4" />
+                      <span>Buku Induk Siswa</span>
                     </button>
                   )}
                 </div>

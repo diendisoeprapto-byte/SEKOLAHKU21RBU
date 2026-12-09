@@ -4,6 +4,13 @@ import { SchoolProfile, Student, Teacher } from '../../types';
 import { formatNipLabel, resolveKepalaSekolah, resolveWaliKelas } from '../../utils/teacherSync';
 import { isSemesterOneLabel } from '../../utils/semesterUtils';
 
+import {
+  KOKURIKULER_EIGHT_DIMENSIONS,
+  getPredikatLabel,
+  getStoredKokurikulerConfig,
+  loadKokurikulerConfigFromCloud,
+} from '../../utils/kokurikulerStorage';
+
 interface Props {
   profile: SchoolProfile;
   students: Student[];
@@ -23,6 +30,24 @@ export const RaporKokurikulerTab: React.FC<Props> = ({
 }) => {
   const filteredStudents = students.filter((s) => s.kelas === activeClass);
   const [selectedStudentId, setSelectedStudentId] = useState<string>(filteredStudents[0]?.id || '');
+  const [kokuConfig, setKokuConfig] = useState(() =>
+    getStoredKokurikulerConfig(activeYear, activeSemester, activeClass)
+  );
+
+  useEffect(() => {
+    let active = true;
+    void loadKokurikulerConfigFromCloud(
+      activeYear,
+      activeSemester,
+      activeClass,
+      profile.npsn
+    ).then((cfg) => {
+      if (active) setKokuConfig(cfg);
+    });
+    return () => {
+      active = false;
+    };
+  }, [activeYear, activeSemester, activeClass, profile.npsn]);
 
   useEffect(() => {
     if (filteredStudents.length > 0 && !filteredStudents.some((s) => s.id === selectedStudentId)) {
@@ -34,19 +59,9 @@ export const RaporKokurikulerTab: React.FC<Props> = ({
   const wali = resolveWaliKelas(teachers, activeClass);
   const kepsek = resolveKepalaSekolah(teachers, profile);
 
-  const hasSavedTermKokurikuler = (() => {
-    try {
-      const raw = localStorage.getItem(`sekolahku_kokurikuler_${activeYear}_${activeSemester}`);
-      if (!raw) return false;
-      const parsed = JSON.parse(raw);
-      return Array.isArray(parsed) ? parsed.length > 0 : Boolean(parsed && Object.keys(parsed).length > 0);
-    } catch {
-      return false;
-    }
-  })();
-
-  const hasKokurikulerData =
-    hasSavedTermKokurikuler || (activeYear === '2026/2027' && isSemesterOneLabel(activeSemester));
+  const selectedDimensions = KOKURIKULER_EIGHT_DIMENSIONS.filter((d) =>
+    kokuConfig.selectedDimensionIds.includes(d.id)
+  ).slice(0, 3);
 
   const formattedDate = new Date().toLocaleDateString('id-ID', {
     day: 'numeric',
@@ -62,7 +77,7 @@ export const RaporKokurikulerTab: React.FC<Props> = ({
             Rapor Kokurikuler • {activeSemester} • {activeYear}
           </span>
           <h2 className="text-xl font-display font-black text-slate-800 mt-1 flex items-center gap-2">
-            <Sprout className="w-5 h-5 text-emerald-600" /> Rapor Projek Penguatan Profil Pelajar Pancasila
+            <Sprout className="w-5 h-5 text-emerald-600" /> Rapor Projek Profil Lulusan (Maksimal 3 Dimensi)
           </h2>
         </div>
 
@@ -110,7 +125,7 @@ export const RaporKokurikulerTab: React.FC<Props> = ({
                 {profile.name}
               </h1>
               <p className="text-[10px] text-slate-600 font-medium">
-                RAPOR KOKURIKULER PROJEK PENGUATAN PROFIL PELAJAR PANCASILA
+                RAPOR KOKURIKULER &amp; CAPAIAN 3 DIMENSI PROFIL LULUSAN
               </p>
             </div>
             <img
@@ -137,57 +152,35 @@ export const RaporKokurikulerTab: React.FC<Props> = ({
             </div>
           )}
 
-          {hasKokurikulerData ? (
-            <>
-              {/* Project 1 */}
-              <div className="border border-slate-900 rounded-lg p-3 mb-4 space-y-2">
-                <div className="bg-emerald-100 p-2 rounded font-black text-xs text-emerald-950 uppercase">
-                  Projek 1: Gaya Hidup Berkelanjutan - &quot;Pilah Sampah Jadi Berkah di SDN RBU 21&quot;
-                </div>
-                <p className="text-[11px] text-slate-700 leading-relaxed">
-                  Peserta didik menunjukkan kemampuan luar biasa dalam memilah sampah organik dan non-organik di sekolah,
-                  serta bergotong royong mendaur ulang botol plastik menjadi pot tanaman hidroponik.
-                </p>
-                <div className="grid grid-cols-4 gap-2 text-center text-[10px] font-bold pt-1">
-                  <div className="bg-slate-100 p-1 rounded">BB: -</div>
-                  <div className="bg-slate-100 p-1 rounded">MB: -</div>
-                  <div className="bg-slate-100 p-1 rounded">BSH: -</div>
-                  <div className="bg-emerald-600 text-white p-1 rounded font-black">
-                    SB (Sangat Berkembang) ✓
-                  </div>
-                </div>
-              </div>
-
-              {/* Project 2 */}
-              <div className="border border-slate-900 rounded-lg p-3 mb-6 space-y-2">
-                <div className="bg-amber-100 p-2 rounded font-black text-xs text-amber-950 uppercase">
-                  Projek 2: Kearifan Lokal - &quot;Melestarikan Budaya &amp; Kuliner Khas Betawi&quot;
-                </div>
-                <p className="text-[11px] text-slate-700 leading-relaxed">
-                  Peserta didik aktif berkolaborasi dan berkebinekaan global dalam memperkenalkan kesenian ondel-ondel
-                  serta kuliner tradisional Betawi Jakarta Utara.
-                </p>
-                <div className="grid grid-cols-4 gap-2 text-center text-[10px] font-bold pt-1">
-                  <div className="bg-slate-100 p-1 rounded">BB: -</div>
-                  <div className="bg-slate-100 p-1 rounded">MB: -</div>
-                  <div className="bg-emerald-600 text-white p-1 rounded font-black">
-                    BSH (Sesuai Harapan) ✓
-                  </div>
-                  <div className="bg-slate-100 p-1 rounded">SB: -</div>
-                </div>
-              </div>
-            </>
-          ) : (
-            <div className="border border-dashed border-slate-400 rounded-xl p-8 mb-6 text-center bg-slate-50">
-              <Sprout className="w-8 h-8 text-slate-300 mx-auto mb-2" />
-              <p className="text-sm font-black text-slate-700">
-                Belum Ada Data Projek Kokurikuler untuk {activeSemester} ({activeYear})
-              </p>
-              <p className="text-xs text-slate-500 mt-1">
-                Data capaian projek kokurikuler akan tampil setelah penilaian kokurikuler semester ini diisi.
-              </p>
+          <div className="border border-slate-900 rounded-lg p-3 mb-4 space-y-2">
+            <div className="bg-emerald-100 p-2 rounded font-black text-xs text-emerald-950 uppercase">
+              Projek: {kokuConfig.namaProyek} ({kokuConfig.temaProyek})
             </div>
-          )}
+            <p className="text-[11px] text-slate-700 leading-relaxed">
+              {student && kokuConfig.studentNotes[student.id]
+                ? kokuConfig.studentNotes[student.id]
+                : kokuConfig.deskripsiProyek}
+            </p>
+          </div>
+
+          <div className="space-y-2.5 mb-6">
+            {selectedDimensions.map((dim, idx) => {
+              const code = student ? kokuConfig.ratings[`${student.id}_${dim.id}`] || 'BSH' : 'BSH';
+              return (
+                <div key={dim.id} className="border border-slate-900 rounded-lg p-3 flex items-center justify-between gap-4">
+                  <div>
+                    <div className="font-black text-xs text-slate-900">
+                      Dimensi {idx + 1}: {dim.shortName}
+                    </div>
+                    <p className="text-[10.5px] text-slate-600 mt-0.5">{dim.elemen}</p>
+                  </div>
+                  <div className="shrink-0 px-3 py-1.5 rounded border border-emerald-700 bg-emerald-50 text-emerald-900 font-black text-xs">
+                    {code} ({getPredikatLabel(code)})
+                  </div>
+                </div>
+              );
+            })}
+          </div>
 
           {/* Signatures */}
           <div className="pt-4 border-t border-slate-300">

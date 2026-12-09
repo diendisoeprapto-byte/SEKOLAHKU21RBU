@@ -114,6 +114,7 @@ export interface Teacher {
   fotoUrl: string;
   nuptk?: string;
   jenisPtk?: string;
+  tugasTambahanKelas?: string; // e.g. "Kelas 6A" untuk Guru Mapel yang merangkap Wali Kelas
   teachingHistory?: Record<string, string>; // e.g. { "2026/2027": "Kelas 6A", "2027/2028": "Kelas 5A" }
 }
 
@@ -463,6 +464,7 @@ export interface ActiveUser {
   detail: string;
   fotoUrl: string;
   kelasDiampu?: string;
+  tugasTambahanKelas?: string;
   studentData?: Student;
   isGuest?: boolean;
   readOnly?: boolean;
@@ -1205,15 +1207,20 @@ export const isGuruKelas6User = (
     username?: string;
     name?: string;
     kelasDiampu?: string;
+    tugasTambahanKelas?: string;
   } | null,
-  teachers?: Array<{ username?: string; nama?: string; penugasan?: string }>
+  teachers?: Array<{ username?: string; nama?: string; penugasan?: string; tugasTambahanKelas?: string }>
 ): boolean => {
   if (!user) return false;
   if (isBlockedStudentIncidentRole(user)) return false;
   const roleLower = (user.role || '').trim().toLowerCase();
   if (roleLower !== 'guru') return false;
 
-  if (isKelas6Assignment(user.kelasDiampu) || isKelas6Assignment(user.detail)) {
+  if (
+    isKelas6Assignment(user.kelasDiampu) ||
+    isKelas6Assignment(user.tugasTambahanKelas) ||
+    isKelas6Assignment(user.detail)
+  ) {
     return true;
   }
 
@@ -1225,7 +1232,10 @@ export const isGuruKelas6User = (
         (uname && (t.username || '').trim().toLowerCase() === uname) ||
         (uName && (t.nama || '').trim().toLowerCase() === uName)
     );
-    if (matched && isKelas6Assignment(matched.penugasan)) {
+    if (
+      matched &&
+      (isKelas6Assignment(matched.penugasan) || isKelas6Assignment(matched.tugasTambahanKelas))
+    ) {
       return true;
     }
   }
@@ -1240,8 +1250,9 @@ export const canAccessSettingTka = (
     username?: string;
     name?: string;
     kelasDiampu?: string;
+    tugasTambahanKelas?: string;
   } | null,
-  teachers?: Array<{ username?: string; nama?: string; penugasan?: string }>
+  teachers?: Array<{ username?: string; nama?: string; penugasan?: string; tugasTambahanKelas?: string }>
 ): boolean => {
   if (!user) return false;
   if (isBlockedStudentIncidentRole(user)) return false;
@@ -1251,6 +1262,41 @@ export const canAccessSettingTka = (
   }
   if (roleLower === 'admin') return true;
   return isGuruKelas6User(user, teachers);
+};
+
+export const resolveTeacherHomeroomClass = (
+  user?: {
+    role?: string;
+    detail?: string;
+    username?: string;
+    name?: string;
+    kelasDiampu?: string;
+    tugasTambahanKelas?: string;
+  } | null,
+  teachers?: Array<{ username?: string; nama?: string; penugasan?: string; tugasTambahanKelas?: string }>
+): string | null => {
+  if (!user || user.role !== 'guru') return null;
+  if (user.tugasTambahanKelas && /^Kelas\s*[1-6][A-Z]?/i.test(user.tugasTambahanKelas)) {
+    return user.tugasTambahanKelas.trim();
+  }
+  if (user.kelasDiampu && /^Kelas\s*[1-6][A-Z]?/i.test(user.kelasDiampu)) {
+    return user.kelasDiampu.trim();
+  }
+  if (Array.isArray(teachers)) {
+    const uname = (user.username || '').trim().toLowerCase();
+    const uName = (user.name || '').trim().toLowerCase();
+    const matched = teachers.find(
+      (t) =>
+        (uname && (t.username || '').trim().toLowerCase() === uname) ||
+        (uName && (t.nama || '').trim().toLowerCase() === uName)
+    );
+    if (matched?.tugasTambahanKelas) return matched.tugasTambahanKelas.trim();
+    if (matched?.penugasan && /^Kelas\s*[1-6][A-Z]?/i.test(matched.penugasan)) {
+      return matched.penugasan.trim();
+    }
+  }
+  const m = (user.detail || '').match(/Kelas\s*[1-6][A-B]/i);
+  return m ? m[0] : null;
 };
 
 export type TkaSessionFillMode = 'fill_max' | 'separate_by_class';
