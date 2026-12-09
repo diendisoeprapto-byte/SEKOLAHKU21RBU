@@ -25,8 +25,11 @@ import {
   Palette,
   Sun,
   Moon,
+  CalendarDays,
 } from 'lucide-react';
-import { ActiveUser, ExamDeletionLogEntry, SchoolProfile, Student, Teacher, canUseDarkLightMode } from '../../types';
+import { ActiveUser, ExamDeletionLogEntry, SchoolProfile, Student, Teacher, canUseDarkLightMode, hasAdminMenuAccess } from '../../types';
+import { LOGO_JAYA_RAYA_DEFAULT, LOGO_KEMENDIKBUD_DEFAULT } from '../../data/defaultData';
+import { isEndiSoepraptoUser } from '../../utils/sarahAttachments';
 import {
   DEFAULT_SERBU_THEME_CONFIG,
   getDynamicThemeLocal,
@@ -41,7 +44,7 @@ import {
   getStoredTeachers,
   resetStoredAdminPassword,
 } from '../../utils/storage';
-import { compressQuestionImage } from '../../utils/imageUtils';
+import { cleanAndCompressLogoFile, compressQuestionImage } from '../../utils/imageUtils';
 import { testConnection, handleFirestoreError, OperationType, db, notifyCloudSyncState } from '../../utils/firebase';
 import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { saveTeachersToFirestoreBatch } from '../../utils/teacherFirestore';
@@ -122,6 +125,25 @@ export const BackupTab: React.FC<Props> = ({
   const [lastRestoreSummary, setLastRestoreSummary] = React.useState<string>('');
   const [confirmResetAdminPass, setConfirmResetAdminPass] = React.useState(false);
   const [isDapodikModalOpen, setIsDapodikModalOpen] = React.useState(false);
+
+  // Pengaturan Tanggal Pembagian Rapor (Khusus Admin & User Endi Soeprapto)
+  const canEditRaporTanggal = Boolean(
+    isAdmin ||
+      (propActiveUser &&
+        (propActiveUser.role === 'admin' ||
+          hasAdminMenuAccess(propActiveUser) ||
+          isEndiSoepraptoUser(propActiveUser)))
+  );
+  const [raporSem1Input, setRaporSem1Input] = React.useState<string>(
+    profile.raporTanggalSemester1 || profile.raporTanggal || '19 Desember 2026'
+  );
+  const [raporSem2Input, setRaporSem2Input] = React.useState<string>(
+    profile.raporTanggalSemester2 || profile.raporTanggal || '20 Juni 2026'
+  );
+  React.useEffect(() => {
+    if (profile.raporTanggalSemester1) setRaporSem1Input(profile.raporTanggalSemester1);
+    if (profile.raporTanggalSemester2) setRaporSem2Input(profile.raporTanggalSemester2);
+  }, [profile.raporTanggalSemester1, profile.raporTanggalSemester2]);
 
   // Pemulihan Data & Log Riwayat Penghapusan TKA / CBT
   const [deletionLogs, setDeletionLogs] = React.useState<ExamDeletionLogEntry[]>(() =>
@@ -267,11 +289,7 @@ export const BackupTab: React.FC<Props> = ({
   };
 
   const processKemendikbudFile = async (file: File) => {
-    const compressed = await compressQuestionImage(file, {
-      maxWidth: 480,
-      maxHeight: 480,
-      quality: 0.85,
-    });
+    const compressed = await cleanAndCompressLogoFile(file, 480);
     onSaveProfile({
       ...profile,
       logoKemendikbudUrl: compressed,
@@ -288,11 +306,7 @@ export const BackupTab: React.FC<Props> = ({
   };
 
   const processSchoolLogoFile = async (file: File) => {
-    const compressed = await compressQuestionImage(file, {
-      maxWidth: 480,
-      maxHeight: 480,
-      quality: 0.85,
-    });
+    const compressed = await cleanAndCompressLogoFile(file, 480);
     onSaveProfile({
       ...profile,
       logoSekolahUrl: compressed,
@@ -544,13 +558,47 @@ export const BackupTab: React.FC<Props> = ({
               />
               <div className="space-y-1.5 min-w-0">
                 <span className="text-[10px] font-black uppercase text-sky-700 bg-sky-50 px-2.5 py-0.5 rounded-full inline-block">
-                  Logo 1: Kemendikbud
+                  Logo 1: Kemendikbud / Jaya Raya
                 </span>
-                <h4 className="font-bold text-xs text-slate-800 truncate">Tut Wuri Handayani</h4>
-                <label className="inline-flex items-center gap-1.5 bg-sky-600 hover:bg-sky-700 text-white font-display font-extrabold px-3 py-1.5 rounded-xl text-xs cursor-pointer shadow-xs transition">
-                  <Upload className="w-3.5 h-3.5" /> Ganti Logo 1
-                  <input type="file" accept="image/*" onChange={handleKemendikbudUpload} className="hidden" />
-                </label>
+                <h4 className="font-bold text-xs text-slate-800 truncate">
+                  {profile.logoKemendikbudUrl === LOGO_JAYA_RAYA_DEFAULT
+                    ? 'Jaya Raya DKI Jakarta (Aktif)'
+                    : 'Tut Wuri Handayani / Kustom'}
+                </h4>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <label className="inline-flex items-center gap-1.5 bg-sky-600 hover:bg-sky-700 text-white font-display font-extrabold px-3 py-1.5 rounded-xl text-xs cursor-pointer shadow-xs transition">
+                    <Upload className="w-3.5 h-3.5" /> Ganti Logo 1
+                    <input type="file" accept="image/*" onChange={handleKemendikbudUpload} className="hidden" />
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSaveProfile({ ...profile, logoKemendikbudUrl: LOGO_JAYA_RAYA_DEFAULT });
+                      showToast('Logo 1 diatur ke Lambang Jaya Raya DKI Jakarta (otomatis di header & cover rapor).', 'success');
+                    }}
+                    className={`px-2 py-1 rounded-lg text-[10px] font-black border cursor-pointer transition ${
+                      profile.logoKemendikbudUrl === LOGO_JAYA_RAYA_DEFAULT
+                        ? 'bg-amber-100 text-amber-900 border-amber-400'
+                        : 'bg-slate-100 hover:bg-amber-50 text-slate-700 border-slate-200'
+                    }`}
+                  >
+                    Jaya Raya
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSaveProfile({ ...profile, logoKemendikbudUrl: LOGO_KEMENDIKBUD_DEFAULT });
+                      showToast('Logo 1 diatur ke Tut Wuri Handayani Kemendikbud.', 'success');
+                    }}
+                    className={`px-2 py-1 rounded-lg text-[10px] font-black border cursor-pointer transition ${
+                      profile.logoKemendikbudUrl === LOGO_KEMENDIKBUD_DEFAULT
+                        ? 'bg-sky-100 text-sky-900 border-sky-400'
+                        : 'bg-slate-100 hover:bg-sky-50 text-slate-700 border-slate-200'
+                    }`}
+                  >
+                    Tut Wuri
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -661,6 +709,71 @@ export const BackupTab: React.FC<Props> = ({
             </div>
           </div>
         </div>
+
+        {/* Pengaturan Tanggal Pembagian Rapor (Khusus Admin & Endi Soeprapto) */}
+        {canEditRaporTanggal && (
+          <div className="p-6 rounded-3xl bg-gradient-to-br from-emerald-50/80 via-white to-teal-50/70 border border-emerald-200 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                  <CalendarDays className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-display font-black text-base text-slate-800">
+                    Pengaturan Tanggal Resmi e-Rapor (Semester 1 &amp; Semester 2)
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Khusus Admin &amp; Endi Soeprapto • Otomatis dipakai pada tanda tangan halaman cetak &amp; unduhan PDF e-Rapor.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  onSaveProfile({
+                    ...profile,
+                    raporTanggalSemester1: raporSem1Input.trim(),
+                    raporTanggalSemester2: raporSem2Input.trim(),
+                    raporTanggal: raporSem2Input.trim(),
+                  });
+                  showToast('Tanggal resmi pembagian rapor berhasil disimpan dan disinkronkan!', 'success');
+                }}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-display font-black text-xs flex items-center gap-1.5 shadow-xs cursor-pointer transition"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                <span>Simpan Tanggal Rapor</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+              <div className="p-4 rounded-2xl bg-white border border-emerald-100 space-y-1.5">
+                <label className="block font-display font-black text-slate-700">
+                  Tanggal Rapor Semester 1 (Ganjil)
+                </label>
+                <input
+                  type="text"
+                  value={raporSem1Input}
+                  onChange={(e) => setRaporSem1Input(e.target.value)}
+                  placeholder="Contoh: 19 Desember 2026"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 font-bold text-slate-900 outline-none focus:border-emerald-500"
+                />
+              </div>
+
+              <div className="p-4 rounded-2xl bg-white border border-emerald-100 space-y-1.5">
+                <label className="block font-display font-black text-slate-700">
+                  Tanggal Rapor Semester 2 (Genap)
+                </label>
+                <input
+                  type="text"
+                  value={raporSem2Input}
+                  onChange={(e) => setRaporSem2Input(e.target.value)}
+                  placeholder="Contoh: 20 Juni 2026"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 font-bold text-slate-900 outline-none focus:border-emerald-500"
+                />
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Firebase Cloud Firestore Online Sync Section */}
         <div className="p-6 rounded-3xl bg-gradient-to-br from-amber-500/10 via-white to-purple-500/10 border-2 border-amber-300 space-y-4 shadow-xs">

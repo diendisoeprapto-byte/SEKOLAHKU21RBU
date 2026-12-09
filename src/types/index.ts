@@ -22,6 +22,9 @@ export interface SchoolProfile {
   examLockEnabled?: boolean;
   showStudentScoreImmediate?: boolean;
   isLearningAdminPublic?: boolean;
+  raporTanggal?: string;
+  raporTanggalSemester1?: string;
+  raporTanggalSemester2?: string;
   dynamicTheme?: DynamicThemeConfig;
 }
 

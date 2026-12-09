@@ -8,10 +8,15 @@ import {
 } from '../types';
 import {
   KOKURIKULER_EIGHT_DIMENSIONS,
+  KokurikulerPredikatCode,
   KokurikulerTermConfig,
   getPredikatLabel,
 } from './kokurikulerStorage';
 import { formatNipLabel } from './teacherSync';
+import { isSemesterOneLabel } from './semesterUtils';
+import { computeKktpIntervals } from './kktpInterval';
+import { getPdfImageFormat, loadImageDataUrlForPdf } from './pdfImageHelper';
+import { LOGO_JAYA_RAYA_DEFAULT } from '../data/defaultData';
 
 export const SCHOOL_IDENTITY_DEFAULTS = {
   namaSekolah: 'SDN RAWA BADAK UTARA 21',
@@ -57,24 +62,87 @@ function getFaseLabel(kelas: string): string {
   return 'Fase C';
 }
 
-export function downloadRaporDepanPdf(params: {
+function sanitizePdfFileName(raw: string): string {
+  return raw.replace(/[\\/:*?"<>|]/g, '').replace(/\s+/g, ' ').trim();
+}
+
+export function formatRaporPdfFileName(params: {
+  studentNames: string[];
+  activeClass: string;
+  kind: 'nilai' | 'depan';
+}): string {
+  const shortClass = params.activeClass.replace(/^kelas\s+/i, '').trim() || params.activeClass.trim();
+  if (params.studentNames.length === 1) {
+    const cleanName = sanitizePdfFileName((params.studentNames[0] || 'Siswa').toUpperCase());
+    return params.kind === 'depan'
+      ? `${cleanName} - Rapor Depan ${shortClass}.pdf`
+      : `${cleanName} - Rapor ${shortClass}.pdf`;
+  }
+  return params.kind === 'depan'
+    ? `Rapor Depan Kelas ${shortClass}.pdf`
+    : `Rapor Kelas ${shortClass}.pdf`;
+}
+
+export function computeOverallKokurikulerPredikat(
+  studentId: string,
+  dimIds: string[],
+  ratings: Record<string, KokurikulerPredikatCode>
+): { code: KokurikulerPredikatCode; label: string } {
+  const rankMap: Record<KokurikulerPredikatCode, number> = {
+    MB: 1,
+    SB: 2,
+    BSH: 3,
+    SAB: 4,
+  };
+  const codeByRank: Record<number, KokurikulerPredikatCode> = {
+    1: 'MB',
+    2: 'SB',
+    3: 'BSH',
+    4: 'SAB',
+  };
+  const activeIds = dimIds.slice(0, 3);
+  if (activeIds.length === 0) {
+    return { code: 'BSH', label: getPredikatLabel('BSH') };
+  }
+  const total = activeIds.reduce((sum, id) => {
+    const code = ratings[`${studentId}_${id}`] || 'BSH';
+    return sum + (rankMap[code] || 3);
+  }, 0);
+  const avgRank = Math.max(1, Math.min(4, Math.round(total / activeIds.length)));
+  const code = codeByRank[avgRank] || 'BSH';
+  return { code, label: getPredikatLabel(code) };
+}
+
+export async function downloadRaporDepanPdf(params: {
   students: Student[];
   profile: SchoolProfile;
   kepsek: { nama: string; status: string; nip: string };
+  activeClass: string;
   paperSize: 'A4' | 'F4';
-}): void {
-  const { students, profile, kepsek, paperSize } = params;
-  if (students.length === 0) return;
+  customPrintDate?: string;
+}): Promise<string> {
+  const { students, profile, kepsek, activeClass, paperSize, customPrintDate } = params;
+  if (students.length === 0) return '';
+
+  const [logoKemendikbud, logoSekolah, logoJayaRaya] = await Promise.all([
+    loadImageDataUrlForPdf(profile.logoKemendikbudUrl),
+    loadImageDataUrlForPdf(profile.logoSekolahUrl),
+    loadImageDataUrlForPdf(LOGO_JAYA_RAYA_DEFAULT),
+  ]);
 
   const format = resolvePaperFormat(paperSize);
   const docPdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format });
   const pageW = docPdf.internal.pageSize.getWidth();
   const pageH = docPdf.internal.pageSize.getHeight();
-  const printDate = new Date().toLocaleDateString('id-ID', {
-    day: 'numeric',
-    month: 'long',
-    year: 'numeric',
-  });
+  const printDate =
+    customPrintDate ||
+    profile.raporTanggal ||
+    profile.raporTanggalSemester2 ||
+    new Date().toLocaleDateString('id-ID', {
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+    });
 
   const namaSekolah = (profile.name || SCHOOL_IDENTITY_DEFAULTS.namaSekolah).toUpperCase();
   const npsn = profile.npsn || SCHOOL_IDENTITY_DEFAULTS.npsn;
@@ -88,55 +156,48 @@ export function downloadRaporDepanPdf(params: {
     // LEMBAR 1: COVER
     if (stIdx > 0) docPdf.addPage(format, 'portrait');
 
-    docPdf.setDrawColor(15, 23, 42);
-    docPdf.setLineWidth(1.0);
-    docPdf.rect(12, 12, pageW - 24, pageH - 24);
-    docPdf.setLineWidth(0.3);
-    docPdf.rect(14, 14, pageW - 28, pageH - 28);
+    // Logo 1 Kemendikbud / Jaya Raya sesuai pengaturan Logo 1 di profil sekolah
+    const topLogo = logoKemendikbud || logoJayaRaya;
+    if (topLogo) {
+      docPdf.addImage(topLogo, getPdfImageFormat(topLogo), pageW / 2 - 17, 22, 34, 36);
+    }
 
+    docPdf.setTextColor(15, 23, 42);
     docPdf.setFont('helvetica', 'bold');
-    docPdf.setFontSize(14);
-    docPdf.text('RAPOR', pageW / 2, 46, { align: 'center' });
-    docPdf.setFontSize(16);
-    docPdf.text('PESERTA DIDIK', pageW / 2, 54, { align: 'center' });
-    docPdf.setFontSize(14);
-    docPdf.text('SEKOLAH DASAR', pageW / 2, 62, { align: 'center' });
-    docPdf.text('(SD)', pageW / 2, 69, { align: 'center' });
+    docPdf.setFontSize(18);
+    docPdf.text('SEKOLAH DASAR', pageW / 2, 72, { align: 'center' });
+    docPdf.setFontSize(18);
+    docPdf.text('( SD )', pageW / 2, 81, { align: 'center' });
 
-    docPdf.setFontSize(12);
-    docPdf.text('LAPORAN HASIL BELAJAR PESERTA DIDIK', pageW / 2, 86, { align: 'center' });
-    docPdf.setFontSize(13);
-    docPdf.text(namaSekolah, pageW / 2, 95, { align: 'center' });
-    docPdf.setFont('helvetica', 'normal');
-    docPdf.setFontSize(10);
-    docPdf.text(`NPSN: ${npsn}`, pageW / 2, 102, { align: 'center' });
+    if (logoSekolah) {
+      docPdf.addImage(logoSekolah, getPdfImageFormat(logoSekolah), pageW / 2 - 21, 95, 42, 42);
+    }
 
-    // Kotak Nama Peserta Didik & NISN/NIS
-    const boxW = pageW - 60;
-    const boxX = 30;
-    docPdf.setFont('helvetica', 'normal');
-    docPdf.setFontSize(11);
-    docPdf.text('Nama Peserta Didik:', pageW / 2, 145, { align: 'center' });
-    docPdf.setLineWidth(0.5);
-    docPdf.rect(boxX, 149, boxW, 14);
+    // Kotak Nama Peserta Didik & NISN/NIS (garis tipis rapi tanpa bingkai ganda)
+    const boxW = pageW - 72;
+    const boxX = 36;
+    docPdf.setDrawColor(100, 116, 139);
+    docPdf.setLineWidth(0.35);
+
     docPdf.setFont('helvetica', 'bold');
     docPdf.setFontSize(12);
-    docPdf.text((student.nama || '-').toUpperCase(), pageW / 2, 158, { align: 'center' });
+    docPdf.text('Nama Peserta Didik', pageW / 2, 162, { align: 'center' });
+    docPdf.rect(boxX, 166, boxW, 11.5);
+    docPdf.setFontSize(12.5);
+    docPdf.text((student.nama || '-').toUpperCase(), pageW / 2, 173.5, { align: 'center' });
 
-    docPdf.setFont('helvetica', 'normal');
-    docPdf.setFontSize(11);
-    docPdf.text('NISN / NIS:', pageW / 2, 176, { align: 'center' });
-    docPdf.rect(boxX, 180, boxW, 13);
-    docPdf.setFont('helvetica', 'bold');
-    docPdf.setFontSize(11.5);
-    docPdf.text(`${student.nisn || '-'} / ${student.nipd || student.barcodeId || '-'}`, pageW / 2, 188.5, {
+    docPdf.setFontSize(12);
+    docPdf.text('NISN / NIS', pageW / 2, 195, { align: 'center' });
+    docPdf.rect(boxX, 199, boxW, 11.5);
+    docPdf.setFontSize(12);
+    docPdf.text(`${student.nisn || '-'} / ${student.nipd || student.barcodeId || '-'}`, pageW / 2, 206.5, {
       align: 'center',
     });
 
     docPdf.setFont('helvetica', 'bold');
-    docPdf.setFontSize(11);
+    docPdf.setFontSize(13.5);
     docPdf.text('KEMENTERIAN PENDIDIKAN DASAR DAN MENENGAH', pageW / 2, pageH - 42, { align: 'center' });
-    docPdf.text('REPUBLIK INDONESIA', pageW / 2, pageH - 35, { align: 'center' });
+    docPdf.text('REPUBLIK INDONESIA', pageW / 2, pageH - 32, { align: 'center' });
 
     // LEMBAR 2: IDENTITAS SEKOLAH
     docPdf.addPage(format, 'portrait');
@@ -272,14 +333,16 @@ export function downloadRaporDepanPdf(params: {
     });
   });
 
-  const fname =
-    students.length === 1
-      ? `Rapor_Depan_4Lembar_${students[0].nama.replace(/\s+/g, '_')}_${paperSize}.pdf`
-      : `Rapor_Depan_4Lembar_Rombel_${paperSize}.pdf`;
+  const fname = formatRaporPdfFileName({
+    studentNames: students.map((s) => s.nama),
+    activeClass,
+    kind: 'depan',
+  });
   docPdf.save(fname);
+  return fname;
 }
 
-export function downloadERaporNilaiPdf(params: {
+export async function downloadERaporNilaiPdf(params: {
   bundles: StudentRaporBundleItem[];
   profile: SchoolProfile;
   activeYear: string;
@@ -289,7 +352,10 @@ export function downloadERaporNilaiPdf(params: {
   wali: Teacher | undefined;
   paperSize: 'A4' | 'F4';
   kokurikulerConfig: KokurikulerTermConfig;
-}): void {
+  withKop?: boolean;
+  kktpAmbang?: number;
+  customPrintDate?: string;
+}): Promise<string> {
   const {
     bundles,
     profile,
@@ -300,181 +366,656 @@ export function downloadERaporNilaiPdf(params: {
     wali,
     paperSize,
     kokurikulerConfig,
+    withKop = true,
+    kktpAmbang = 76,
+    customPrintDate,
   } = params;
-  if (bundles.length === 0) return;
+  if (bundles.length === 0) return '';
+
+  const [logoKemendikbud, logoSekolah] = withKop
+    ? await Promise.all([
+        loadImageDataUrlForPdf(profile.logoKemendikbudUrl),
+        loadImageDataUrlForPdf(profile.logoSekolahUrl),
+      ])
+    : [null, null];
 
   const format = resolvePaperFormat(paperSize);
   const docPdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format });
   const pageW = docPdf.internal.pageSize.getWidth();
-  const printDate = new Date().toLocaleDateString('id-ID', {
-    day: 'numeric',
-    month: 'long',
-    year: 'numeric',
-  });
+  const pageH = docPdf.internal.pageSize.getHeight();
+  const marginX = 14;
+  const contentW = pageW - marginX * 2;
+  const maxContentY = pageH - 17;
+  const isSemester1 = isSemesterOneLabel(activeSemester);
+  const kktpLegend = computeKktpIntervals(kktpAmbang);
+
+  const printDate =
+    customPrintDate ||
+    (isSemester1 ? profile.raporTanggalSemester1 : profile.raporTanggalSemester2) ||
+    profile.raporTanggal ||
+    new Date().toLocaleDateString('id-ID', {
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+    });
 
   const selectedDims = KOKURIKULER_EIGHT_DIMENSIONS.filter((d) =>
     kokurikulerConfig.selectedDimensionIds.includes(d.id)
   ).slice(0, 3);
 
+  const schoolName = profile.name || 'SDN Rawa Badak Utara 21';
+  const kepsekNama = kepsek.nama || 'Darti Isyanti, M.Pd';
   const kepsekNip = formatNipLabel(
     (kepsek.status as any) || 'PNS',
     kepsek.nip || '197710102017082001'
   );
-  const waliNip = formatNipLabel(wali?.statusPegawai, wali?.nip);
+  const waliNama = wali?.nama || 'Endi Soeprapto, S.Pd., Gr.';
+  const waliNip = formatNipLabel(
+    wali?.statusPegawai || 'PPPK',
+    wali?.nip || '198901022022211013'
+  );
+
+  interface PageFooterMeta {
+    pdfPageNo: number;
+    student: Student;
+    studentPageNo: number;
+  }
+  const pageRecords: PageFooterMeta[] = [];
+
+  const drawContinuationHeader = (student: Student) => {
+    docPdf.setFillColor(248, 250, 252);
+    docPdf.setDrawColor(148, 163, 184);
+    docPdf.setLineWidth(0.25);
+    docPdf.roundedRect(marginX, 10, contentW, 10.5, 1.2, 1.2, 'FD');
+
+    docPdf.setFont('helvetica', 'bold');
+    docPdf.setFontSize(8);
+    docPdf.setTextColor(15, 23, 42);
+    docPdf.text(
+      `LAPORAN HASIL BELAJAR • ${student.nama.toUpperCase()}`,
+      marginX + 3,
+      14.5
+    );
+    docPdf.setFont('helvetica', 'normal');
+    docPdf.setFontSize(7.5);
+    docPdf.setTextColor(71, 85, 105);
+    docPdf.text(
+      `NISN: ${student.nisn || '-'}  |  ${student.kelas}  |  ${activeSemester} (${activeYear})`,
+      marginX + 3,
+      18.8
+    );
+  };
 
   bundles.forEach((b, bIdx) => {
     if (bIdx > 0) docPdf.addPage(format, 'portrait');
 
-    // Header Kop B&W Formal
+    let studentPageNo = 1;
+    const registerCurrentPage = (): number => {
+      const pdfPageNo = docPdf.getNumberOfPages();
+      if (!pageRecords.some((r) => r.pdfPageNo === pdfPageNo)) {
+        pageRecords.push({ pdfPageNo, student: b.student, studentPageNo });
+      }
+      return pdfPageNo;
+    };
+    registerCurrentPage();
+
+    let y = 12;
+
+    // 1. KOP RESMI SEKOLAH
+    if (withKop) {
+      if (logoKemendikbud) {
+        docPdf.addImage(logoKemendikbud, getPdfImageFormat(logoKemendikbud), marginX, y, 14, 14);
+      }
+      if (logoSekolah) {
+        docPdf.addImage(logoSekolah, getPdfImageFormat(logoSekolah), pageW - marginX - 14, y, 14, 14);
+      }
+
+      docPdf.setTextColor(51, 65, 85);
+      docPdf.setFont('helvetica', 'bold');
+      docPdf.setFontSize(8.5);
+      docPdf.text('PEMERINTAH PROVINSI DKI JAKARTA', pageW / 2, y + 3, { align: 'center' });
+      docPdf.setFontSize(8.5);
+      docPdf.text('DINAS PENDIDIKAN DASAR & MENENGAH', pageW / 2, y + 7, { align: 'center' });
+
+      docPdf.setTextColor(15, 23, 42);
+      docPdf.setFontSize(13);
+      docPdf.text(schoolName.toUpperCase(), pageW / 2, y + 12.2, { align: 'center' });
+
+      docPdf.setFont('helvetica', 'normal');
+      docPdf.setFontSize(7.5);
+      docPdf.setTextColor(71, 85, 105);
+      docPdf.text(
+        `NPSN: ${profile.npsn || SCHOOL_IDENTITY_DEFAULTS.npsn} • ${profile.alamat || SCHOOL_IDENTITY_DEFAULTS.alamatSekolah}`,
+        pageW / 2,
+        y + 16,
+        { align: 'center' }
+      );
+      docPdf.text(
+        `${profile.kecamatan || SCHOOL_IDENTITY_DEFAULTS.kecamatan}, ${profile.kota || SCHOOL_IDENTITY_DEFAULTS.kota}, ${profile.provinsi || SCHOOL_IDENTITY_DEFAULTS.provinsi}`,
+        pageW / 2,
+        y + 19.3,
+        { align: 'center' }
+      );
+
+      docPdf.setDrawColor(15, 23, 42);
+      docPdf.setLineWidth(0.7);
+      docPdf.line(marginX, y + 21.5, pageW - marginX, y + 21.5);
+      docPdf.setLineWidth(0.2);
+      docPdf.line(marginX, y + 22.3, pageW - marginX, y + 22.3);
+      y += 26;
+    }
+
+    // 2. JUDUL RAPOR
+    docPdf.setTextColor(15, 23, 42);
     docPdf.setFont('helvetica', 'bold');
-    docPdf.setFontSize(9);
-    docPdf.text('PEMERINTAH PROVINSI DKI JAKARTA • DINAS PENDIDIKAN', pageW / 2, 12, { align: 'center' });
-    docPdf.setFontSize(12);
-    docPdf.text((profile.name || SCHOOL_IDENTITY_DEFAULTS.namaSekolah).toUpperCase(), pageW / 2, 17.5, { align: 'center' });
-    docPdf.setFont('helvetica', 'normal');
+    docPdf.setFontSize(11.5);
+    docPdf.text('LAPORAN HASIL BELAJAR (E-RAPOR)', pageW / 2, y, { align: 'center' });
+    y += 4.3;
     docPdf.setFontSize(8);
+    docPdf.setTextColor(71, 85, 105);
     docPdf.text(
-      `NPSN: ${profile.npsn || '20100673'} • ${profile.alamat || SCHOOL_IDENTITY_DEFAULTS.alamatSekolah}, ${profile.kecamatan || 'Koja'}, ${profile.kota || 'Jakarta Utara'}`,
+      `KURIKULUM MERDEKA • ${activeSemester.toUpperCase()} • TAHUN PELAJARAN ${activeYear}`,
       pageW / 2,
-      22,
+      y,
       { align: 'center' }
     );
-    docPdf.setLineWidth(0.7);
-    docPdf.line(12, 24.5, pageW - 12, 24.5);
-    docPdf.setLineWidth(0.2);
-    docPdf.line(12, 25.5, pageW - 12, 25.5);
+    y += 4;
 
+    // 3. BLOK IDENTITAS PESERTA DIDIK 2 KOLOM
+    docPdf.setFontSize(8.2);
+    const col1LabelX = marginX + 3;
+    const col1ColonX = marginX + 33;
+    const col1ValX = marginX + 36;
+    const col1MaxW = contentW / 2 - 40;
+
+    const col2LabelX = marginX + contentW / 2 + 2;
+    const col2ColonX = marginX + contentW / 2 + 26;
+    const col2ValX = marginX + contentW / 2 + 29;
+    const col2MaxW = contentW / 2 - 32;
+
+    const namaLines = docPdf.splitTextToSize((b.student.nama || '-').toUpperCase(), col1MaxW);
+    const barcodeStr = `${b.student.nisn || '-'} / ${b.student.barcodeId || b.student.nipd || '-'}`;
+    const barcodeLines = docPdf.splitTextToSize(barcodeStr, col1MaxW);
+    const sekolahLines = docPdf.splitTextToSize(schoolName, col2MaxW);
+    const faseStr = `${getFaseLabel(b.student.kelas)}${
+      b.isInklusi ? ` • Inklusi (${b.jenisInklusi.split('(')[0].trim()})` : ''
+    }`;
+    const faseLines = docPdf.splitTextToSize(faseStr, col2MaxW);
+
+    const row1H = Math.max(namaLines.length, 1) * 3.8;
+    const row2H = Math.max(barcodeLines.length, faseLines.length, 1) * 3.8;
+    const row3H = Math.max(1, sekolahLines.length) * 3.8;
+    const idBoxH = 5 + row1H + row2H + row3H + 3.5;
+
+    docPdf.setFillColor(248, 250, 252);
+    docPdf.setDrawColor(15, 23, 42);
+    docPdf.setLineWidth(0.32);
+    docPdf.roundedRect(marginX, y, contentW, idBoxH, 1.5, 1.5, 'FD');
+
+    let iy = y + 4.8;
+    // Row 1
     docPdf.setFont('helvetica', 'bold');
-    docPdf.setFontSize(10.5);
-    docPdf.text('LAPORAN HASIL BELAJAR (E-RAPOR MERDEKA)', pageW / 2, 31, { align: 'center' });
-    docPdf.setFontSize(8.5);
-    docPdf.text(
-      `${activeSemester.toUpperCase()} • TAHUN PELAJARAN ${activeYear}`,
-      pageW / 2,
-      35.5,
-      { align: 'center' }
-    );
+    docPdf.setTextColor(51, 65, 85);
+    docPdf.text('Nama Peserta Didik', col1LabelX, iy);
+    docPdf.text(':', col1ColonX, iy);
+    docPdf.setTextColor(15, 23, 42);
+    docPdf.text(namaLines, col1ValX, iy);
 
-    // Identitas Ringkas
-    docPdf.setFont('helvetica', 'normal');
-    docPdf.setFontSize(8.5);
-    docPdf.text(`Nama Peserta Didik : ${b.student.nama.toUpperCase()}`, 12, 42);
-    docPdf.text(`Kelas / Fase : ${b.student.kelas} / ${getFaseLabel(b.student.kelas)}`, pageW / 2 + 4, 42);
-    docPdf.text(`NISN / NIS : ${b.student.nisn} / ${b.student.nipd || b.student.barcodeId}`, 12, 46.5);
-    docPdf.text(
-      `Layanan : ${b.isInklusi ? `Inklusi (${b.jenisInklusi.split('(')[0].trim()})` : 'Reguler'}`,
-      pageW / 2 + 4,
-      46.5
-    );
+    docPdf.setTextColor(51, 65, 85);
+    docPdf.text('Kelas / Rombel', col2LabelX, iy);
+    docPdf.text(':', col2ColonX, iy);
+    docPdf.setTextColor(15, 23, 42);
+    docPdf.text(b.student.kelas, col2ValX, iy);
 
-    // Tabel Nilai Akademik
+    iy += row1H + 1.2;
+    // Row 2
+    docPdf.setTextColor(51, 65, 85);
+    docPdf.text('NISN / ID Barcode', col1LabelX, iy);
+    docPdf.text(':', col1ColonX, iy);
+    docPdf.setTextColor(15, 23, 42);
+    docPdf.text(barcodeLines, col1ValX, iy);
+
+    docPdf.setTextColor(51, 65, 85);
+    docPdf.text('Fase', col2LabelX, iy);
+    docPdf.text(':', col2ColonX, iy);
+    docPdf.setTextColor(15, 23, 42);
+    docPdf.text(faseLines, col2ValX, iy);
+
+    iy += row2H + 1.2;
+    // Row 3
+    docPdf.setTextColor(51, 65, 85);
+    docPdf.text('Agama', col1LabelX, iy);
+    docPdf.text(':', col1ColonX, iy);
+    docPdf.setTextColor(15, 23, 42);
+    docPdf.text(b.student.agama || 'Islam', col1ValX, iy);
+
+    docPdf.setTextColor(51, 65, 85);
+    docPdf.text('Sekolah', col2LabelX, iy);
+    docPdf.text(':', col2ColonX, iy);
+    docPdf.setTextColor(15, 23, 42);
+    docPdf.text(sekolahLines, col2ValX, iy);
+
+    y += idBoxH + 3.5;
+
+    // 4. TABEL UTAMA NILAI & CAPAIAN KOMPETENSI
+    const tableStartPdfPage = docPdf.getNumberOfPages();
+    let maxHandledTablePage = tableStartPdfPage;
+
     autoTable(docPdf, {
-      startY: 50,
-      margin: { left: 12, right: 12 },
+      startY: y,
+      margin: { left: marginX, right: marginX, top: 23, bottom: 18 },
       theme: 'grid',
       showHead: 'everyPage',
-      styles: { fontSize: 8, textColor: [15, 23, 42], lineColor: [30, 41, 59], lineWidth: 0.2, cellPadding: 1.8 },
-      headStyles: { fillColor: [226, 232, 240], textColor: [15, 23, 42], fontStyle: 'bold', halign: 'center' },
-      columnStyles: {
-        0: { cellWidth: 9, halign: 'center' },
-        1: { cellWidth: 46, fontStyle: 'bold' },
-        2: { cellWidth: 16, halign: 'center', fontStyle: 'bold' },
-        3: { cellWidth: 'auto' },
+      rowPageBreak: 'avoid',
+      styles: {
+        font: 'helvetica',
+        fontSize: 8.1,
+        textColor: [15, 23, 42],
+        lineColor: [15, 23, 42],
+        lineWidth: 0.25,
+        cellPadding: 2.0,
+        valign: 'middle',
       },
-      head: [['No', 'Muatan Pembelajaran', 'Nilai', 'Capaian Kompetensi']],
+      headStyles: {
+        fillColor: [226, 232, 240],
+        textColor: [15, 23, 42],
+        fontStyle: 'bold',
+        halign: 'center',
+        lineWidth: 0.25,
+        lineColor: [15, 23, 42],
+      },
+      columnStyles: {
+        0: { cellWidth: 9, halign: 'center', fontStyle: 'bold' },
+        1: { cellWidth: 44, fontStyle: 'bold' },
+        2: { cellWidth: 16, halign: 'center', fontStyle: 'bold', fontSize: 9 },
+        3: { cellWidth: contentW - 69, halign: 'left' },
+      },
+      head: [['No', 'Muatan Pembelajaran', 'Nilai Akhir', 'Capaian Kompetensi']],
       body: b.subjectsWithGrades.map((sub, i) => [
         i + 1,
-        sub.name,
+        sub.isAdaptiveInklusi
+          ? `${sub.name}\n(TP Adaptif PDBK • KKTP ${sub.ambangKktp})`
+          : sub.name,
         sub.score > 0 ? sub.score : '-',
         sub.cap,
       ]),
+      didDrawPage: (data) => {
+        if (data.pageNumber > maxHandledTablePage) {
+          maxHandledTablePage = data.pageNumber;
+          studentPageNo += 1;
+          registerCurrentPage();
+          drawContinuationHeader(b.student);
+        }
+      },
     });
 
-    const afterMapelY = ((docPdf as any).lastAutoTable?.finalY || 140) + 4;
+    y = ((docPdf as any).lastAutoTable?.finalY || y + 90) + 3.5;
 
-    // Tabel Kokurikuler (Tepat Maksimal 3 Dimensi Profil Lulusan)
-    const kokurikulerRows = selectedDims.map((dim, idx) => {
-      const code = kokurikulerConfig.ratings[`${b.student.id}_${dim.id}`] || 'BSH';
-      return [
-        idx + 1,
-        dim.shortName,
-        `${getPredikatLabel(code)} (${code})`,
-      ];
-    });
+    const ensureSpace = (neededH: number) => {
+      if (y + neededH > maxContentY) {
+        docPdf.addPage(format, 'portrait');
+        studentPageNo += 1;
+        registerCurrentPage();
+        drawContinuationHeader(b.student);
+        y = 23.5;
+      }
+    };
 
-    autoTable(docPdf, {
-      startY: afterMapelY,
-      margin: { left: 12, right: 12 },
-      theme: 'grid',
-      styles: { fontSize: 7.8, textColor: [15, 23, 42], lineColor: [30, 41, 59], lineWidth: 0.2, cellPadding: 1.6 },
-      headStyles: { fillColor: [241, 245, 249], textColor: [15, 23, 42], fontStyle: 'bold' },
-      head: [[
-        'No',
-        `Kokurikuler (3 Dimensi Profil Lulusan) • ${kokurikulerConfig.namaProyek}`,
-        'Predikat Capaian',
-      ]],
-      body: kokurikulerRows,
-    });
+    // 5. STRIP REFERENSI INTERVAL KKTP
+    const kktpText = kktpLegend.brackets
+      .map((br) => `${br.code}: ${br.min}–${br.max}`)
+      .join('   |   ');
+    const kktpStripH = 7.5;
+    ensureSpace(kktpStripH + 2.5);
 
-    const afterP5Y = ((docPdf as any).lastAutoTable?.finalY || 190) + 4;
+    docPdf.setFillColor(248, 250, 252);
+    docPdf.setDrawColor(148, 163, 184);
+    docPdf.setLineWidth(0.25);
+    docPdf.roundedRect(marginX, y, contentW, kktpStripH, 1.2, 1.2, 'FD');
+    docPdf.setFont('helvetica', 'bold');
+    docPdf.setFontSize(7.2);
+    docPdf.setTextColor(51, 65, 85);
+    docPdf.text(
+      `Acuan Interval KKTP (Ambang ${kktpLegend.ambang}, i=${kktpLegend.intervalLabel}):`,
+      marginX + 2.5,
+      y + 4.8
+    );
+    docPdf.setTextColor(15, 23, 42);
+    docPdf.text(kktpText, pageW - marginX - 2.5, y + 4.8, { align: 'right' });
+    y += kktpStripH + 3;
 
-    // Ekskul + Ketidakhadiran + Catatan Wali
-    autoTable(docPdf, {
-      startY: afterP5Y,
-      margin: { left: 12, right: 12 },
-      theme: 'grid',
-      styles: { fontSize: 7.8, textColor: [15, 23, 42], lineColor: [30, 41, 59], lineWidth: 0.2, cellPadding: 1.6 },
-      headStyles: { fillColor: [241, 245, 249], textColor: [15, 23, 42], fontStyle: 'bold' },
-      head: [['Kegiatan Ekstrakurikuler', 'Predikat', 'Ketidakhadiran Semester Ini']],
-      body: [
-        [
-          b.ekskulList.length > 0
-            ? b.ekskulList.map((e) => `${e.nama}: ${e.keterangan}`).join('\n')
-            : 'Belum ada data ekstrakurikuler',
-          b.ekskulList.length > 0 ? b.ekskulList.map((e) => e.predikat).join(', ') : '-',
-          `Sakit: ${b.absenceStats.S} Hari | Izin: ${b.absenceStats.I} Hari | Alpa: ${b.absenceStats.A} Hari`,
-        ],
-      ],
-    });
+    // 6. KOTAK HASIL KOKURIKULER (MAKSIMAL 3 DIMENSI PROFIL LULUSAN — ANTI TERPOTONG)
+    const overallKoku = computeOverallKokurikulerPredikat(
+      b.student.id,
+      selectedDims.map((d) => d.id),
+      kokurikulerConfig.ratings
+    );
+    const kokuDesc = `"${
+      kokurikulerConfig.studentNotes[b.student.id] || kokurikulerConfig.deskripsiProyek
+    }"`;
+    docPdf.setFont('helvetica', 'italic');
+    docPdf.setFontSize(7.8);
+    const kokuDescLines = docPdf.splitTextToSize(kokuDesc, contentW - 6);
+    const hasDims = selectedDims.length > 0;
+    const dimCardH = hasDims ? 14 : 0;
+    const kokuBoxH = 8 + 6.5 + kokuDescLines.length * 3.5 + (hasDims ? dimCardH + 3.5 : 1) + 2.5;
 
-    const afterEkskulY = ((docPdf as any).lastAutoTable?.finalY || 220) + 3;
+    ensureSpace(kokuBoxH + 3);
+
+    docPdf.setFillColor(250, 251, 252);
+    docPdf.setDrawColor(15, 23, 42);
+    docPdf.setLineWidth(0.32);
+    docPdf.roundedRect(marginX, y, contentW, kokuBoxH, 1.5, 1.5, 'FD');
+
+    // Header row inside Kokurikuler
     docPdf.setFont('helvetica', 'bold');
     docPdf.setFontSize(8.2);
-    docPdf.text('Catatan Wali Kelas & Keputusan:', 12, afterEkskulY + 3);
-    docPdf.setFont('helvetica', 'normal');
-    const noteLines = docPdf.splitTextToSize(
-      `"${b.catatanWali}" — Keputusan: ${b.keputusan}`,
-      pageW - 24
+    docPdf.setTextColor(15, 23, 42);
+    docPdf.text(
+      `HASIL KOKURIKULER (${selectedDims.length} DIMENSI PROFIL LULUSAN)`,
+      marginX + 3,
+      y + 4.8
     );
-    docPdf.text(noteLines, 12, afterEkskulY + 7.5);
+    docPdf.setFont('helvetica', 'normal');
+    docPdf.setFontSize(7.4);
+    docPdf.setTextColor(71, 85, 105);
+    const temaLines = docPdf.splitTextToSize(`Tema: ${kokurikulerConfig.temaProyek}`, contentW * 0.45);
+    docPdf.text(temaLines[0], pageW - marginX - 3, y + 4.8, { align: 'right' });
 
-    const sigStartY = Math.min(afterEkskulY + 18, docPdf.internal.pageSize.getHeight() - 40);
+    docPdf.setDrawColor(15, 23, 42);
+    docPdf.setLineWidth(0.25);
+    docPdf.line(marginX + 3, y + 6.6, pageW - marginX - 3, y + 6.6);
+
+    // Project Title + Predikat Pill
+    let ky = y + 11;
+    docPdf.setFont('helvetica', 'bold');
+    docPdf.setFontSize(8.2);
+    docPdf.setTextColor(15, 23, 42);
+    docPdf.text(`Nama Projek: "${kokurikulerConfig.namaProyek}"`, marginX + 3, ky);
+
+    const pillText = `Predikat: ${overallKoku.label} (${overallKoku.code})`;
+    docPdf.setFontSize(7.2);
+    const pillW = docPdf.getTextWidth(pillText) + 5;
+    docPdf.setFillColor(209, 250, 229);
+    docPdf.setDrawColor(110, 231, 183);
+    docPdf.roundedRect(pageW - marginX - 3 - pillW, ky - 3.6, pillW, 5, 1, 1, 'FD');
+    docPdf.setTextColor(6, 95, 70);
+    docPdf.text(pillText, pageW - marginX - 3 - pillW / 2, ky - 0.3, { align: 'center' });
+
+    ky += 4.3;
+    docPdf.setFont('helvetica', 'italic');
+    docPdf.setFontSize(7.8);
+    docPdf.setTextColor(51, 65, 85);
+    docPdf.text(kokuDescLines, marginX + 3, ky);
+    ky += kokuDescLines.length * 3.5 + 1.5;
+
+    if (hasDims) {
+      const gap = 2.5;
+      const cardCount = selectedDims.length;
+      const cardW = (contentW - 6 - gap * (cardCount - 1)) / cardCount;
+      selectedDims.forEach((dim, dIdx) => {
+        const cx = marginX + 3 + dIdx * (cardW + gap);
+        const code = kokurikulerConfig.ratings[`${b.student.id}_${dim.id}`] || 'BSH';
+        docPdf.setFillColor(255, 255, 255);
+        docPdf.setDrawColor(148, 163, 184);
+        docPdf.setLineWidth(0.25);
+        docPdf.roundedRect(cx, ky, cardW, dimCardH, 1, 1, 'FD');
+
+        docPdf.setFont('helvetica', 'bold');
+        docPdf.setFontSize(7.2);
+        docPdf.setTextColor(51, 65, 85);
+        const dimTitle = docPdf.splitTextToSize(`${dIdx + 1}. ${dim.shortName}`, cardW - 3);
+        docPdf.text(dimTitle.slice(0, 2), cx + cardW / 2, ky + 4.3, { align: 'center' });
+
+        docPdf.setFontSize(7.4);
+        docPdf.setTextColor(6, 78, 59);
+        docPdf.text(`${getPredikatLabel(code)} (${code})`, cx + cardW / 2, ky + 11.4, {
+          align: 'center',
+        });
+      });
+    }
+
+    y += kokuBoxH + 3.5;
+
+    // 7. BARIS 2 KOLOM: KEGIATAN EKSTRAKURIKULER (KIRI) & KETIDAKHADIRAN (KANAN)
+    const halfGap = 3.5;
+    const halfW = (contentW - halfGap) / 2;
+    const ekskulCount = b.ekskulList.length;
+    const ekskulEstLines = ekskulCount === 0
+      ? 1
+      : b.ekskulList.reduce((acc, ek) => {
+          const descLines = docPdf.splitTextToSize(ek.keterangan || '-', halfW * 0.44);
+          return acc + Math.max(1, descLines.length);
+        }, 0);
+    const leftCardH = Math.max(27, 13 + ekskulEstLines * 4.2 + 3);
+    const rightCardH = 27;
+    const twoColH = Math.max(leftCardH, rightCardH);
+
+    ensureSpace(twoColH + 3.5);
+
+    // Left Card: Ekstrakurikuler
+    docPdf.setFillColor(250, 251, 252);
+    docPdf.setDrawColor(15, 23, 42);
+    docPdf.setLineWidth(0.32);
+    docPdf.roundedRect(marginX, y, halfW, twoColH, 1.5, 1.5, 'FD');
+
+    docPdf.setFont('helvetica', 'bold');
     docPdf.setFontSize(8);
-    docPdf.text('Mengetahui,', 16, sigStartY);
-    docPdf.text('Orang Tua / Wali Murid', 16, sigStartY + 4);
-    docPdf.text('(..............................)', 16, sigStartY + 24);
+    docPdf.setTextColor(15, 23, 42);
+    docPdf.text('KEGIATAN EKSTRAKURIKULER', marginX + 2.5, y + 4.8);
+    docPdf.setLineWidth(0.25);
+    docPdf.line(marginX + 2.5, y + 6.5, marginX + halfW - 2.5, y + 6.5);
 
-    docPdf.text('Mengetahui,', pageW / 2 - 20, sigStartY);
-    docPdf.text('Kepala Sekolah', pageW / 2 - 20, sigStartY + 4);
-    docPdf.setFont('helvetica', 'bold');
-    docPdf.text(kepsek.nama || 'Darti Isyanti, M.Pd', pageW / 2 - 20, sigStartY + 24);
-    docPdf.setFont('helvetica', 'normal');
-    docPdf.text(kepsekNip, pageW / 2 - 20, sigStartY + 28.5);
+    docPdf.setFontSize(7.3);
+    docPdf.setTextColor(30, 41, 59);
+    docPdf.text('Kegiatan', marginX + 2.5, y + 10.2);
+    docPdf.text('Predikat', marginX + halfW * 0.44, y + 10.2, { align: 'center' });
+    docPdf.text('Keterangan / Pencapaian', marginX + halfW * 0.56, y + 10.2);
+    docPdf.setDrawColor(203, 213, 225);
+    docPdf.line(marginX + 2.5, y + 11.4, marginX + halfW - 2.5, y + 11.4);
 
-    docPdf.text(`Jakarta, ${printDate}`, pageW - 64, sigStartY);
-    docPdf.text('Wali Kelas', pageW - 64, sigStartY + 4);
+    let ey = y + 15.2;
+    if (b.ekskulList.length === 0) {
+      docPdf.setFont('helvetica', 'italic');
+      docPdf.setFontSize(7.3);
+      docPdf.setTextColor(100, 116, 139);
+      docPdf.text(
+        `Belum ada penilaian ekstrakurikuler pada ${activeSemester}.`,
+        marginX + halfW / 2,
+        y + 18,
+        { align: 'center' }
+      );
+    } else {
+      b.ekskulList.forEach((ek) => {
+        docPdf.setFont('helvetica', 'bold');
+        docPdf.setFontSize(7.3);
+        docPdf.setTextColor(15, 23, 42);
+        const nameLines = docPdf.splitTextToSize(ek.nama, halfW * 0.34);
+        docPdf.text(nameLines, marginX + 2.5, ey);
+
+        docPdf.setTextColor(6, 95, 70);
+        docPdf.text(ek.predikat, marginX + halfW * 0.44, ey, { align: 'center' });
+
+        docPdf.setFont('helvetica', 'normal');
+        docPdf.setFontSize(7);
+        docPdf.setTextColor(71, 85, 105);
+        const descLines = docPdf.splitTextToSize(ek.keterangan || '-', halfW * 0.41);
+        docPdf.text(descLines, marginX + halfW * 0.56, ey);
+        ey += Math.max(nameLines.length, descLines.length) * 3.8 + 1;
+      });
+    }
+
+    // Right Card: Ketidakhadiran
+    const rx = marginX + halfW + halfGap;
+    docPdf.setFillColor(250, 251, 252);
+    docPdf.setDrawColor(15, 23, 42);
+    docPdf.setLineWidth(0.32);
+    docPdf.roundedRect(rx, y, halfW, twoColH, 1.5, 1.5, 'FD');
+
     docPdf.setFont('helvetica', 'bold');
-    docPdf.text(wali?.nama || 'Wali Kelas', pageW - 64, sigStartY + 24);
+    docPdf.setFontSize(8);
+    docPdf.setTextColor(15, 23, 42);
+    docPdf.text(`KETIDAKHADIRAN (${activeSemester.toUpperCase()})`, rx + 2.5, y + 4.8);
+    docPdf.setLineWidth(0.25);
+    docPdf.line(rx + 2.5, y + 6.5, rx + halfW - 2.5, y + 6.5);
+
+    const absRows: Array<[string, string]> = [
+      ['Sakit (S)', `${b.absenceStats.S} Hari`],
+      ['Izin (I)', `${b.absenceStats.I} Hari`],
+      ['Tanpa Keterangan (A)', `${b.absenceStats.A} Hari`],
+    ];
+    let ay = y + 11;
+    absRows.forEach(([lbl, val]) => {
+      docPdf.setFont('helvetica', 'normal');
+      docPdf.setFontSize(8);
+      docPdf.setTextColor(30, 41, 59);
+      docPdf.text(lbl, rx + 2.5, ay);
+      docPdf.setFont('helvetica', 'bold');
+      docPdf.setTextColor(15, 23, 42);
+      docPdf.text(val, rx + halfW - 2.5, ay, { align: 'right' });
+      ay += 5.2;
+    });
+
+    y += twoColH + 3.5;
+
+    // 8. KOTAK CATATAN WALI KELAS (SEMESTER 1 TANPA KEPUTUSAN; SEMESTER 2 DENGAN KEPUTUSAN)
+    docPdf.setFont('helvetica', 'italic');
+    docPdf.setFontSize(8.2);
+    const noteLines = docPdf.splitTextToSize(`"${b.catatanWali}"`, contentW - 6);
+    const notesBoxH = 8.5 + noteLines.length * 3.9 + (isSemester1 ? 2.5 : 8.5);
+
+    ensureSpace(notesBoxH + 3.5);
+
+    docPdf.setFillColor(250, 251, 252);
+    docPdf.setDrawColor(15, 23, 42);
+    docPdf.setLineWidth(0.32);
+    docPdf.roundedRect(marginX, y, contentW, notesBoxH, 1.5, 1.5, 'FD');
+
+    docPdf.setFont('helvetica', 'bold');
+    docPdf.setFontSize(8);
+    docPdf.setTextColor(15, 23, 42);
+    docPdf.text('CATATAN WALI KELAS:', marginX + 3, y + 4.8);
+
+    docPdf.setFont('helvetica', 'italic');
+    docPdf.setFontSize(8.2);
+    docPdf.setTextColor(30, 41, 59);
+    docPdf.text(noteLines, marginX + 3, y + 9.2);
+
+    if (!isSemester1) {
+      const decY = y + 9.2 + noteLines.length * 3.9 + 0.8;
+      docPdf.setDrawColor(203, 213, 225);
+      docPdf.setLineWidth(0.25);
+      docPdf.line(marginX + 3, decY, pageW - marginX - 3, decY);
+      docPdf.setFont('helvetica', 'bold');
+      docPdf.setFontSize(8.2);
+      docPdf.setTextColor(15, 23, 42);
+      docPdf.text('Keputusan:', marginX + 3, decY + 4.3);
+      docPdf.setTextColor(6, 78, 59);
+      docPdf.text(b.keputusan, marginX + 21, decY + 4.3);
+    }
+
+    y += notesBoxH + 5;
+
+    // 9. BLOK PENGESAHAN TANDA TANGAN 2 TINGKAT (KEPALA SEKOLAH DI TENGAH AGAK KE BAWAH)
+    const sigBlockH = 62;
+    ensureSpace(sigBlockH);
+
+    const leftCenterX = marginX + contentW * 0.24;
+    const rightCenterX = marginX + contentW * 0.76;
+
+    // Tingkat Atas: Kiri (Orang Tua) & Kanan (Wali Kelas)
     docPdf.setFont('helvetica', 'normal');
-    docPdf.text(waliNip, pageW - 64, sigStartY + 28.5);
+    docPdf.setFontSize(8.3);
+    docPdf.setTextColor(51, 65, 85);
+
+    docPdf.text('Mengetahui,', leftCenterX, y + 3.8, { align: 'center' });
+    docPdf.text('Orang Tua / Wali Murid', leftCenterX, y + 7.6, { align: 'center' });
+
+    docPdf.setDrawColor(15, 23, 42);
+    docPdf.setLineWidth(0.35);
+    docPdf.line(leftCenterX - 21, y + 23.5, leftCenterX + 21, y + 23.5);
+    docPdf.setFontSize(7.6);
+    docPdf.setTextColor(100, 116, 139);
+    docPdf.text('(Nama Terang Orang Tua)', leftCenterX, y + 27.2, { align: 'center' });
+
+    docPdf.setFontSize(8.3);
+    docPdf.setTextColor(30, 41, 59);
+    docPdf.text(`Jakarta, ${printDate}`, rightCenterX, y, { align: 'center' });
+    docPdf.setTextColor(51, 65, 85);
+    docPdf.text('Mengetahui,', rightCenterX, y + 3.8, { align: 'center' });
+    docPdf.text('Wali Kelas', rightCenterX, y + 7.6, { align: 'center' });
+
+    docPdf.setFont('helvetica', 'bold');
+    docPdf.setFontSize(8.5);
+    docPdf.setTextColor(15, 23, 42);
+    docPdf.text(waliNama, rightCenterX, y + 22.8, { align: 'center' });
+    const waliNameW = Math.max(42, docPdf.getTextWidth(waliNama) + 4);
+    docPdf.line(rightCenterX - waliNameW / 2, y + 23.8, rightCenterX + waliNameW / 2, y + 23.8);
+    docPdf.setFont('helvetica', 'normal');
+    docPdf.setFontSize(7.6);
+    docPdf.setTextColor(71, 85, 105);
+    docPdf.text(waliNip, rightCenterX, y + 27.4, { align: 'center' });
+
+    // Tingkat Bawah (margin-top ~24px / 6.5mm di bawah baris tanda tangan atas, rata tengah)
+    const tier2Y = y + 34.5;
+    const midCenterX = pageW / 2;
+
+    docPdf.setFont('helvetica', 'normal');
+    docPdf.setFontSize(8.3);
+    docPdf.setTextColor(51, 65, 85);
+    docPdf.text('Mengetahui,', midCenterX, tier2Y, { align: 'center' });
+    docPdf.text('Kepala Sekolah', midCenterX, tier2Y + 3.8, { align: 'center' });
+    docPdf.text(schoolName, midCenterX, tier2Y + 7.6, { align: 'center' });
+
+    docPdf.setFont('helvetica', 'bold');
+    docPdf.setFontSize(8.5);
+    docPdf.setTextColor(15, 23, 42);
+    docPdf.text(kepsekNama, midCenterX, tier2Y + 22.2, { align: 'center' });
+    const kepsekNameW = Math.max(42, docPdf.getTextWidth(kepsekNama) + 4);
+    docPdf.line(
+      midCenterX - kepsekNameW / 2,
+      tier2Y + 23.2,
+      midCenterX + kepsekNameW / 2,
+      tier2Y + 23.2
+    );
+    docPdf.setFont('helvetica', 'normal');
+    docPdf.setFontSize(7.6);
+    docPdf.setTextColor(71, 85, 105);
+    docPdf.text(kepsekNip, midCenterX, tier2Y + 26.8, { align: 'center' });
   });
 
-  const safeClass = activeClass.replace(/\s+/g, '_');
-  const fname =
-    bundles.length === 1
-      ? `eRapor_${bundles[0].student.nama.replace(/\s+/g, '_')}_${paperSize}.pdf`
-      : `eRapor_Rombel_${safeClass}_${paperSize}.pdf`;
+  // 10. FOOTER IDENTITAS & NOMOR HALAMAN PER SISWA DI SETIAP HALAMAN
+  pageRecords.forEach((rec) => {
+    docPdf.setPage(rec.pdfPageNo);
+    const footerLineY = pageH - 12.5;
+    docPdf.setDrawColor(203, 213, 225);
+    docPdf.setLineWidth(0.25);
+    docPdf.line(marginX, footerLineY, pageW - marginX, footerLineY);
+
+    docPdf.setFont('helvetica', 'normal');
+    docPdf.setFontSize(7.6);
+    docPdf.setTextColor(71, 85, 105);
+    const nisVal = rec.student.nisn || rec.student.nipd || rec.student.barcodeId || '-';
+    docPdf.text(
+      `${rec.student.kelas} | ${(rec.student.nama || '').toUpperCase()} | ${nisVal}`,
+      marginX,
+      footerLineY + 4.2
+    );
+
+    docPdf.setFont('helvetica', 'bold');
+    docPdf.setTextColor(15, 23, 42);
+    docPdf.text(`Halaman : ${rec.studentPageNo}`, pageW - marginX, footerLineY + 4.2, {
+      align: 'right',
+    });
+  });
+
+  const fname = formatRaporPdfFileName({
+    studentNames: bundles.map((item) => item.student.nama),
+    activeClass,
+    kind: 'nilai',
+  });
   docPdf.save(fname);
+  return fname;
 }
 
 export interface DapodikExportPreviewRow {

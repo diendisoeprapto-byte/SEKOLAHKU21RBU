@@ -8,6 +8,7 @@ import {
 } from './storage';
 import {
   formatTodayIndonesianDate,
+  getPdfImageFormat,
   loadImageDataUrlForPdf,
   resolveAbsoluteAssetUrl,
 } from './pdfImageHelper';
@@ -522,14 +523,14 @@ const drawPdfKopSurat = (
 
   if (leftLogoData) {
     try {
-      doc.addImage(leftLogoData, 'PNG', margin, 10, 16, 16);
+      doc.addImage(leftLogoData, getPdfImageFormat(leftLogoData), margin, 10, 16, 16);
     } catch {
       // ignore invalid image
     }
   }
   if (rightLogoData) {
     try {
-      doc.addImage(rightLogoData, 'PNG', pageWidth - margin - 16, 10, 16, 16);
+      doc.addImage(rightLogoData, getPdfImageFormat(rightLogoData), pageWidth - margin - 16, 10, 16, 16);
     } catch {
       // ignore invalid image
     }

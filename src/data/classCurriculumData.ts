@@ -19,6 +19,178 @@ export const getGradeNumberFromClass = (kelasName: string): number => {
   return 6;
 };
 
+export type SeniBudayaBranch = 'Seni Musik' | 'Seni Rupa' | 'Seni Tari' | 'Seni Teater';
+
+export const SENI_BUDAYA_BRANCHES: SeniBudayaBranch[] = [
+  'Seni Musik',
+  'Seni Rupa',
+  'Seni Tari',
+  'Seni Teater',
+];
+
+export const extractSeniBudayaBranch = (subjectName?: string): SeniBudayaBranch => {
+  const low = (subjectName || '').toLowerCase();
+  if (low.includes('musik')) return 'Seni Musik';
+  if (low.includes('tari')) return 'Seni Tari';
+  if (low.includes('teater')) return 'Seni Teater';
+  return 'Seni Rupa';
+};
+
+export const getSeniBudayaPreset = (
+  grade: number,
+  branch: SeniBudayaBranch
+): { name: string; description: string; tujuanPembelajaran: string[] } => {
+  const fase = grade <= 2 ? 'Fase A' : grade <= 4 ? 'Fase B' : 'Fase C';
+  const name = `Seni dan Budaya (${branch})`;
+
+  if (branch === 'Seni Musik') {
+    if (grade <= 2) {
+      return {
+        name,
+        description: `[${fase} - Kelas ${grade}] Peserta didik mengenali bunyi alam dan bunyi buatan, menirukan pola irama sederhana menggunakan tepuk tangan atau alat musik ritmis, serta menyanyikan lagu anak-anak dengan intonasi yang tepat.`,
+        tujuanPembelajaran: [
+          'Membedakan sumber bunyi alam dan bunyi alat musik di sekitar sekolah',
+          'Menirukan ketukan pola irama birama dua dan tiga dengan tepuk tangan',
+          'Menyanyikan lagu wajib anak dan lagu daerah secara bersama-sama dengan percaya diri',
+          'Memainkan alat musik ritmis sederhana (marakas/rebana kecil) mengikuti irama lagu',
+        ],
+      };
+    }
+    if (grade <= 4) {
+      return {
+        name,
+        description: `[${fase} - Kelas ${grade}] Peserta didik membaca notasi angka dan ritme sederhana, memainkan alat musik melodis/ritmis secara ansambel kecil, serta mengapresiasi lagu daerah Nusantara.`,
+        tujuanPembelajaran: [
+          'Mengidentifikasi tinggi rendah nada pada tangga nada diatonis mayor',
+          'Membaca dan menuliskan pola irama serta notasi angka lagu anak Nusantara',
+          'Memainkan alat musik melodis (pianika/rekorder) secara individu maupun kelompok',
+          'Menyanyikan lagu daerah dengan artikulasi, tempo, dan dinamika yang sesuai',
+        ],
+      };
+    }
+    return {
+      name,
+      description: `[${fase} - Kelas ${grade}] Peserta didik menganalisis unsur musik (tempo, dinamika, harmoni), menyanyikan lagu bertema kebangsaan dengan teknik vokal yang baik, dan menyajikan pertunjukan ansambel musik kreatif.`,
+      tujuanPembelajaran: [
+        'Menganalisis tanda tempo, dinamika, dan jenis alat musik tradisional Nusantara',
+        'Menyanyikan lagu daerah dan nasional secara paduan suara dengan pembagian suara',
+        'Mengaransemen iringan musik ritmis dan melodis sederhana pada lagu pilihan',
+        'Menampilkan pertunjukan ansambel musik kelas secara kompak dan ekspresif',
+      ],
+    };
+  }
+
+  if (branch === 'Seni Tari') {
+    if (grade <= 2) {
+      return {
+        name,
+        description: `[${fase} - Kelas ${grade}] Peserta didik mengeksplorasi gerak anggota tubuh menirukan alam dan hewan, mengenal unsur ruang dan waktu dalam tari, serta merangkai gerak tari anak dengan gembira.`,
+        tujuanPembelajaran: [
+          'Menirukan gerak tumbuhan tertiup angin dan gerak hewan dengan koordinasi tubuh',
+          'Membedakan gerak cepat, sedang, dan lambat mengikuti iringan ketukan',
+          'Melakukan gerak tari sederhana di ruang pribadi dan ruang bersama dengan seimbang',
+          'Menampilkan rangkaian gerak tari kreasi anak dengan ekspresi ceria',
+        ],
+      };
+    }
+    if (grade <= 4) {
+      return {
+        name,
+        description: `[${fase} - Kelas ${grade}] Peserta didik mempraktikkan gerak dasar tari tradisional daerah (termasuk tari Betawi), pola lantai lurus dan lengkung, serta kekompakan gerak berkelompok.`,
+        tujuanPembelajaran: [
+          'Mempraktikkan ragam gerak dasar tangan, kaki, dan kepala pada tari tradisional daerah',
+          'Menerapkan pola lantai garis lurus dan garis lengkung secara berkelompok',
+          'Menyesuaikan gerak tari dengan iringan musik tradisional maupun modern',
+          'Menunjukkan sikap menghargai keunikan tari tradisional Nusantara',
+        ],
+      };
+    }
+    return {
+      name,
+      description: `[${fase} - Kelas ${grade}] Peserta didik merancang koreografi tari kreasi baru berbasis tradisi Nusantara dengan memadukan unsur wiraga, wirama, wirasa, tata busana, dan pola lantai yang harmonis.`,
+      tujuanPembelajaran: [
+        'Menganalisis unsur pendukung tari (properti, tata busana, tata rias, dan iringan)',
+        'Merancang rangkaian gerak tari kreasi daerah dengan variasi level dan pola lantai',
+        'Menampilkan tari kreasi berkelompok dengan memperhatikan wiraga, wirama, dan wirasa',
+        'Mengevaluasi dan mengapresiasi penyajian karya tari kelompok lain secara santun',
+      ],
+    };
+  }
+
+  if (branch === 'Seni Teater') {
+    if (grade <= 2) {
+      return {
+        name,
+        description: `[${fase} - Kelas ${grade}] Peserta didik berlatih olah tubuh, olah suara, dan ekspresi wajah dasar untuk memerankan tokoh fabel atau cerita anak sederhana dengan percaya diri.`,
+        tujuanPembelajaran: [
+          'Mengekspresikan perasaan senang, sedih, terkejut, dan marah melalui mimik wajah',
+          'Melakukan latihan olah suara dengan pelafalan vokal dan intonasi yang jelas',
+          'Menirukan gerak dan karakter tokoh hewan dalam dongeng anak',
+          'Memerankan adegan pendek cerita rakyat bersama teman secara komunikatif',
+        ],
+      };
+    }
+    if (grade <= 4) {
+      return {
+        name,
+        description: `[${fase} - Kelas ${grade}] Peserta didik mengembangkan teknik pantomim, improvisasi dialog sederhana, serta memerankan naskah drama pendek bertema persahabatan dan budaya daerah.`,
+        tujuanPembelajaran: [
+          'Mempraktikkan gerak pantomim untuk menggambarkan aktivitas sehari-hari tanpa kata',
+          'Membaca naskah dialog pendek dengan artikulasi, jeda, dan penjiwaan tokoh yang tepat',
+          'Bekerja sama dalam kelompok menyusun properti sederhana pementasan drama kelas',
+          'Mementaskan drama pendek sederhana di depan kelas dengan percaya diri',
+        ],
+      };
+    }
+    return {
+      name,
+      description: `[${fase} - Kelas ${grade}] Peserta didik merancang skenario drama pendek, memadukan teknik akting, bloking panggung, dan tata artistik sederhana untuk pertunjukan teater anak bertema sosial dan kearifan lokal.`,
+      tujuanPembelajaran: [
+        'Menyusun naskah lakon pendek lengkap dengan alur cerita, tokoh, dan latar suasana',
+        'Menerapkan teknik bloking panggung, vokal proyeksi, dan penghayatan karakter tokoh',
+        'Mengatur properti dan tata artistik panggung sederhana secara kolaboratif',
+        'Menampilkan pementasan teater kelas serta memberikan apresiasi konstruktif',
+      ],
+    };
+  }
+
+  // Default: Seni Rupa
+  if (grade <= 2) {
+    return {
+      name,
+      description: `[${fase} - Kelas ${grade}] Peserta didik mengeksplorasi unsur garis, bentuk, tekstur, dan warna dasar untuk menciptakan karya seni rupa dua dimensi dan kolase ekspresif dari bahan sekitar.`,
+      tujuanPembelajaran: [
+        'Mengenal aneka garis (lurus, lengkung, zigzag) dan bentuk geometris dalam gambar',
+        'Mengenal warna primer dan sekunder serta mewarnai bidang secara rapi',
+        'Membuat karya gambar ekspresif atau cetak alami bertema lingkungan sekitar',
+        'Membuat karya kolase kreatif dari bahan kertas atau daun kering',
+      ],
+    };
+  }
+  if (grade <= 4) {
+    return {
+      name,
+      description: `[${fase} - Kelas ${grade}] Peserta didik menggambar bentuk dekoratif dan perspektif sederhana, bereksperimen dengan tekstur, serta menciptakan karya kerajinan fungsional dari bahan daur ulang.`,
+      tujuanPembelajaran: [
+        'Menggambar motif ragam hias dekoratif geometris dan organis khas Nusantara',
+        'Menerapkan prinsip komposisi dan perspektif sederhana pada gambar pemandangan/bangunan',
+        'Bereksperimen menciptakan tekstur raba dan tekstur semu pada bidang gambar',
+        'Membuat karya kriya 3 dimensi fungsional dari bahan daur ulang yang rapi',
+      ],
+    };
+  }
+  return {
+    name,
+    description: `[${fase} - Kelas ${grade}] Peserta didik menerapkan prinsip ritme, keseimbangan, dan proporsi dalam berkarya seni rupa dua dimensi maupun tiga dimensi serta menyelenggarakan pameran mini kelas.`,
+    tujuanPembelajaran: [
+      'Menerapkan prinsip ritme, keseimbangan, dan tipografi pada poster kampanye',
+      'Membuat karya seni kriya anyaman, makrame, atau patung figuratif 3 dimensi',
+      'Mengolah bahan daur ulang menjadi karya seni rupa terapan yang bernilai guna',
+      'Menyelenggarakan pameran dan apresiasi karya seni rupa kelas secara mandiri',
+    ],
+  };
+};
+
 export const getDefaultSubjectsForGrade = (grade: number, kelasName: string): Subject[] => {
   const kPrefix = `k${grade}`;
 
@@ -87,21 +259,6 @@ export const getDefaultSubjectsForGrade = (grade: number, kelasName: string): Su
           ],
         },
         {
-          id: `s_${kPrefix}_ipas`,
-          code: 'IPAS-1',
-          name: 'Ilmu Pengetahuan Alam dan Sosial (IPAS)',
-          kategori: 'umum',
-          kktp: 75,
-          kelas: kelasName,
-          description: '[Fase A - Kelas 1] Peserta didik mengenal panca indra manusia beserta fungsinya, mengamati benda hidup dan tak hidup di sekolah, serta denah ruang kelas.',
-          tujuanPembelajaran: [
-            'Menyebutkan nama dan fungsi lima panca indra manusia',
-            'Membedakan ciri-ciri makhluk hidup dan benda mati di sekitar',
-            'Menjelaskan fungsi ruangan-ruangan di sekolah dan menjaga kebersihannya',
-            'Mengenal silsilah keluarga inti (ayah, ibu, kakak, adik)',
-          ],
-        },
-        {
           id: `s_${kPrefix}_pjok`,
           code: 'PJOK-1',
           name: 'Pendidikan Jasmani, Olahraga, dan Kesehatan (PJOK)',
@@ -129,21 +286,6 @@ export const getDefaultSubjectsForGrade = (grade: number, kelasName: string): Su
             'Mengenal tiga warna primer (merah, kuning, biru) dan mewarnai rapi',
             'Menggambar bebas pemandangan atau keluarga dengan percaya diri',
             'Membuat karya kolase sederhana dari robekan kertas warna-warni',
-          ],
-        },
-        {
-          id: `s_${kPrefix}_bing`,
-          code: 'BING-1',
-          name: 'Bahasa Inggris',
-          kategori: 'umum',
-          kktp: 75,
-          kelas: kelasName,
-          description: '[Fase A - Kelas 1] Peserta didik merespons sapaan (greeting), mengenal angka 1-10 dalam bahasa Inggris, serta nama-nama warna dasar.',
-          tujuanPembelajaran: [
-            'Responding to greetings (Good morning, Hello, How are you?)',
-            'Counting numbers 1 to 10 in English fluently',
-            'Naming primary colors of common school items',
-            'Introducing oneself using "My name is..." politely',
           ],
         },
         {
@@ -227,21 +369,6 @@ export const getDefaultSubjectsForGrade = (grade: number, kelasName: string): Su
           ],
         },
         {
-          id: `s_${kPrefix}_ipas`,
-          code: 'IPAS-2',
-          name: 'Ilmu Pengetahuan Alam dan Sosial (IPAS)',
-          kategori: 'umum',
-          kktp: 75,
-          kelas: kelasName,
-          description: '[Fase A - Kelas 2] Peserta didik mengelompokkan wujud benda padat dan cair, mengamati siklus hidup hewan peliharaan, serta peran anggota keluarga di rumah.',
-          tujuanPembelajaran: [
-            'Mengidentifikasi sifat-sifat benda padat dan benda cair di sekitar',
-            'Menjelaskan tahapan pertumbuhan hewan peliharaan (kucing/ayam)',
-            'Menganalisis peran dan tanggung jawab ayah, ibu, dan anak di rumah',
-            'Menerapkan kebiasaan hemat energi listrik dan hemat air bersih',
-          ],
-        },
-        {
           id: `s_${kPrefix}_pjok`,
           code: 'PJOK-2',
           name: 'Pendidikan Jasmani, Olahraga, dan Kesehatan (PJOK)',
@@ -269,21 +396,6 @@ export const getDefaultSubjectsForGrade = (grade: number, kelasName: string): Su
             'Membuat kolase bentuk hewan menggunakan daun-daun kering di sekolah',
             'Membuat pola ragam hias dekoratif pada wadah pensil buatan sendiri',
             'Menghargai keunikan dan kerapian karya seni hasil buatan teman',
-          ],
-        },
-        {
-          id: `s_${kPrefix}_bing`,
-          code: 'BING-2',
-          name: 'Bahasa Inggris',
-          kategori: 'umum',
-          kktp: 75,
-          kelas: kelasName,
-          description: '[Fase A - Kelas 2] Peserta didik menyebutkan anggota keluarga (family), bagian-bagian tubuh (body parts), dan peralatan di dalam kelas.',
-          tujuanPembelajaran: [
-            'Naming family members (father, mother, brother, sister, grandfather)',
-            'Identifying parts of the body and pointing to them accurately',
-            'Asking for classroom items politely using "May I borrow your pencil?"',
-            'Singing simple English children songs cheerfully',
           ],
         },
         {

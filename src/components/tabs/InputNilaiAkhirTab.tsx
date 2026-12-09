@@ -1,9 +1,27 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import { Award, Lock, Unlock, Save, RefreshCcw, Sparkles, AlertTriangle, X } from 'lucide-react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import {
+  Award,
+  Lock,
+  Unlock,
+  Save,
+  RefreshCcw,
+  Sparkles,
+  AlertTriangle,
+  X,
+  Upload,
+  FileSpreadsheet,
+  RotateCcw,
+  CheckCircle2,
+  ChevronDown,
+} from 'lucide-react';
 import { Student, SchoolProfile, Subject, ActiveUser, hasAdminMenuAccess, isReadOnlyRole } from '../../types';
 import { getDefaultSubjectsForGrade, getGradeNumberFromClass } from '../../data/classCurriculumData';
 import { isEndiSoepraptoUser } from '../../utils/sarahAttachments';
 import { guardReadOnlyFirestore } from '../../utils/firebase';
+import {
+  downloadFinalGradeTemplateXlsx,
+  parseFinalGradeExcel,
+} from '../../utils/finalGradeImportExport';
 import {
   FinalGradeItem,
   FinalGradeLockDoc,
@@ -91,6 +109,12 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [isResetConfirmOpen, setIsResetConfirmOpen] = useState<boolean>(false);
   const [inklusiItems, setInklusiItems] = useState<InklusiCpTpItem[]>([]);
+
+  // State Import Excel Nilai Akhir
+  const [isImportModalOpen, setIsImportModalOpen] = useState<boolean>(false);
+  const [importFile, setImportFile] = useState<File | null>(null);
+  const [isImporting, setIsImporting] = useState<boolean>(false);
+  const excelInputRef = useRef<HTMLInputElement>(null);
 
   // Scoped Firestore listener khusus tab Input Nilai Akhir (auto-unsubscribe saat pindah menu)
   useEffect(() => {
@@ -276,6 +300,162 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
     });
   };
 
+  const handleAutoSuggestAllTp = () => {
+    if (isFormDisabled) {
+      showToast('Form nilai akhir terkunci.', 'error');
+      return;
+    }
+    const nextEdits = { ...rowEdits };
+    let updatedCount = 0;
+
+    studentRows.forEach((r) => {
+      const current = nextEdits[r.student.id] || { nilaiAkhir: '', tpTerbaik: [], tpKurang: [] };
+      const score = current.nilaiAkhir === '' ? 80 : Number(current.nilaiAkhir);
+      const ambang = r.adaptive.ambangKktp;
+      const tps = r.adaptive.tps;
+      const maxTp = tps.length;
+
+      let nextBest: number[] = [];
+      let nextWorst: number[] = [];
+
+      if (score >= ambang + 10 || score >= 88) {
+        nextBest = [1, 2].filter((n) => n <= maxTp);
+      } else if (score >= ambang) {
+        nextBest = [1].filter((n) => n <= maxTp);
+        if (maxTp >= 3) nextWorst = [3];
+      } else {
+        nextBest = [1].filter((n) => n <= maxTp);
+        nextWorst = [2, 3].filter((n) => n <= maxTp);
+      }
+
+      nextEdits[r.student.id] = {
+        ...current,
+        tpTerbaik: nextBest,
+        tpKurang: nextWorst,
+      };
+      updatedCount += 1;
+    });
+
+    setRowEdits(nextEdits);
+    showToast(`Berhasil menyusun saran otomatis TP untuk ${updatedCount} peserta didik!`, 'success');
+  };
+
+  const handleAutoSuggestSingleStudent = (studentId: string) => {
+    if (isFormDisabled) return;
+    const r = studentRows.find((x) => x.student.id === studentId);
+    if (!r) return;
+
+    const current = rowEdits[studentId] || { nilaiAkhir: '', tpTerbaik: [], tpKurang: [] };
+    const score = current.nilaiAkhir === '' ? 80 : Number(current.nilaiAkhir);
+    const ambang = r.adaptive.ambangKktp;
+    const tps = r.adaptive.tps;
+    const maxTp = tps.length;
+
+    let nextBest: number[] = [];
+    let nextWorst: number[] = [];
+
+    if (score >= ambang + 10 || score >= 88) {
+      nextBest = [1, 2].filter((n) => n <= maxTp);
+    } else if (score >= ambang) {
+      nextBest = [1].filter((n) => n <= maxTp);
+      if (maxTp >= 3) nextWorst = [3];
+    } else {
+      nextBest = [1].filter((n) => n <= maxTp);
+      nextWorst = [2, 3].filter((n) => n <= maxTp);
+    }
+
+    setRowEdits((prev) => ({
+      ...prev,
+      [studentId]: {
+        ...current,
+        tpTerbaik: nextBest,
+        tpKurang: nextWorst,
+      },
+    }));
+    showToast(`Saran TP disesuaikan untuk ${r.student.nama}`, 'success');
+  };
+
+  const handleResetStudentTp = (studentId: string, which?: 'tpTerbaik' | 'tpKurang') => {
+    if (isFormDisabled) return;
+    setRowEdits((prev) => {
+      const current = prev[studentId] || { nilaiAkhir: '', tpTerbaik: [], tpKurang: [] };
+      return {
+        ...prev,
+        [studentId]: {
+          ...current,
+          tpTerbaik: which === 'tpKurang' ? current.tpTerbaik : [],
+          tpKurang: which === 'tpTerbaik' ? current.tpKurang : [],
+        },
+      };
+    });
+  };
+
+  const handleDownloadExcelTemplate = () => {
+    try {
+      const adaptiveByStudentId: Record<string, { isInklusi: boolean; jenisInklusi: string; ambangKktp: number; tps: string[] }> = {};
+      studentRows.forEach((r) => {
+        adaptiveByStudentId[r.student.id] = {
+          isInklusi: r.adaptive.isInklusi,
+          jenisInklusi: r.adaptive.jenisInklusi,
+          ambangKktp: r.adaptive.ambangKktp,
+          tps: r.adaptive.tps,
+        };
+      });
+      const fileName = downloadFinalGradeTemplateXlsx({
+        students: filteredStudents,
+        subject: selectedSubject,
+        activeClass: selectedClass,
+        activeYear: selectedYear,
+        activeSemester: selectedSemester,
+        tpList,
+        adaptiveByStudentId,
+      });
+      showToast(`Template Excel ${fileName} berhasil diunduh.`, 'success');
+    } catch (err: any) {
+      showToast(`Gagal mengunduh template: ${err?.message || ''}`, 'error');
+    }
+  };
+
+  const handleExecuteImportExcel = async () => {
+    if (!importFile) return;
+    setIsImporting(true);
+    try {
+      const adaptiveByStudentId: Record<string, { ambangKktp: number; maxTpCount: number }> = {};
+      studentRows.forEach((r) => {
+        adaptiveByStudentId[r.student.id] = {
+          ambangKktp: r.adaptive.ambangKktp,
+          maxTpCount: r.adaptive.tps.length,
+        };
+      });
+      const res = await parseFinalGradeExcel({
+        file: importFile,
+        students: filteredStudents,
+        maxTpCount: tpList.length,
+        adaptiveByStudentId,
+      });
+
+      setRowEdits((prev) => {
+        const next = { ...prev };
+        Object.entries(res.parsedEdits).forEach(([stId, edit]) => {
+          next[stId] = {
+            nilaiAkhir: edit.nilaiAkhir,
+            tpTerbaik: edit.tpTerbaik,
+            tpKurang: edit.tpKurang,
+          };
+        });
+        return next;
+      });
+
+      showToast(res.summaryMessage, 'success');
+      setIsImportModalOpen(false);
+      setImportFile(null);
+    } catch (err: any) {
+      showToast(`Gagal membaca berkas Excel: ${err?.message || ''}`, 'error');
+    } finally {
+      setIsImporting(false);
+    }
+  };
+
   const handleSaveAll = async () => {
     if (isFormDisabled) {
       showToast(
@@ -445,6 +625,38 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
 
             {!isReadOnlyUser && (
               <>
+                <button
+                  type="button"
+                  onClick={handleDownloadExcelTemplate}
+                  title="Unduh format template Excel untuk pengisian nilai akhir & pilihan TP rombel ini"
+                  className="px-3.5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-800 dark:text-slate-200 font-display font-black text-xs flex items-center gap-1.5 transition cursor-pointer"
+                >
+                  <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
+                  <span>Format Excel</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isFormDisabled}
+                  onClick={() => setIsImportModalOpen(true)}
+                  title="Import nilai akhir dan pilihan TP dari file Excel (.xlsx / .xls)"
+                  className="px-3.5 py-2.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 font-display font-black text-xs flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+                >
+                  <Upload className="w-4 h-4 text-emerald-600" />
+                  <span>Import Excel</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isFormDisabled}
+                  onClick={handleAutoSuggestAllTp}
+                  title="Susun otomatis TP Terbaik dan TP Perlu Bimbingan untuk seluruh siswa berdasarkan nilai akhir dan KKTP"
+                  className="px-3.5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-display font-black text-xs flex items-center gap-1.5 shadow-xs transition cursor-pointer disabled:opacity-50"
+                >
+                  <Sparkles className="w-4 h-4 text-amber-200" />
+                  <span>✨ Saran Otomatis Semua TP</span>
+                </button>
+
                 <button
                   type="button"
                   disabled={isSaving || isFormDisabled}
@@ -629,13 +841,17 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
                         <div className="font-display font-black text-slate-900">{row.student.nama}</div>
                         <div className="text-[11px] text-slate-500 font-mono">NISN: {row.student.nisn || '-'}</div>
                         <div className="mt-1 flex flex-wrap gap-1">
-                          {row.adaptive.isInklusi && (
+                          {row.adaptive.isInklusi ? (
                             <span
-                              title={`TP Adaptif aktif • Ambang KKTP: ${row.adaptive.ambangKktp}`}
+                              title={`CP Adaptif: ${row.adaptive.cpDescription || '-'} • Ambang KKTP: ${row.adaptive.ambangKktp}`}
                               className="inline-block px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-black"
                             >
-                              Inklusi: {row.adaptive.jenisInklusi.split('(')[0].trim()}
+                              PDBK/Inklusi: {row.adaptive.jenisInklusi.split('(')[0].trim()}
                               {row.adaptive.isPpiMatch ? ' (PPI)' : ''} • KKTP {row.adaptive.ambangKktp}
+                            </span>
+                          ) : (
+                            <span className="inline-block px-2 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 text-[10px] font-bold">
+                              Reguler • KKTP {row.adaptive.ambangKktp}
                             </span>
                           )}
                           {hasRegScore ? (
@@ -648,6 +864,11 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
                             </span>
                           )}
                         </div>
+                        {row.adaptive.isInklusi && row.adaptive.cpDescription && (
+                          <div className="mt-1 text-[10px] text-amber-800 bg-amber-50/80 border border-amber-200/80 rounded-lg px-2 py-1 line-clamp-2" title={row.adaptive.cpDescription}>
+                            <strong>CP Adaptif:</strong> {row.adaptive.cpDescription}
+                          </div>
+                        )}
                       </td>
                       <td className="p-3.5 text-center">
                         <input
@@ -664,6 +885,17 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
                           <div className={`mt-1 text-[10px] font-black ${kktpResult.bracket.isTuntas ? 'text-emerald-700' : 'text-rose-700'}`}>
                             {kktpResult.bracket.code} • {kktpResult.bracket.isTuntas ? 'Tuntas' : 'Perlu Intervensi'}
                           </div>
+                        )}
+                        {!isFormDisabled && (
+                          <button
+                            type="button"
+                            onClick={() => handleAutoSuggestSingleStudent(row.student.id)}
+                            title="Beri saran TP terbaik & kurang otomatis untuk siswa ini"
+                            className="mt-1.5 px-2 py-0.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-black inline-flex items-center gap-1 cursor-pointer transition"
+                          >
+                            <Sparkles className="w-2.5 h-2.5 text-amber-600" />
+                            <span>Saran TP</span>
+                          </button>
                         )}
                       </td>
                       <td className="p-3.5">
@@ -695,6 +927,34 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
                             );
                           })}
                         </div>
+                        {/* Dropdown pemilih teks lengkap TP Terbaik */}
+                        <div className="mt-1.5 flex items-center gap-1">
+                          <select
+                            disabled={isFormDisabled}
+                            value=""
+                            onChange={(e) => {
+                              if (e.target.value) handleFieldChange(row.student.id, 'tpTerbaik', Number(e.target.value));
+                            }}
+                            className="w-full text-[10.5px] font-semibold py-1 px-2 rounded-lg border border-slate-200 bg-white text-slate-700 outline-none cursor-pointer"
+                          >
+                            <option value="">+ Tambah TP Terbaik (Teks Lengkap)...</option>
+                            {rowTps.map((tText, tIdx) => (
+                              <option key={tIdx} value={tIdx + 1}>
+                                {edit.tpTerbaik.includes(tIdx + 1) ? '✓ ' : ''}[TP {tIdx + 1}] {tText.slice(0, 55)}...
+                              </option>
+                            ))}
+                          </select>
+                          {edit.tpTerbaik.length > 0 && !isFormDisabled && (
+                            <button
+                              type="button"
+                              onClick={() => handleResetStudentTp(row.student.id, 'tpTerbaik')}
+                              title="Kosongkan pilihan TP Terbaik"
+                              className="p-1 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 text-[10px] cursor-pointer"
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
                       </td>
                       <td className="p-3.5">
                         <div className="flex flex-wrap gap-1.5">
@@ -724,6 +984,34 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
                               </label>
                             );
                           })}
+                        </div>
+                        {/* Dropdown pemilih teks lengkap TP Perlu Bimbingan */}
+                        <div className="mt-1.5 flex items-center gap-1">
+                          <select
+                            disabled={isFormDisabled}
+                            value=""
+                            onChange={(e) => {
+                              if (e.target.value) handleFieldChange(row.student.id, 'tpKurang', Number(e.target.value));
+                            }}
+                            className="w-full text-[10.5px] font-semibold py-1 px-2 rounded-lg border border-slate-200 bg-white text-slate-700 outline-none cursor-pointer"
+                          >
+                            <option value="">+ Tambah TP Kurang (Teks Lengkap)...</option>
+                            {rowTps.map((tText, tIdx) => (
+                              <option key={tIdx} value={tIdx + 1}>
+                                {edit.tpKurang.includes(tIdx + 1) ? '✓ ' : ''}[TP {tIdx + 1}] {tText.slice(0, 55)}...
+                              </option>
+                            ))}
+                          </select>
+                          {edit.tpKurang.length > 0 && !isFormDisabled && (
+                            <button
+                              type="button"
+                              onClick={() => handleResetStudentTp(row.student.id, 'tpKurang')}
+                              title="Kosongkan pilihan TP Perlu Bimbingan"
+                              className="p-1 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 text-[10px] cursor-pointer"
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                            </button>
+                          )}
                         </div>
                       </td>
                       <td className="p-3.5">
@@ -783,6 +1071,100 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
                 className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-display font-black text-xs cursor-pointer"
               >
                 Ya, Kosongkan Nilai
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL IMPORT NILAI AKHIR EXCEL */}
+      {isImportModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-slate-100 space-y-5">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-2xl bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+                  <FileSpreadsheet className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-display font-black text-base text-slate-900">
+                    Import Nilai Akhir Rapor (.xlsx / .xls)
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    {selectedSubject?.name} • {selectedClass} ({selectedSemester})
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsImportModalOpen(false)}
+                className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-400 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 space-y-1">
+              <div className="font-black">Panduan Cepat Import Nilai &amp; TP Otomatis:</div>
+              <p className="text-[11px] text-emerald-800 leading-relaxed">
+                Unduh template terlebih dahulu agar NISN, nama siswa, dan daftar TP (termasuk TP Adaptif bagi siswa Inklusi/PDBK) sudah tersedia. Jika kolom TP dikosongkan pada Excel, sistem otomatis menyarankan TP Terbaik/Kurang sesuai KKTP siswa.
+              </p>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 p-3 rounded-2xl bg-slate-50 border border-slate-200 text-xs">
+              <span className="font-bold text-slate-700">Belum punya template kelas ini?</span>
+              <button
+                type="button"
+                onClick={handleDownloadExcelTemplate}
+                className="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-emerald-700 font-display font-black text-xs flex items-center gap-1.5 cursor-pointer"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span>Unduh Template Excel</span>
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              <input
+                ref={excelInputRef}
+                type="file"
+                accept=".xlsx,.xls"
+                onChange={(e) => setImportFile(e.target.files?.[0] || null)}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => excelInputRef.current?.click()}
+                className="w-full border-2 border-dashed border-emerald-400 hover:border-emerald-500 bg-emerald-50/40 hover:bg-emerald-50/70 p-6 rounded-2xl flex flex-col items-center justify-center text-center cursor-pointer transition"
+              >
+                <Upload className="w-8 h-8 text-emerald-600 mb-2" />
+                <span className="font-display font-black text-xs text-emerald-950">
+                  {importFile ? `File dipilih: ${importFile.name}` : 'Klik untuk Memilih Berkas Excel (.xlsx / .xls)'}
+                </span>
+                <span className="text-[11px] text-slate-500 mt-1">
+                  Setelah diimpor, klik &quot;Simpan Semua Nilai Akhir&quot; untuk menyinkronkan ke e-Rapor &amp; Cloud.
+                </span>
+              </button>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsImportModalOpen(false);
+                  setImportFile(null);
+                }}
+                className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-display font-bold text-xs cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={!importFile || isImporting}
+                onClick={() => void handleExecuteImportExcel()}
+                className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-display font-black text-xs flex items-center gap-1.5 cursor-pointer"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                <span>{isImporting ? 'Memproses...' : 'Terapkan Data Excel'}</span>
               </button>
             </div>
           </div>

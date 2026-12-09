@@ -94,6 +94,7 @@ import {
 import { Info } from 'lucide-react';
 import { OfflineIndicator } from './components/pwa/PWAInstallButton';
 import { APP_VERSION_FOOTER_TEXT, checkAndBumpAppVersionCache } from './utils/appVersion';
+import { sanitizeLogoIfHasBlackBorder } from './utils/pdfImageHelper';
 import {
   _CREATOR_SIGNATURE_ENDI_DILANESA,
   SYSTEM_CREDIT_TEXT,
@@ -1522,6 +1523,50 @@ export default function App() {
     }
   }, [activeUser]);
 
+  // Bersihkan otomatis bingkai/latar hitam pada logo tersimpan (jika ada) agar UI & PDF bersih
+  const inspectedLogoSignaturesRef = React.useRef<Set<string>>(new Set());
+  useEffect(() => {
+    let cancelled = false;
+    const checkAndCleanLogos = async () => {
+      const kUrl = profile.logoKemendikbudUrl || '';
+      const sUrl = profile.logoSekolahUrl || '';
+      const kKey = `k:${kUrl.length}:${kUrl.slice(0, 64)}:${kUrl.slice(-24)}`;
+      const sKey = `s:${sUrl.length}:${sUrl.slice(0, 64)}:${sUrl.slice(-24)}`;
+
+      const needCheckK = Boolean(kUrl) && !inspectedLogoSignaturesRef.current.has(kKey);
+      const needCheckS = Boolean(sUrl) && !inspectedLogoSignaturesRef.current.has(sKey);
+      if (!needCheckK && !needCheckS) return;
+
+      if (needCheckK) inspectedLogoSignaturesRef.current.add(kKey);
+      if (needCheckS) inspectedLogoSignaturesRef.current.add(sKey);
+
+      const [cleanedK, cleanedS] = await Promise.all([
+        needCheckK ? sanitizeLogoIfHasBlackBorder(kUrl) : Promise.resolve(null),
+        needCheckS ? sanitizeLogoIfHasBlackBorder(sUrl) : Promise.resolve(null),
+      ]);
+      if (cancelled || (!cleanedK && !cleanedS)) return;
+
+      const nextProfile: SchoolProfile = {
+        ...profile,
+        ...(cleanedK ? { logoKemendikbudUrl: cleanedK } : {}),
+        ...(cleanedS ? { logoSekolahUrl: cleanedS } : {}),
+      };
+      setProfile(nextProfile);
+      saveStoredProfile(nextProfile);
+      if (
+        activeUserRef.current &&
+        activeUserRef.current.role !== 'siswa' &&
+        !isReadOnlyRole(activeUserRef.current.role)
+      ) {
+        pushAllDataToCloud({ profile: nextProfile }, activeUserRef.current.name || 'admin');
+      }
+    };
+    void checkAndCleanLogos();
+    return () => {
+      cancelled = true;
+    };
+  }, [profile]);
+
   // Sync profile update with cloud & sync Kepala Sekolah record in Data Guru
   const handleSaveProfile = (newProfile: SchoolProfile) => {
     if (isReadOnlyRole(activeUserRef.current?.role)) return;
@@ -2371,6 +2416,7 @@ export default function App() {
                   activeSemester={activeSemester}
                   attendanceRecords={attendanceRecords}
                   activeUser={activeUser}
+                  onSaveProfile={handleSaveProfile}
                   showToast={showToast}
                 />
               )}

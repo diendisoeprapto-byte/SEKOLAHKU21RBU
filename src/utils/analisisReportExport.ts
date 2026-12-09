@@ -3,6 +3,7 @@ import autoTable from 'jspdf-autotable';
 import { SchoolProfile } from '../types';
 import {
   formatTodayIndonesianDate,
+  getPdfImageFormat,
   loadImageDataUrlForPdf,
 } from './pdfImageHelper';
 
@@ -85,14 +86,14 @@ const drawKopHeader = (
 
   if (leftLogo) {
     try {
-      doc.addImage(leftLogo, 'PNG', margin, 8, 16, 16);
+      doc.addImage(leftLogo, getPdfImageFormat(leftLogo), margin, 8, 16, 16);
     } catch {
       // ignore logo error
     }
   }
   if (rightLogo) {
     try {
-      doc.addImage(rightLogo, 'PNG', pageWidth - margin - 16, 8, 16, 16);
+      doc.addImage(rightLogo, getPdfImageFormat(rightLogo), pageWidth - margin - 16, 8, 16, 16);
     } catch {
       // ignore logo error
     }

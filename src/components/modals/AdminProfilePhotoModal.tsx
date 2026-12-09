@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Camera, Image, RotateCcw, Save, ShieldCheck, Upload, X } from 'lucide-react';
 import { SchoolProfile } from '../../types';
-import { compressQuestionImage } from '../../utils/imageUtils';
+import { cleanAndCompressLogoFile, compressQuestionImage } from '../../utils/imageUtils';
 import {
   extractImageFilesFromClipboard,
   extractImageFilesFromDataTransfer,
@@ -46,11 +46,14 @@ export const AdminProfilePhotoModal: React.FC<Props> = ({
   ) => {
     setIsProcessing(true);
     try {
-      const compressed = await compressQuestionImage(file, {
-        maxWidth: target === 'adminFoto' ? 400 : target === 'loginBg' ? 1200 : 480,
-        maxHeight: target === 'adminFoto' ? 400 : target === 'loginBg' ? 800 : 480,
-        quality: target === 'loginBg' ? 0.85 : 0.82,
-      });
+      const compressed =
+        target === 'kemendikbud' || target === 'sekolah'
+          ? await cleanAndCompressLogoFile(file, 480)
+          : await compressQuestionImage(file, {
+              maxWidth: target === 'adminFoto' ? 400 : 1200,
+              maxHeight: target === 'adminFoto' ? 400 : 800,
+              quality: target === 'loginBg' ? 0.85 : 0.82,
+            });
       if (target === 'adminFoto') {
         setAdminFotoUrl(compressed);
       } else if (target === 'kemendikbud') {

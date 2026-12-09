@@ -12,6 +12,9 @@ import {
   X,
   CheckCircle2,
   Users,
+  Calendar,
+  CalendarDays,
+  Edit3,
 } from 'lucide-react';
 import {
   ActiveUser,
@@ -20,15 +23,22 @@ import {
   Student,
   Subject,
   Teacher,
+  hasAdminMenuAccess,
   isReadOnlyRole,
 } from '../../types';
 import { getStoredReportNotesForTerm, getStoredSubjectsForClass } from '../../utils/storage';
-import { getGradeNumberFromClass } from '../../data/classCurriculumData';
+import {
+  extractSeniBudayaBranch,
+  getGradeNumberFromClass,
+  getSeniBudayaPreset,
+} from '../../data/classCurriculumData';
+import { LOGO_JAYA_RAYA_DEFAULT } from '../../data/defaultData';
 import { getStoredPenilaianEkskul } from './PenilaianEkskulTab';
 import { getCatatanWaliOtomatisByRank } from './CatatanWaliTab';
 import { formatNipLabel, resolveKepalaSekolah, resolveWaliKelas } from '../../utils/teacherSync';
 import { isDateInSemester, isSemesterOneLabel } from '../../utils/semesterUtils';
 import { getEffectiveSubjectGrade, loadAllFinalGradesForClassFromCloud } from '../../utils/finalGradeFirestore';
+import { isEndiSoepraptoUser } from '../../utils/sarahAttachments';
 import {
   InklusiCpTpItem,
   resolveAdaptiveCurriculumForStudent,
@@ -49,6 +59,7 @@ import {
   StudentRaporBundleItem,
   StudentRaporSubjectRow,
   buildDapodikPreviewRows,
+  computeOverallKokurikulerPredikat,
   downloadERaporNilaiPdf,
   downloadRaporDepanPdf,
   exportDapodikFilledExcel,
@@ -64,6 +75,7 @@ interface Props {
   activeSemester: string;
   attendanceRecords?: Record<string, AttendanceRecord>;
   activeUser?: ActiveUser;
+  onSaveProfile?: (profile: SchoolProfile) => void;
   showToast: (msg: string, type?: 'success' | 'error') => void;
 }
 
@@ -77,6 +89,7 @@ export const ERaporTab: React.FC<Props> = ({
   activeSemester,
   attendanceRecords = {},
   activeUser,
+  onSaveProfile,
   showToast,
 }) => {
   const isWali = activeUser?.role === 'wali_murid';
@@ -104,6 +117,30 @@ export const ERaporTab: React.FC<Props> = ({
     getStoredKokurikulerConfig(activeYear, activeSemester, activeClass)
   );
   const [isSyncingBukuInduk, setIsSyncingBukuInduk] = useState(false);
+  const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
+
+  // Otoritas Pengaturan Tanggal Rapor: Administrator & Endi Soeprapto
+  const isSemester1 = isSemesterOneLabel(activeSemester);
+  const canEditTanggalRapor = Boolean(
+    !isReadOnly &&
+      activeUser &&
+      (activeUser.role === 'admin' ||
+        hasAdminMenuAccess(activeUser) ||
+        isEndiSoepraptoUser(activeUser))
+  );
+
+  const [isDateModalOpen, setIsDateModalOpen] = useState(false);
+  const [tempSem1Date, setTempSem1Date] = useState<string>(
+    profile.raporTanggalSemester1 || profile.raporTanggal || '19 Desember 2026'
+  );
+  const [tempSem2Date, setTempSem2Date] = useState<string>(
+    profile.raporTanggalSemester2 || profile.raporTanggal || '20 Juni 2026'
+  );
+
+  useEffect(() => {
+    if (profile.raporTanggalSemester1) setTempSem1Date(profile.raporTanggalSemester1);
+    if (profile.raporTanggalSemester2) setTempSem2Date(profile.raporTanggalSemester2);
+  }, [profile.raporTanggalSemester1, profile.raporTanggalSemester2]);
 
   // Modal Dapodik
   const [isDapodikModalOpen, setIsDapodikModalOpen] = useState(false);
@@ -205,57 +242,94 @@ export const ERaporTab: React.FC<Props> = ({
         ? 'Pendidikan Agama Konghucu dan Budi Pekerti'
         : 'Pendidikan Agama Islam dan Budi Pekerti';
 
-    const baseList = [
-      {
-        name: agamaLabel,
-        cap: 'Menunjukkan pemahaman yang sangat baik dalam memahami makna nilai keagamaan serta berakhlak mulia.',
-      },
-      {
-        name: 'Pendidikan Pancasila',
-        cap: 'Sangat baik dalam memahami hak dan kewajiban sebagai warga negara serta gotong royong di lingkungan sekolah.',
-      },
-      {
-        name: 'Bahasa Indonesia',
-        cap: 'Sangat mahir dalam menyusun teks deskripsi, membaca pemahaman teks informatif, dan mengekspresikan gagasan.',
-      },
-      {
-        name: 'Matematika',
-        cap: 'Menunjukkan kemampuan baik dalam operasi hitung bilangan serta pemecahan masalah bangun datar dan ruang.',
-      },
-      {
-        name: 'Ilmu Pengetahuan Alam dan Sosial (IPAS)',
-        cap: 'Menunjukkan penguasaan sangat baik dalam memahami fenomena alam dan interaksi sosial masyarakat.',
-      },
-      {
-        name: 'Pendidikan Jasmani, Olahraga, dan Kesehatan (PJOK)',
-        cap: 'Sangat baik dalam mempraktikkan gerak dasar manipulatif dan kerja sama dalam permainan.',
-      },
-      {
-        name: 'Seni dan Budaya (Seni Rupa)',
-        cap: 'Sangat kreatif dalam membuat karya rupa dua dimensi dan ornamen ragam hias khas Nusantara.',
-      },
-      {
-        name: 'Bahasa Inggris',
-        cap: 'Mampu berkomunikasi menggunakan kalimat sederhana sehari-hari dengan lafal yang baik.',
-      },
-      {
-        name: 'Muatan Lokal: Pendidikan Lingkungan dan Budaya Jakarta (PLBJ)',
-        cap: 'Sangat menguasai materi pelestarian lingkungan kota Jakarta dan budaya Betawi.',
-      },
-    ];
-
     const gradeNum = getGradeNumberFromClass(activeClass);
-    const hasKka =
+    const seniSubject = effectiveSubjects.find(
+      (s) =>
+        (s.code || '').toUpperCase().startsWith('SENI') ||
+        (s.name || '').toLowerCase().includes('seni dan budaya')
+    );
+    const seniBranch = extractSeniBudayaBranch(seniSubject?.name);
+    const seniPreset = getSeniBudayaPreset(gradeNum, seniBranch);
+    const seniDisplayName = seniSubject?.name || seniPreset.name;
+
+    const agamaItem = {
+      name: agamaLabel,
+      cap: 'Menunjukkan pemahaman yang sangat baik dalam memahami makna nilai keagamaan serta berakhlak mulia.',
+    };
+    const pancasilaItem = {
+      name: 'Pendidikan Pancasila',
+      cap: 'Sangat baik dalam memahami hak dan kewajiban sebagai warga negara serta gotong royong di lingkungan sekolah.',
+    };
+    const bindoItem = {
+      name: 'Bahasa Indonesia',
+      cap: 'Sangat mahir dalam menyusun teks deskripsi, membaca pemahaman teks informatif, dan mengekspresikan gagasan.',
+    };
+    const mtkItem = {
+      name: 'Matematika',
+      cap: 'Menunjukkan kemampuan baik dalam operasi hitung bilangan serta pemecahan masalah bangun datar dan ruang.',
+    };
+    const ipasItem = {
+      name: 'Ilmu Pengetahuan Alam dan Sosial (IPAS)',
+      cap: 'Menunjukkan penguasaan sangat baik dalam memahami fenomena alam dan interaksi sosial masyarakat.',
+    };
+    const pjokItem = {
+      name: 'Pendidikan Jasmani, Olahraga, dan Kesehatan (PJOK)',
+      cap: 'Sangat baik dalam mempraktikkan gerak dasar manipulatif dan kerja sama dalam permainan.',
+    };
+    const seniItem = {
+      name: seniDisplayName,
+      cap: `Sangat kreatif dalam mengeksplorasi dan menyajikan karya ${seniBranch} sesuai capaian pembelajaran.`,
+    };
+    const bingItem = {
+      name: 'Bahasa Inggris',
+      cap: 'Mampu berkomunikasi menggunakan kalimat sederhana sehari-hari dengan lafal yang baik.',
+    };
+    const kkaItem = {
+      name: 'Koding dan Kecerdasan Artifisial (KKA)',
+      cap: 'Sangat baik dalam menerapkan berpikir komputasional, algoritma visual, dan etika Kecerdasan Artifisial.',
+    };
+    const plbjItem = {
+      name: 'Muatan Lokal: Pendidikan Lingkungan dan Budaya Jakarta (PLBJ)',
+      cap: 'Sangat menguasai materi pelestarian lingkungan kota Jakarta dan budaya Betawi.',
+    };
+
+    const hasBahasaInggrisInGrade = effectiveSubjects.some(
+      (s) => (s.code || '').toUpperCase().startsWith('BING') || (s.name || '').toLowerCase().includes('inggris')
+    );
+    const hasKkaInGrade =
       gradeNum >= 5 ||
       effectiveSubjects.some(
-        (s) => s.code.toUpperCase().startsWith('KKA') || s.name.toLowerCase().includes('koding')
+        (s) => (s.code || '').toUpperCase().startsWith('KKA') || (s.name || '').toLowerCase().includes('koding')
       );
-    if (hasKka) {
-      baseList.push({
-        name: 'Koding dan Kecerdasan Artifisial (KKA)',
-        cap: 'Sangat baik dalam menerapkan berpikir komputasional, algoritma visual, dan etika Kecerdasan Artifisial.',
-      });
-    }
+
+    // Susunan mata pelajaran per jenjang sesuai Kurikulum Merdeka / Permendikdasmen Nomor 13 Tahun 2025
+    const baseList =
+      gradeNum <= 2
+        ? [agamaItem, pancasilaItem, bindoItem, mtkItem, pjokItem, seniItem, plbjItem]
+        : gradeNum <= 4
+        ? [
+            agamaItem,
+            pancasilaItem,
+            bindoItem,
+            mtkItem,
+            ipasItem,
+            seniItem,
+            pjokItem,
+            ...(hasBahasaInggrisInGrade ? [bingItem] : []),
+            plbjItem,
+          ]
+        : [
+            agamaItem,
+            pancasilaItem,
+            bindoItem,
+            mtkItem,
+            ipasItem,
+            pjokItem,
+            seniItem,
+            bingItem,
+            ...(hasKkaInGrade ? [kkaItem] : []),
+            plbjItem,
+          ];
 
     return baseList.map((item) => {
       let finalScore = 0;
@@ -268,6 +342,9 @@ export const ERaporTab: React.FC<Props> = ({
         (s) =>
           s.name.toLowerCase().includes(item.name.toLowerCase()) ||
           item.name.toLowerCase().includes(s.name.toLowerCase()) ||
+          (item.name.toLowerCase().includes('seni') &&
+            ((s.code || '').toUpperCase().startsWith('SENI') ||
+              s.name.toLowerCase().includes('seni'))) ||
           (item.name.includes('PLBJ') && s.name.toLowerCase().includes('plbj')) ||
           (item.name.includes('KKA') &&
             (s.code.toUpperCase().startsWith('KKA') || s.name.toLowerCase().includes('koding'))) ||
@@ -444,34 +521,67 @@ export const ERaporTab: React.FC<Props> = ({
     year: 'numeric',
   });
 
-  const handleDownloadPdf = (chosenSize: 'A4' | 'F4') => {
-    if (submenu === 'depan') {
-      downloadRaporDepanPdf({
-        students: targetStudentsToRender,
-        profile,
-        kepsek,
-        paperSize: chosenSize,
-      });
-      showToast(
-        `PDF Rapor Depan 4 Lembar (${targetStudentsToRender.length} siswa, ${chosenSize}) berhasil diunduh.`,
-        'success'
-      );
-    } else {
-      downloadERaporNilaiPdf({
-        bundles: renderedBundles,
-        profile,
-        activeYear,
-        activeSemester,
-        activeClass,
-        kepsek,
-        wali,
-        paperSize: chosenSize,
-        kokurikulerConfig,
-      });
-      showToast(
-        `PDF e-Rapor Merdeka (${renderedBundles.length} siswa, ${chosenSize}) berhasil diunduh.`,
-        'success'
-      );
+  const effectivePrintDate = useMemo(() => {
+    const custom = isSemester1 ? profile.raporTanggalSemester1 : profile.raporTanggalSemester2;
+    return custom || profile.raporTanggal || formattedPrintDate;
+  }, [isSemester1, profile.raporTanggalSemester1, profile.raporTanggalSemester2, profile.raporTanggal, formattedPrintDate]);
+
+  const handleSaveTanggalRapor = () => {
+    if (!onSaveProfile) {
+      showToast('Fungsi penyimpan profil sekolah tidak tersedia.', 'error');
+      return;
+    }
+    const updated: SchoolProfile = {
+      ...profile,
+      raporTanggalSemester1: tempSem1Date.trim(),
+      raporTanggalSemester2: tempSem2Date.trim(),
+      raporTanggal: isSemester1 ? tempSem1Date.trim() : tempSem2Date.trim(),
+    };
+    onSaveProfile(updated);
+    showToast('Pengaturan tanggal pembagian rapor berhasil disimpan.', 'success');
+    setIsDateModalOpen(false);
+  };
+
+  const handleDownloadPdf = async (chosenSize: 'A4' | 'F4') => {
+    setIsDownloadingPdf(true);
+    try {
+      if (submenu === 'depan') {
+        const fname = await downloadRaporDepanPdf({
+          students: targetStudentsToRender,
+          profile,
+          kepsek,
+          activeClass,
+          paperSize: chosenSize,
+          customPrintDate: effectivePrintDate,
+        });
+        showToast(
+          `PDF ${fname || 'Rapor Depan 4 Lembar'} (${chosenSize}) berhasil diunduh.`,
+          'success'
+        );
+      } else {
+        const fname = await downloadERaporNilaiPdf({
+          bundles: renderedBundles,
+          profile,
+          activeYear,
+          activeSemester,
+          activeClass,
+          kepsek,
+          wali,
+          paperSize: chosenSize,
+          kokurikulerConfig,
+          withKop,
+          kktpAmbang: defaultKktpAmbang,
+          customPrintDate: effectivePrintDate,
+        });
+        showToast(
+          `PDF ${fname || 'e-Rapor Merdeka'} (${chosenSize}) berhasil diunduh.`,
+          'success'
+        );
+      }
+    } catch (err: any) {
+      showToast(`Gagal mengunduh PDF rapor: ${err?.message || 'Terjadi kesalahan'}`, 'error');
+    } finally {
+      setIsDownloadingPdf(false);
     }
   };
 
@@ -538,12 +648,19 @@ export const ERaporTab: React.FC<Props> = ({
         @media print {
           @page {
             size: ${paperSize === 'F4' ? '215mm 330mm' : '210mm 297mm'};
-            margin: 12mm;
+            margin: 12mm 14mm 14mm 14mm;
+            @top-left { content: none !important; }
+            @top-center { content: none !important; }
+            @top-right { content: none !important; }
+            @bottom-left { content: none !important; }
+            @bottom-center { content: none !important; }
+            @bottom-right { content: none !important; }
           }
           table { page-break-inside: auto; }
           thead { display: table-header-group; }
           tr { break-inside: avoid; page-break-inside: avoid; }
           .rapor-page-break { page-break-after: always; break-after: page; }
+          .print-avoid-break { break-inside: avoid !important; page-break-inside: avoid !important; }
         }
       `}</style>
 
@@ -652,6 +769,25 @@ export const ERaporTab: React.FC<Props> = ({
               <option value="F4">Kertas: F4 / Folio (215×330 mm)</option>
             </select>
 
+            {/* Tanggal Rapor Terpilih & Tombol Pengaturan Khusus Admin & Endi */}
+            <div className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700">
+              <Calendar className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+              <span>
+                Tgl Rapor: <strong className="text-slate-900 dark:text-white">{effectivePrintDate}</strong>
+              </span>
+              {canEditTanggalRapor && (
+                <button
+                  type="button"
+                  onClick={() => setIsDateModalOpen(true)}
+                  title="Ubah Tanggal Pembagian Rapor Semester 1 & 2 (Khusus Admin & Endi)"
+                  className="ml-1 px-2 py-0.5 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10px] flex items-center gap-1 transition cursor-pointer"
+                >
+                  <Edit3 className="w-2.5 h-2.5" />
+                  <span>Ubah</span>
+                </button>
+              )}
+            </div>
+
             {submenu === 'nilai' && (
               <label className="flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 px-3 py-2 rounded-xl cursor-pointer">
                 <input
@@ -709,22 +845,22 @@ export const ERaporTab: React.FC<Props> = ({
 
             <button
               type="button"
-              onClick={() => handleDownloadPdf('A4')}
-              disabled={renderedBundles.length === 0}
+              onClick={() => void handleDownloadPdf('A4')}
+              disabled={renderedBundles.length === 0 || isDownloadingPdf}
               className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-display font-black text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
               <FileDown className="w-4 h-4" />
-              <span>Unduh PDF A4</span>
+              <span>{isDownloadingPdf ? 'Menyiapkan PDF...' : 'Unduh PDF A4'}</span>
             </button>
 
             <button
               type="button"
-              onClick={() => handleDownloadPdf('F4')}
-              disabled={renderedBundles.length === 0}
+              onClick={() => void handleDownloadPdf('F4')}
+              disabled={renderedBundles.length === 0 || isDownloadingPdf}
               className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-display font-black text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
               <FileDown className="w-4 h-4" />
-              <span>Unduh PDF F4</span>
+              <span>{isDownloadingPdf ? 'Menyiapkan PDF...' : 'Unduh PDF F4'}</span>
             </button>
 
             <button
@@ -780,63 +916,58 @@ export const ERaporTab: React.FC<Props> = ({
               <div
                 className={`mx-auto ${
                   paperSize === 'A4' ? 'a4-rapor-sheet' : 'f4-rapor-sheet'
-                } bg-white text-slate-900 shadow-2xl border-4 border-double border-slate-900 p-10 flex flex-col justify-between text-center rapor-page-break`}
+                } bg-white text-slate-900 shadow-2xl border border-slate-300 px-12 py-14 flex flex-col justify-between text-center rapor-page-break`}
               >
-                <div className="flex items-center justify-center gap-8 pt-4">
+                <div className="pt-4 space-y-7">
                   <img
-                    src={profile.logoKemendikbudUrl}
-                    alt="Logo Tut Wuri Handayani"
-                    className="w-20 h-20 object-contain"
+                    src={profile.logoKemendikbudUrl || LOGO_JAYA_RAYA_DEFAULT}
+                    alt="Logo 1 Rapor"
+                    className="w-28 h-28 object-contain mx-auto"
                   />
-                  <img
-                    src={profile.logoSekolahUrl}
-                    alt="Logo Sekolah"
-                    className="w-20 h-20 object-contain"
-                  />
-                </div>
 
-                <div className="space-y-3 my-auto">
-                  <div className="text-xl font-display font-black uppercase tracking-widest">
-                    RAPOR PESERTA DIDIK
+                  <div className="space-y-1">
+                    <div className="text-2xl font-display font-black uppercase tracking-wide text-slate-900">
+                      SEKOLAH DASAR
+                    </div>
+                    <div className="text-2xl font-display font-black uppercase tracking-wider text-slate-900">
+                      ( SD )
+                    </div>
                   </div>
-                  <div className="text-base font-display font-extrabold uppercase">
-                    LAPORAN HASIL BELAJAR PESERTA DIDIK (RAPOR) SEKOLAH DASAR
-                  </div>
+
                   <div className="pt-2">
-                    <div className="text-xl font-display font-black uppercase">
-                      {profile.name || SCHOOL_IDENTITY_DEFAULTS.namaSekolah}
+                    <img
+                      src={profile.logoSekolahUrl}
+                      alt="Logo Sekolah"
+                      className="w-32 h-32 object-contain mx-auto"
+                    />
+                  </div>
+                </div>
+
+                <div className="max-w-md w-full mx-auto space-y-6 my-auto pt-4">
+                  <div>
+                    <div className="text-sm font-display font-black text-slate-900 mb-2">
+                      Nama Peserta Didik
                     </div>
-                    <div className="text-xs font-mono font-bold text-slate-700 mt-1">
-                      NPSN: {profile.npsn || SCHOOL_IDENTITY_DEFAULTS.npsn}
+                    <div className="border border-slate-500 py-2.5 px-4 font-display font-black text-base uppercase tracking-wide text-slate-900">
+                      {st.nama}
                     </div>
                   </div>
 
-                  <div className="max-w-md mx-auto pt-10 space-y-5">
-                    <div>
-                      <div className="text-xs font-bold uppercase text-slate-600 mb-1.5">
-                        Nama Peserta Didik:
-                      </div>
-                      <div className="border-2 border-slate-900 py-3 px-4 rounded-md font-display font-black text-lg uppercase tracking-wide">
-                        {st.nama}
-                      </div>
+                  <div>
+                    <div className="text-sm font-display font-black text-slate-900 mb-2">
+                      NISN / NIS
                     </div>
-
-                    <div>
-                      <div className="text-xs font-bold uppercase text-slate-600 mb-1.5">
-                        NISN / NIS:
-                      </div>
-                      <div className="border-2 border-slate-900 py-2.5 px-4 rounded-md font-mono font-black text-base">
-                        {st.nisn || '-'} / {st.nipd || st.barcodeId || '-'}
-                      </div>
+                    <div className="border border-slate-500 py-2.5 px-4 font-display font-black text-base text-slate-900">
+                      {st.nisn || '-'} / {st.nipd || st.barcodeId || '-'}
                     </div>
                   </div>
                 </div>
 
-                <div className="pb-4 space-y-1">
-                  <div className="text-xs font-display font-black uppercase tracking-wider">
+                <div className="pb-4 space-y-2">
+                  <div className="text-base sm:text-lg font-display font-black uppercase tracking-wide text-slate-900">
                     KEMENTERIAN PENDIDIKAN DASAR DAN MENENGAH
                   </div>
-                  <div className="text-xs font-display font-black uppercase tracking-wider">
+                  <div className="text-base sm:text-lg font-display font-black uppercase tracking-wide text-slate-900">
                     REPUBLIK INDONESIA
                   </div>
                 </div>
@@ -945,7 +1076,7 @@ export const ERaporTab: React.FC<Props> = ({
                   </div>
 
                   <div className="w-64 text-left">
-                    <div>Jakarta, {formattedPrintDate}</div>
+                    <div>Jakarta, {effectivePrintDate}</div>
                     <div>Kepala Sekolah,</div>
                     <div className="h-16" />
                     <div className="font-black underline">{kepsek.nama || 'Darti Isyanti, M.Pd'}</div>
@@ -1077,45 +1208,47 @@ export const ERaporTab: React.FC<Props> = ({
               </div>
 
               {/* Identity Grid */}
-              <div className="grid grid-cols-2 gap-x-6 gap-y-1 text-xs border border-slate-900 p-2.5 rounded-lg mb-3 bg-slate-50/50">
+              <div className="grid grid-cols-2 gap-x-6 gap-y-1 text-xs border border-slate-900 p-2.5 rounded-lg mb-3 bg-slate-50/50 print-avoid-break">
                 <div className="flex">
-                  <span className="w-32 font-bold text-slate-700">Nama Peserta Didik</span>
+                  <span className="w-32 font-bold text-slate-700 shrink-0">Nama Peserta Didik</span>
                   <span className="mr-2 font-bold">:</span>
                   <span className="font-bold text-slate-900 uppercase">{bundle.student.nama}</span>
                 </div>
                 <div className="flex">
-                  <span className="w-32 font-bold text-slate-700">Kelas / Rombel</span>
+                  <span className="w-28 font-bold text-slate-700 shrink-0">Kelas / Rombel</span>
                   <span className="mr-2 font-bold">:</span>
                   <span className="font-bold text-slate-900">{bundle.student.kelas}</span>
                 </div>
                 <div className="flex">
-                  <span className="w-32 font-bold text-slate-700">NISN / NIS</span>
+                  <span className="w-32 font-bold text-slate-700 shrink-0">NISN / ID Barcode</span>
                   <span className="mr-2 font-bold">:</span>
                   <span className="font-mono font-bold text-slate-900">
-                    {bundle.student.nisn} / {bundle.student.nipd || bundle.student.barcodeId}
+                    {bundle.student.nisn} / {bundle.student.barcodeId || bundle.student.nipd || '-'}
                   </span>
                 </div>
                 <div className="flex">
-                  <span className="w-32 font-bold text-slate-700">Fase / Layanan</span>
+                  <span className="w-28 font-bold text-slate-700 shrink-0">Fase</span>
                   <span className="mr-2 font-bold">:</span>
                   <span className="font-bold text-slate-900">
                     {bundle.student.kelas.includes('1') || bundle.student.kelas.includes('2')
                       ? 'Fase A'
                       : bundle.student.kelas.includes('3') || bundle.student.kelas.includes('4')
                       ? 'Fase B'
-                      : 'Fase C'}{' '}
-                    • {bundle.isInklusi ? `Inklusi (${bundle.jenisInklusi.split('(')[0].trim()})` : 'Reguler'}
+                      : 'Fase C'}
+                    {bundle.isInklusi ? ` • Inklusi (${bundle.jenisInklusi.split('(')[0].trim()})` : ''}
                   </span>
                 </div>
                 <div className="flex">
-                  <span className="w-32 font-bold text-slate-700">Agama</span>
+                  <span className="w-32 font-bold text-slate-700 shrink-0">Agama</span>
                   <span className="mr-2 font-bold">:</span>
                   <span className="font-bold text-slate-900">{bundle.student.agama}</span>
                 </div>
                 <div className="flex">
-                  <span className="w-32 font-bold text-slate-700">Sekolah</span>
+                  <span className="w-28 font-bold text-slate-700 shrink-0">Sekolah</span>
                   <span className="mr-2 font-bold">:</span>
-                  <span className="font-bold text-slate-900">{profile.name}</span>
+                  <span className="font-bold text-slate-900">
+                    {profile.name || 'SDN Rawa Badak Utara 21'}
+                  </span>
                 </div>
               </div>
 
@@ -1132,7 +1265,7 @@ export const ERaporTab: React.FC<Props> = ({
                   </thead>
                   <tbody className="divide-y divide-slate-900">
                     {bundle.subjectsWithGrades.map((sub, idx) => (
-                      <tr key={idx} className="border-b border-slate-900">
+                      <tr key={idx} className="border-b border-slate-900 print-avoid-break">
                         <td className="p-2 border-r border-slate-900 text-center font-bold">{idx + 1}</td>
                         <td className="p-2 border-r border-slate-900 font-bold leading-tight">
                           <div>{sub.name}</div>
@@ -1153,7 +1286,7 @@ export const ERaporTab: React.FC<Props> = ({
               </div>
 
               {/* Strip Referensi Interval KKTP (PI, C, B, SB) */}
-              <div className="border border-slate-400 rounded-md px-2.5 py-1.5 mb-2.5 text-[9.5px] bg-slate-50 flex flex-wrap items-center justify-between gap-2">
+              <div className="border border-slate-400 rounded-md px-2.5 py-1.5 mb-2.5 text-[9.5px] bg-slate-50 flex flex-wrap items-center justify-between gap-2 print-avoid-break">
                 <span className="font-bold text-slate-700">
                   Acuan Interval KKTP (Ambang {kktpLegend.ambang}, i={kktpLegend.intervalLabel}):
                 </span>
@@ -1167,48 +1300,62 @@ export const ERaporTab: React.FC<Props> = ({
               </div>
 
               {/* HASIL KOKURIKULER — MAKSIMAL 3 DIMENSI PROFIL LULUSAN */}
-              <div className="border border-slate-900 rounded-lg p-2.5 mb-3 text-xs bg-slate-50/30">
-                <div className="flex items-center justify-between font-black text-slate-900 uppercase text-[11px] mb-1.5 pb-1 border-b border-slate-900">
-                  <span>
-                    Hasil Kokurikuler ({selectedThreeDimensions.length} Dimensi Profil Lulusan)
-                  </span>
-                  <span className="text-[10px] font-bold text-slate-600 normal-case">
-                    Tema: {kokurikulerConfig.temaProyek}
-                  </span>
-                </div>
+              {(() => {
+                const overallKoku = computeOverallKokurikulerPredikat(
+                  bundle.student.id,
+                  selectedThreeDimensions.map((d) => d.id),
+                  kokurikulerConfig.ratings
+                );
+                return (
+                  <div className="border border-slate-900 rounded-lg p-2.5 mb-3 text-xs bg-slate-50/30 print-avoid-break">
+                    <div className="flex items-center justify-between gap-3 font-black text-slate-900 uppercase text-[11px] mb-1.5 pb-1 border-b border-slate-900">
+                      <span>
+                        Hasil Kokurikuler ({selectedThreeDimensions.length} Dimensi Profil Lulusan)
+                      </span>
+                      <span className="text-[10px] font-bold text-slate-600 normal-case text-right">
+                        Tema: {kokurikulerConfig.temaProyek}
+                      </span>
+                    </div>
 
-                <div className="space-y-1.5 text-xs">
-                  <div className="font-bold text-slate-900">
-                    Nama Kegiatan / Projek: &quot;{kokurikulerConfig.namaProyek}&quot;
-                  </div>
-                  <p className="text-[10.5px] text-slate-700 leading-relaxed italic">
-                    &quot;
-                    {kokurikulerConfig.studentNotes[bundle.student.id] ||
-                      kokurikulerConfig.deskripsiProyek}
-                    &quot;
-                  </p>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1 text-[10px]">
-                    {selectedThreeDimensions.map((dim, dIdx) => {
-                      const code =
-                        kokurikulerConfig.ratings[`${bundle.student.id}_${dim.id}`] || 'BSH';
-                      return (
-                        <div key={dim.id} className="p-2 bg-white border border-slate-400 rounded text-center">
-                          <div className="text-[9.5px] text-slate-600 font-bold leading-tight">
-                            {dIdx + 1}. {dim.shortName}
-                          </div>
-                          <div className="font-black text-emerald-900 text-[10px] mt-0.5">
-                            {getPredikatLabel(code)} ({code})
-                          </div>
+                    <div className="space-y-1.5 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="font-bold text-slate-900">
+                          Nama Projek: &quot;{kokurikulerConfig.namaProyek}&quot;
                         </div>
-                      );
-                    })}
+                        <span className="px-2 py-0.5 rounded bg-emerald-100 border border-emerald-400 text-emerald-900 font-black text-[10px]">
+                          Predikat: {overallKoku.label} ({overallKoku.code})
+                        </span>
+                      </div>
+                      <p className="text-[10.5px] text-slate-700 leading-relaxed italic">
+                        &quot;
+                        {kokurikulerConfig.studentNotes[bundle.student.id] ||
+                          kokurikulerConfig.deskripsiProyek}
+                        &quot;
+                      </p>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1 text-[10px]">
+                        {selectedThreeDimensions.map((dim, dIdx) => {
+                          const code =
+                            kokurikulerConfig.ratings[`${bundle.student.id}_${dim.id}`] || 'BSH';
+                          return (
+                            <div key={dim.id} className="p-2 bg-white border border-slate-400 rounded text-center">
+                              <div className="text-[9.5px] text-slate-600 font-bold leading-tight">
+                                {dIdx + 1}. {dim.shortName}
+                              </div>
+                              <div className="font-black text-emerald-900 text-[10px] mt-0.5">
+                                {getPredikatLabel(code)} ({code})
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
                   </div>
-                </div>
-              </div>
+                );
+              })()}
 
               {/* Ekstrakurikuler & Kehadiran */}
-              <div className="grid grid-cols-2 gap-3 mb-3 text-xs">
+              <div className="grid grid-cols-2 gap-3 mb-3 text-xs print-avoid-break">
                 <div className="border border-slate-900 rounded-lg p-2 bg-slate-50/30">
                   <div className="font-black text-slate-900 uppercase text-[11px] mb-1.5 pb-1 border-b border-slate-900">
                     Kegiatan Ekstrakurikuler
@@ -1262,72 +1409,81 @@ export const ERaporTab: React.FC<Props> = ({
                 </div>
               </div>
 
-              {/* Catatan Wali Kelas */}
-              <div className="border border-slate-900 rounded-lg p-2.5 mb-4 text-xs bg-slate-50/30">
+              {/* Catatan Wali Kelas (Semester 1 tanpa Keputusan; Semester 2 dengan Keputusan) */}
+              <div className="border border-slate-900 rounded-lg p-2.5 mb-4 text-xs bg-slate-50/30 print-avoid-break">
                 <span className="font-black text-slate-900 uppercase text-[11px] block mb-1">
                   Catatan Wali Kelas:
                 </span>
                 <p className="italic text-slate-800 text-[11px] leading-relaxed">
                   &quot;{bundle.catatanWali}&quot;
                 </p>
-                <div className="mt-2 pt-1 border-t border-slate-300 font-bold text-slate-900 text-xs">
-                  Keputusan: <span className="font-black text-emerald-900">{bundle.keputusan}</span>
-                </div>
+                {!isSemesterOneLabel(activeSemester) && (
+                  <div className="mt-2 pt-1 border-t border-slate-300 font-bold text-slate-900 text-xs">
+                    Keputusan: <span className="font-black text-emerald-900">{bundle.keputusan}</span>
+                  </div>
+                )}
               </div>
 
-              {/* Signatures */}
-              <div className="pt-2">
-                <div className="grid grid-cols-3 gap-4 text-center text-xs">
+              {/* Signatures — 2 Tingkat (Tingkat Atas: Orang Tua & Wali Kelas; Tingkat Bawah Tengah: Kepala Sekolah) */}
+              <div className="pt-2 print-avoid-break">
+                {/* Tingkat Atas: 2 Kolom Sejajar Kiri & Kanan */}
+                <div className="grid grid-cols-2 gap-8 text-center text-xs">
                   <div>
+                    <div className="text-xs mb-1 opacity-0 select-none">Jakarta, {effectivePrintDate}</div>
                     <p className="font-medium text-slate-700">
                       Mengetahui,
                       <br />
                       Orang Tua / Wali Murid
                     </p>
-                    <div style={{ height: '3.2cm' }} />
-                    <div className="sig-name-line w-40 mx-auto" />
+                    <div style={{ height: '2.2cm' }} />
+                    <div className="sig-name-line w-44 mx-auto" />
                     <p className="text-[10px] text-slate-500">(Nama Terang Orang Tua)</p>
                   </div>
 
                   <div>
-                    <p className="font-medium text-slate-700">
-                      Mengetahui,
-                      <br />
-                      Kepala Sekolah
-                      <br />
-                      {profile.name}
-                    </p>
-                    <div style={{ height: '2.7cm' }} />
-                    <div className="sig-name-line w-44 mx-auto font-black text-slate-900">
-                      {kepsek.nama || 'Darti Isyanti, M.Pd'}
-                    </div>
-                    <p className="text-[10px] font-mono text-slate-600">
-                      {formatNipLabel(kepsek.status || 'PNS', kepsek.nip || '197710102017082001')}
-                    </p>
-                  </div>
-
-                  <div>
                     <div className="text-xs mb-1 text-slate-800 font-medium">
-                      Jakarta, {formattedPrintDate}
+                      Jakarta, {effectivePrintDate}
                     </div>
                     <p className="font-medium text-slate-700">
                       Mengetahui,
                       <br />
                       Wali Kelas
                     </p>
-                    <div style={{ height: '2.7cm' }} />
-                    <div className="sig-name-line w-44 mx-auto font-black text-slate-900">
-                      {wali?.nama || 'Belum Ditugaskan'}
+                    <div style={{ height: '2.2cm' }} />
+                    <div className="sig-name-line w-48 mx-auto font-black text-slate-900">
+                      {wali?.nama || 'Endi Soeprapto, S.Pd., Gr.'}
                     </div>
                     <p className="text-[10px] font-mono text-slate-600">
-                      {formatNipLabel(wali?.statusPegawai, wali?.nip)}
+                      {formatNipLabel(wali?.statusPegawai || 'PPPK', wali?.nip || '198901022022211013')}
                     </p>
                   </div>
                 </div>
+
+                {/* Tingkat Bawah: Kepala Sekolah Tengah Agak ke Bawah */}
+                <div className="text-center text-xs" style={{ marginTop: '24px' }}>
+                  <p className="font-medium text-slate-700">
+                    Mengetahui,
+                    <br />
+                    Kepala Sekolah
+                    <br />
+                    {profile.name || 'SDN Rawa Badak Utara 21'}
+                  </p>
+                  <div style={{ height: '2.1cm' }} />
+                  <div className="sig-name-line w-48 mx-auto font-black text-slate-900">
+                    {kepsek.nama || 'Darti Isyanti, M.Pd'}
+                  </div>
+                  <p className="text-[10px] font-mono text-slate-600">
+                    {formatNipLabel(kepsek.status || 'PNS', kepsek.nip || '197710102017082001')}
+                  </p>
+                </div>
               </div>
 
-              <div className="mt-4 pt-2 border-t border-slate-200 text-center text-[9px] text-slate-500">
-                Dokumen Resmi SERBU 21 (Sistem Edukasi, Rapor, dan Basis Data Utama) • {profile.name}
+              <div className="mt-4 pt-2 border-t border-slate-300 text-[10px] text-slate-700 font-mono flex items-center justify-between">
+                <span>
+                  {bundle.student.kelas} | {(bundle.student.nama || '').toUpperCase()} |{' '}
+                  {bundle.student.nisn || bundle.student.nipd || bundle.student.barcodeId || '-'}
+                </span>
+                <span className="font-bold">Halaman : 1</span>
               </div>
             </div>
           ))}
@@ -1465,6 +1621,126 @@ export const ERaporTab: React.FC<Props> = ({
                   <span>{isExportingDapodik ? 'Memproses...' : 'Unduh Excel Dapodik'}</span>
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL PENGATURAN TANGGAL PEMBAGIAN RAPOR (ADMIN & ENDI SOEPRAPTO) */}
+      {isDateModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4 no-print">
+          <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-slate-100 dark:border-slate-800 space-y-5">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-3">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-2xl bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 flex items-center justify-center shrink-0">
+                  <CalendarDays className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-display font-black text-base text-slate-900 dark:text-white">
+                    Pengaturan Tanggal Rapor
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Otoritas Khusus: Administrator &amp; Akun Endi Soeprapto
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsDateModalOpen(false)}
+                className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-400 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-3.5 rounded-2xl bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-900 dark:text-emerald-200 space-y-1">
+              <span className="font-bold block">Penyelarasan Tanggal Resmi:</span>
+              <p className="text-[11px] text-emerald-800 dark:text-emerald-300">
+                Tanggal yang disimpan akan otomatis tertera pada tanda tangan halaman e-Rapor dan dokumen PDF unduhan resmi (A4 &amp; F4) sesuai semester aktif.
+              </p>
+            </div>
+
+            <div className="space-y-4 text-xs">
+              <div>
+                <label className="block font-display font-black text-slate-800 dark:text-slate-200 mb-1">
+                  1. Tanggal Rapor Semester 1 (Ganjil)
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={tempSem1Date}
+                    onChange={(e) => setTempSem1Date(e.target.value)}
+                    placeholder="Contoh: 19 Desember 2026"
+                    className="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-bold outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setTempSem1Date('19 Desember 2026')}
+                    className="px-2.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[11px] font-bold cursor-pointer"
+                  >
+                    Default
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-display font-black text-slate-800 dark:text-slate-200 mb-1">
+                  2. Tanggal Rapor Semester 2 (Genap)
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={tempSem2Date}
+                    onChange={(e) => setTempSem2Date(e.target.value)}
+                    placeholder="Contoh: 20 Juni 2026"
+                    className="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-bold outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setTempSem2Date('20 Juni 2026')}
+                    className="px-2.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[11px] font-bold cursor-pointer"
+                  >
+                    Default
+                  </button>
+                </div>
+              </div>
+
+              <div className="pt-1 flex items-center justify-between text-[11px] text-slate-500">
+                <span>Semester aktif saat ini: <strong>{activeSemester}</strong></span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const todayStr = new Date().toLocaleDateString('id-ID', {
+                      day: 'numeric',
+                      month: 'long',
+                      year: 'numeric',
+                    });
+                    if (isSemester1) setTempSem1Date(todayStr);
+                    else setTempSem2Date(todayStr);
+                  }}
+                  className="text-emerald-600 hover:text-emerald-700 font-bold underline cursor-pointer"
+                >
+                  Gunakan Tanggal Hari Ini
+                </button>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-100 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => setIsDateModalOpen(false)}
+                className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold text-xs cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveTanggalRapor}
+                className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-display font-black text-xs flex items-center gap-1.5 cursor-pointer shadow-md shadow-emerald-500/20"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                <span>Simpan Tanggal Rapor</span>
+              </button>
             </div>
           </div>
         </div>

@@ -3,6 +3,8 @@
  * agar paket berisi hingga 50 soal tetap ringan untuk localStorage & Firestore.
  */
 
+import { removeExteriorBlackBackground } from './pdfImageHelper';
+
 export interface CompressImageOptions {
   maxWidth?: number;
   maxHeight?: number;
@@ -158,3 +160,66 @@ export async function compressDataUrlImage(
     return dataUrl;
   }
 }
+
+/**
+ * Membersihkan & mengoptimalkan file logo (Tut Wuri Handayani / Logo Sekolah):
+ * mempertahankan transparansi PNG/WebP dan menghapus bingkai/latar hitam di tepi luar
+ * agar tampil bersih baik di antarmuka aplikasi maupun di dokumen cetak/PDF.
+ */
+export async function cleanAndCompressLogoFile(
+  file: File,
+  maxDim = 480
+): Promise<string> {
+  const rawDataUrl = await readFileAsDataUrl(file);
+  if (file.type === 'image/svg+xml') {
+    return rawDataUrl;
+  }
+
+  try {
+    const img = await loadImageElement(rawDataUrl);
+    const origW = img.naturalWidth || img.width;
+    const origH = img.naturalHeight || img.height;
+    if (!origW || !origH) return rawDataUrl;
+
+    const scale = Math.min(1, maxDim / origW, maxDim / origH);
+    const w = Math.max(1, Math.round(origW * scale));
+    const h = Math.max(1, Math.round(origH * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return rawDataUrl;
+
+    ctx.clearRect(0, 0, w, h);
+    ctx.drawImage(img, 0, 0, w, h);
+
+    const imageData = ctx.getImageData(0, 0, w, h);
+    const removedBlack = removeExteriorBlackBackground(imageData);
+
+    const pixels = imageData.data;
+    let hasTransparency = false;
+    for (let i = 3; i < pixels.length; i += 4) {
+      if (pixels[i] < 250) {
+        hasTransparency = true;
+        break;
+      }
+    }
+
+    if (removedBlack || hasTransparency) {
+      ctx.putImageData(imageData, 0, 0);
+      return canvas.toDataURL('image/png');
+    }
+
+    // Gambar buram tanpa transparansi & tanpa bingkai hitam -> kompres ringan
+    const pngData = canvas.toDataURL('image/png');
+    if (pngData.length <= 80 * 1024) {
+      return pngData;
+    }
+    const jpegData = canvas.toDataURL('image/jpeg', 0.88);
+    return jpegData.length < pngData.length ? jpegData : pngData;
+  } catch {
+    return rawDataUrl;
+  }
+}
+

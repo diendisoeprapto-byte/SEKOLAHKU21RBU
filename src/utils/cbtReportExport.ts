@@ -2,6 +2,7 @@ import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import {
   formatTodayIndonesianDate,
+  getPdfImageFormat,
   loadImageDataUrlForPdf,
   resolveAbsoluteAssetUrl,
 } from './pdfImageHelper';
@@ -318,14 +319,14 @@ const drawCbtPdfKop = (
 
   if (leftLogo) {
     try {
-      doc.addImage(leftLogo, 'PNG', margin, 10, 16, 16);
+      doc.addImage(leftLogo, getPdfImageFormat(leftLogo), margin, 10, 16, 16);
     } catch {
       // ignore
     }
   }
   if (rightLogo) {
     try {
-      doc.addImage(rightLogo, 'PNG', pageWidth - margin - 16, 10, 16, 16);
+      doc.addImage(rightLogo, getPdfImageFormat(rightLogo), pageWidth - margin - 16, 10, 16, 16);
     } catch {
       // ignore
     }

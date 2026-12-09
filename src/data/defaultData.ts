@@ -6,6 +6,9 @@ export const LOGO_KEMENDIKBUD_DEFAULT = `data:image/svg+xml;utf8,<svg xmlns="htt
 // SDN Rawa Badak Utara 21 Monas Jakarta Edition vector logo as SVG data URL
 export const LOGO_SEKOLAH_DEFAULT = `data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="48" fill="%23E11D48"/><circle cx="50" cy="50" r="42" fill="%23FFFFFF"/><path d="M50 14 L55 35 L58 55 L65 72 L35 72 L42 55 L45 35 Z" fill="%23FACC15" stroke="%23BE123C" stroke-width="1.5"/><circle cx="50" cy="18" r="4" fill="%23F59E0B"/><rect x="42" y="72" width="16" height="8" rx="2" fill="%230284C7"/><text x="50" y="88" font-size="6" font-weight="900" fill="%23BE123C" text-anchor="middle">SDN RBU 21</text><text x="50" y="94" font-size="4.5" font-weight="bold" fill="%231E293B" text-anchor="middle">JAKARTA UTARA</text></svg>`;
 
+// Lambang Jaya Raya (Pemprov DKI Jakarta) vector logo for Cover Rapor SD
+export const LOGO_JAYA_RAYA_DEFAULT = `data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="240" height="260" viewBox="0 0 120 130"><path d="M12 12 L108 12 L103 20 L103 86 C103 103 78 115 60 123 C42 115 17 103 17 86 L17 20 Z" fill="%23FACC15" stroke="%23B45309" stroke-width="2"/><path d="M21 16 L99 16 L98 29 L82 29 L78 35 L42 35 L38 29 L22 29 Z" fill="%23FFFFFF"/><text x="60" y="26.5" font-family="Arial,sans-serif" font-size="10.5" font-weight="900" fill="%23DC2626" text-anchor="middle" letter-spacing="0.8">JAYA RAYA</text><path d="M22 31 L36 31 L41 37 L79 37 L84 31 L98 31 L98 85 C98 99 76 110 60 117 C44 110 22 99 22 85 Z" fill="%230052A5"/><path d="M60 28 L63.5 34 L56.5 34 Z" fill="%23DC2626"/><path d="M58 34 L62 34 L61.5 38 L58.5 38 Z" fill="%23FACC15"/><path d="M56 38 L64 38 L62.5 41 L57.5 41 Z" fill="%23FFFFFF"/><path d="M57.5 41 L62.5 41 L64 84 L56 84 Z" fill="%23FFFFFF"/><path d="M49 84 L71 84 L74 88 L46 88 Z" fill="%23FFFFFF"/><path d="M44 90 L76 90 L76 94 L44 94 Z" fill="%23FFFFFF"/><path d="M44 97 C30 88 26 66 34 45 C32 63 36 80 48 92" fill="none" stroke="%23FACC15" stroke-width="3.5" stroke-linecap="round"/><path d="M31 53 L36 56 M29 61 L35 63 M29 69 L35 71 M31 77 L37 78 M35 84 L41 84" stroke="%23FACC15" stroke-width="2.5" stroke-linecap="round"/><path d="M76 97 C90 88 94 66 86 45" fill="none" stroke="%2316A34A" stroke-width="3.2" stroke-linecap="round"/><circle cx="84" cy="49" r="3" fill="%23FFFFFF"/><circle cx="88" cy="58" r="3" fill="%23FFFFFF"/><circle cx="89" cy="67" r="3" fill="%23FFFFFF"/><circle cx="86" cy="76" r="3" fill="%23FFFFFF"/><circle cx="81" cy="85" r="3" fill="%23FFFFFF"/><circle cx="60" cy="99" r="4" fill="%23FACC15"/><path d="M49 97 Q54 94 58 98 Q53 103 49 97 Z M71 97 Q66 94 62 98 Q67 103 71 97 Z" fill="%23FACC15"/><path d="M38 106 Q49 101 60 106 Q71 101 82 106" fill="none" stroke="%23FFFFFF" stroke-width="2.5" stroke-linecap="round"/><path d="M43 111 Q51.5 107 60 111 Q68.5 107 77 111" fill="none" stroke="%23FFFFFF" stroke-width="2.2" stroke-linecap="round"/></svg>`;
+
 export const DEFAULT_SCHOOL_PROFILE: SchoolProfile = {
   name: "SDN Rawa Badak Utara 21",
   npsn: "20100789",
@@ -26,6 +29,9 @@ export const DEFAULT_SCHOOL_PROFILE: SchoolProfile = {
   proctorPin: "2121",
   examLockEnabled: true,
   showStudentScoreImmediate: true,
+  raporTanggal: "20 Juni 2026",
+  raporTanggalSemester1: "19 Desember 2026",
+  raporTanggalSemester2: "20 Juni 2026",
 };
 
 export const DEFAULT_TEACHERS: Teacher[] = [

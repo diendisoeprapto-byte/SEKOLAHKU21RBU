@@ -48,7 +48,13 @@ import {
   notifyStorageMutation,
   CLASSES_LIST,
 } from '../../utils/storage';
-import { getGradeNumberFromClass } from '../../data/classCurriculumData';
+import {
+  SENI_BUDAYA_BRANCHES,
+  SeniBudayaBranch,
+  extractSeniBudayaBranch,
+  getGradeNumberFromClass,
+  getSeniBudayaPreset,
+} from '../../data/classCurriculumData';
 import { pushAllDataToCloud } from '../../utils/cloudSync';
 import {
   KOKURIKULER_EIGHT_DIMENSIONS,
@@ -73,6 +79,10 @@ import {
   parseInklusiExcelFile,
   parseInklusiWordFile,
 } from '../../utils/inklusiCurriculumFirestore';
+import {
+  downloadCpTpTemplateXlsx,
+  parseAndApplyCpTpExcel,
+} from '../../utils/cpTpImportExport';
 
 interface Props {
   subType: 'cp' | 'tp' | 'kktp' | 'ekskul' | 'kokurikuler';
@@ -183,6 +193,10 @@ export const KurikulumTabs: React.FC<Props> = ({
   const [newTpText, setNewTpText] = useState('');
   const [editingTpIndex, setEditingTpIndex] = useState<number | null>(null);
   const [editingTpText, setEditingTpText] = useState('');
+
+  // Import CP & TP States
+  const [isImportCpTpModalOpen, setIsImportCpTpModalOpen] = useState(false);
+  const [isProcessingCpTpImport, setIsProcessingCpTpImport] = useState(false);
 
   // Ekstrakurikuler list with persistence & member support
   const [ekskulList, setEkskulList] = useState<
@@ -555,6 +569,37 @@ export const KurikulumTabs: React.FC<Props> = ({
     showToast(`Deskripsi CP untuk ${selectedSubject?.name} Jenjang Kelas ${gradeNum} (${gradeSiblingsLabel}) berhasil disimpan dan disinkronkan!`, 'success');
   };
 
+  const isSelectedSeniSubject = Boolean(
+    selectedSubject &&
+      ((selectedSubject.code || '').toUpperCase().startsWith('SENI') ||
+        (selectedSubject.name || '').toLowerCase().includes('seni dan budaya'))
+  );
+  const activeSeniBranch = extractSeniBudayaBranch(selectedSubject?.name);
+
+  const handleChangeSeniBranch = (branch: SeniBudayaBranch) => {
+    if (isReadOnly || !selectedSubject) return;
+    const preset = getSeniBudayaPreset(gradeNum, branch);
+    const updated = currentClassSubjects.map((s) =>
+      s.id === selectedSubject.id
+        ? {
+            ...s,
+            name: preset.name,
+            description: preset.description,
+            tujuanPembelajaran: preset.tujuanPembelajaran,
+          }
+        : s
+    );
+    saveStoredSubjectsForClass(selectedClass, updated);
+    onUpdateSubjects?.(updated, selectedClass);
+    if (isEditingCp) {
+      setCpEditText(preset.description);
+    }
+    showToast(
+      `Pilihan Seni dan Budaya Kelas ${gradeNum} (${gradeSiblingsLabel}) diset ke ${branch} beserta CP & TP-nya.`,
+      'success'
+    );
+  };
+
   const handleOpenAddCpModal = () => {
     if (isReadOnly) return;
     const currentSub = selectedSubject || currentClassSubjects[0];
@@ -748,6 +793,24 @@ export const KurikulumTabs: React.FC<Props> = ({
       showToast(`Gagal mengimpor file: ${err?.message || 'Format tidak valid'}`, 'error');
     } finally {
       setIsImportingInklusi(false);
+    }
+  };
+
+  const handleCpTpExcelUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || isReadOnly) return;
+    setIsProcessingCpTpImport(true);
+    try {
+      const res = await parseAndApplyCpTpExcel(file, profile?.npsn);
+      const updated = getStoredSubjectsForClass(selectedClass);
+      onUpdateSubjects?.(updated, selectedClass);
+      showToast(res.summaryMessage, 'success');
+      setIsImportCpTpModalOpen(false);
+    } catch (err: any) {
+      showToast(`Gagal mengimpor file Excel CP & TP: ${err?.message || 'Format tidak valid'}`, 'error');
+    } finally {
+      setIsProcessingCpTpImport(false);
     }
   };
 
@@ -1148,13 +1211,36 @@ export const KurikulumTabs: React.FC<Props> = ({
               </select>
 
               {!isReadOnly && (
-                <button
-                  type="button"
-                  onClick={handleOpenAddCpModal}
-                  className="bg-amber-600 hover:bg-amber-700 text-white font-display font-black px-4 py-2 rounded-xl text-xs flex items-center gap-1.5 cursor-pointer shadow-2xs transition"
-                >
-                  <Plus className="w-4 h-4" /> + Tambah CP / Mapel
-                </button>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => downloadCpTpTemplateXlsx(gradeNum)}
+                    className="bg-white hover:bg-slate-100 text-slate-700 font-display font-bold px-3 py-2 rounded-xl text-xs border border-slate-300 shadow-2xs flex items-center gap-1 cursor-pointer transition"
+                    title="Unduh format file Excel untuk menyunting CP & TP"
+                  >
+                    <Download className="w-3.5 h-3.5 text-amber-600" />
+                    <span>Template Excel</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setIsImportCpTpModalOpen(true)}
+                    className="bg-emerald-600 hover:bg-emerald-700 text-white font-display font-black px-3.5 py-2 rounded-xl text-xs flex items-center gap-1.5 cursor-pointer shadow-2xs transition"
+                    title="Unggah berkas Excel CP & TP untuk diperbarui secara massal"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>Import CP &amp; TP</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleOpenAddCpModal}
+                    className="bg-amber-600 hover:bg-amber-700 text-white font-display font-black px-3.5 py-2 rounded-xl text-xs flex items-center gap-1 cursor-pointer shadow-2xs transition"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>+ Tambah CP / Mapel</span>
+                  </button>
+                </div>
               )}
             </div>
           </div>
@@ -1203,6 +1289,39 @@ export const KurikulumTabs: React.FC<Props> = ({
                 )}
               </div>
             </div>
+
+            {isSelectedSeniSubject && (
+              <div className="p-4 rounded-2xl bg-amber-50/90 border border-amber-200 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-display font-black text-amber-950">
+                    Pilih 1 Cabang Seni dan Budaya (Permendikdasmen No. 13/2025 • Tampil di CP, TP &amp; Rapor):
+                  </span>
+                  <span className="text-[11px] font-bold text-amber-800 bg-white px-2.5 py-0.5 rounded-lg border border-amber-200">
+                    Aktif: {activeSeniBranch}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {SENI_BUDAYA_BRANCHES.map((branch) => {
+                    const isActive = activeSeniBranch === branch;
+                    return (
+                      <button
+                        key={branch}
+                        type="button"
+                        disabled={isReadOnly}
+                        onClick={() => handleChangeSeniBranch(branch)}
+                        className={`px-3 py-2 rounded-xl text-xs font-display font-black border transition cursor-pointer disabled:opacity-60 ${
+                          isActive
+                            ? 'bg-amber-600 text-white border-amber-700 shadow-xs'
+                            : 'bg-white text-slate-700 border-amber-200 hover:border-amber-400 hover:bg-amber-100/50'
+                        }`}
+                      >
+                        {branch}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {/* View or Edit mode */}
             {isEditingCp ? (
@@ -1302,13 +1421,36 @@ export const KurikulumTabs: React.FC<Props> = ({
               </select>
 
               {!isReadOnly && (
-                <button
-                  type="button"
-                  onClick={() => setIsAddTpModalOpen(true)}
-                  className="bg-emerald-600 hover:bg-emerald-700 text-white font-display font-black px-4 py-2 rounded-xl text-xs flex items-center gap-1.5 cursor-pointer shadow-2xs transition"
-                >
-                  <Plus className="w-4 h-4" /> + Tambah TP Baru
-                </button>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => downloadCpTpTemplateXlsx(gradeNum)}
+                    className="bg-white hover:bg-slate-100 text-slate-700 font-display font-bold px-3 py-2 rounded-xl text-xs border border-slate-300 shadow-2xs flex items-center gap-1 cursor-pointer transition"
+                    title="Unduh format file Excel untuk menyunting CP & TP"
+                  >
+                    <Download className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>Template Excel</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setIsImportCpTpModalOpen(true)}
+                    className="bg-teal-600 hover:bg-teal-700 text-white font-display font-black px-3.5 py-2 rounded-xl text-xs flex items-center gap-1.5 cursor-pointer shadow-2xs transition"
+                    title="Unggah berkas Excel CP & TP untuk diperbarui secara massal"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>Import CP &amp; TP</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setIsAddTpModalOpen(true)}
+                    className="bg-emerald-600 hover:bg-emerald-700 text-white font-display font-black px-3.5 py-2 rounded-xl text-xs flex items-center gap-1 cursor-pointer shadow-2xs transition"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>+ Tambah TP Baru</span>
+                  </button>
+                </div>
               )}
             </div>
           </div>
@@ -1325,6 +1467,39 @@ export const KurikulumTabs: React.FC<Props> = ({
               {selectedSubject?.tujuanPembelajaran?.length || 0} TP Terdaftar
             </span>
           </div>
+
+          {isSelectedSeniSubject && (
+            <div className="p-4 rounded-2xl bg-amber-50/90 border border-amber-200 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-display font-black text-amber-950">
+                  Pilih 1 Cabang Seni dan Budaya (Otomatis Menyesuaikan CP, TP &amp; Nama Mapel di Rapor):
+                </span>
+                <span className="text-[11px] font-bold text-amber-800 bg-white px-2.5 py-0.5 rounded-lg border border-amber-200">
+                  Aktif: {activeSeniBranch}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {SENI_BUDAYA_BRANCHES.map((branch) => {
+                  const isActive = activeSeniBranch === branch;
+                  return (
+                    <button
+                      key={branch}
+                      type="button"
+                      disabled={isReadOnly}
+                      onClick={() => handleChangeSeniBranch(branch)}
+                      className={`px-3 py-2 rounded-xl text-xs font-display font-black border transition cursor-pointer disabled:opacity-60 ${
+                        isActive
+                          ? 'bg-amber-600 text-white border-amber-700 shadow-xs'
+                          : 'bg-white text-slate-700 border-amber-200 hover:border-amber-400 hover:bg-amber-100/50'
+                      }`}
+                    >
+                      {branch}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {/* List of TP items with Edit & Delete */}
           <div className="space-y-3">
@@ -2467,6 +2642,105 @@ export const KurikulumTabs: React.FC<Props> = ({
                 </button>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Modal Import CP & TP dari Excel */}
+      {isImportCpTpModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl space-y-5 border border-slate-100 animate-in fade-in zoom-in-95">
+            <div className="flex items-center justify-between border-b pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center font-black">
+                  <FileSpreadsheet className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-display font-black text-base text-slate-900">
+                    Import CP &amp; TP dari Excel
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Kurikulum Merdeka • SDN Rawa Badak Utara 21
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsImportCpTpModalOpen(false)}
+                className="text-slate-400 hover:text-slate-600 p-1 rounded-full cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-1.5 leading-relaxed">
+              <div className="font-black flex items-center gap-1.5 text-amber-950">
+                <Sparkles className="w-4 h-4 text-amber-600" /> Sinkronisasi Otomatis Seluruh Rombel Paralel
+              </div>
+              <p>
+                Data CP dan butir TP yang diunggah akan otomatis diperbarui dan disinkronkan ke seluruh rombel paralel pada jenjang yang sama, serta terkoneksi langsung ke <strong>Bank Soal CBT, Input Nilai Akhir, Leger, dan e-Rapor</strong>.
+              </p>
+            </div>
+
+            {/* Template Download Section */}
+            <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5">
+              <div className="text-xs font-black text-slate-800">
+                Langkah 1: Unduh Format Template Excel Resmi
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => downloadCpTpTemplateXlsx(gradeNum)}
+                  className="bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 font-display font-extrabold text-xs px-3.5 py-2 rounded-xl flex items-center gap-1.5 cursor-pointer shadow-2xs transition"
+                >
+                  <Download className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>Kelas {gradeNum} ({gradeSiblingsLabel})</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => downloadCpTpTemplateXlsx()}
+                  className="bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 font-display font-extrabold text-xs px-3.5 py-2 rounded-xl flex items-center gap-1.5 cursor-pointer shadow-2xs transition"
+                >
+                  <Download className="w-3.5 h-3.5 text-indigo-600" />
+                  <span>Semua Jenjang (Kelas 1–6)</span>
+                </button>
+              </div>
+            </div>
+
+            {/* File Upload Section */}
+            <div className="space-y-2">
+              <label className="block text-xs font-black text-slate-800">
+                Langkah 2: Pilih Berkas Excel Hasil Pengisian (.xlsx / .xls)
+              </label>
+
+              <label className="border-2 border-dashed border-emerald-400 hover:border-emerald-500 bg-emerald-50/40 hover:bg-emerald-50/70 p-6 rounded-2xl flex flex-col items-center justify-center text-center cursor-pointer transition">
+                <Upload className="w-8 h-8 text-emerald-600 mb-2" />
+                <span className="font-display font-black text-xs text-emerald-950">
+                  {isProcessingCpTpImport ? 'Memproses Berkas Excel...' : 'Klik untuk Memilih Berkas Excel'}
+                </span>
+                <span className="text-[11px] text-slate-500 mt-1">
+                  Mendukung format .xlsx dan .xls (Maks. 5 MB)
+                </span>
+                <input
+                  type="file"
+                  accept=".xlsx, .xls"
+                  disabled={isProcessingCpTpImport}
+                  onChange={handleCpTpExcelUpload}
+                  className="hidden"
+                />
+              </label>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setIsImportCpTpModalOpen(false)}
+                className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-display font-bold text-xs cursor-pointer"
+              >
+                Tutup
+              </button>
+            </div>
           </div>
         </div>
       )}

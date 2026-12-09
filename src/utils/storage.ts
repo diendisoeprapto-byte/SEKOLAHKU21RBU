@@ -321,21 +321,49 @@ export const getSiblingClassesForGrade = (
   return Array.from(siblings);
 };
 
-const ensureKkaSubjectForGrade = (
+const normalizeSubjectsForGradeCurriculum = (
   list: Subject[],
   grade: number,
   defaultList: Subject[]
 ): Subject[] => {
-  if (grade !== 5 && grade !== 6) return list;
-  const hasKka = list.some(
+  let normalized = [...list];
+
+  if (grade === 1 || grade === 2) {
+    // Permendikdasmen No. 13 Tahun 2025 Fase A (Kelas 1 & 2): tidak ada IPAS, Bahasa Inggris, maupun KKA
+    normalized = normalized.filter((s) => {
+      const code = (s.code || '').toUpperCase();
+      const id = (s.id || '').toLowerCase();
+      const name = (s.name || '').toLowerCase();
+      const isLegacyIpas =
+        code.startsWith('IPAS') || id.includes('_ipas') || name.includes('ilmu pengetahuan alam');
+      const isLegacyBing =
+        code.startsWith('BING') || id.includes('_bing') || name === 'bahasa inggris';
+      const isKka = code.startsWith('KKA') || id.includes('_kka') || name.includes('koding');
+      return !isLegacyIpas && !isLegacyBing && !isKka;
+    });
+    return normalized.length > 0 ? normalized : defaultList;
+  }
+
+  if (grade === 3 || grade === 4) {
+    normalized = normalized.filter((s) => {
+      const code = (s.code || '').toUpperCase();
+      const id = (s.id || '').toLowerCase();
+      const name = (s.name || '').toLowerCase();
+      return !(code.startsWith('KKA') || id.includes('_kka') || name.includes('koding'));
+    });
+    return normalized.length > 0 ? normalized : defaultList;
+  }
+
+  // Kelas 5 & 6: pastikan mapel KKA tersedia
+  const hasKka = normalized.some(
     (s) =>
       (s.code || '').toUpperCase().startsWith('KKA') ||
       (s.name || '').toLowerCase().includes('koding') ||
       (s.name || '').toLowerCase().includes('kka')
   );
-  if (hasKka) return list;
+  if (hasKka) return normalized;
   const kkaDefault = defaultList.find((s) => (s.code || '').toUpperCase().startsWith('KKA'));
-  return kkaDefault ? [...list, kkaDefault] : list;
+  return kkaDefault ? [...normalized, kkaDefault] : normalized;
 };
 
 const normalizeTpArray = (tps?: string[]): string[] =>
@@ -460,11 +488,11 @@ export const syncSubjectsByClassPerGrade = (
     siblings.forEach((sib) => {
       const candidate = source[sib];
       if (!Array.isArray(candidate) || candidate.length === 0) return;
-      const withKka = ensureKkaSubjectForGrade(candidate, grade, defaultList);
-      const score = getSubjectListCustomizationScore(withKka, grade);
+      const normalized = normalizeSubjectsForGradeCurriculum(candidate, grade, defaultList);
+      const score = getSubjectListCustomizationScore(normalized, grade);
       if (score > bestScore) {
         bestScore = score;
-        bestList = withKka;
+        bestList = normalized;
       }
     });
 
@@ -500,20 +528,20 @@ export const getStoredSubjectsForClass = (kelasName: string): Subject[] => {
   // Prioritaskan targetClass bila sudah dikustomisasi setara atau lebih tinggi dibanding sibling
   const targetExisting = allByClass[targetClass];
   if (Array.isArray(targetExisting) && targetExisting.length > 0) {
-    const targetWithKka = ensureKkaSubjectForGrade(targetExisting, grade, defaultList);
-    canonical = targetWithKka;
-    bestScore = getSubjectListCustomizationScore(targetWithKka, grade);
+    const targetNormalized = normalizeSubjectsForGradeCurriculum(targetExisting, grade, defaultList);
+    canonical = targetNormalized;
+    bestScore = getSubjectListCustomizationScore(targetNormalized, grade);
   }
 
   siblings.forEach((sib) => {
     if (sib === targetClass) return;
     const candidate = allByClass[sib];
     if (!Array.isArray(candidate) || candidate.length === 0) return;
-    const candidateWithKka = ensureKkaSubjectForGrade(candidate, grade, defaultList);
-    const candidateScore = getSubjectListCustomizationScore(candidateWithKka, grade);
+    const candidateNormalized = normalizeSubjectsForGradeCurriculum(candidate, grade, defaultList);
+    const candidateScore = getSubjectListCustomizationScore(candidateNormalized, grade);
     if (candidateScore > bestScore) {
       bestScore = candidateScore;
-      canonical = candidateWithKka;
+      canonical = candidateNormalized;
     }
   });
 
