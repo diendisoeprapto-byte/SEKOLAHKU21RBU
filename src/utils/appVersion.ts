@@ -31,7 +31,7 @@ export const CHANGELOG_DATA: ChangelogVersionItem[] = [
   {
     version: 'v7.0',
     date: '9 Desember 2026',
-    title: 'Pembaruan Besar v7.0 • Gelatik Jawa: Buku Induk Berkelanjutan, CP/TP Inklusi Adaptif, Rapor Depan 4 Lembar, Monitor TKA & Arsitektur Ringan',
+    title: 'Pembaruan Besar v7.0 • Gajah Empati: Buku Induk Berkelanjutan, CP/TP Inklusi Adaptif, Rapor Depan 4 Lembar, Monitor TKA & Arsitektur Ringan',
     highlights: [
       'Arsitektur Ringan Anti-Ngelag: Scoped Firestore Listeners (auto-unsubscribe saat pindah menu), paginasi tabel siswa/bank soal/buku induk, debounce pencarian 250ms, memoization kalkulasi nilai & KKTP, serta pembersihan memori kamera otomatis.',
       'Buku Induk Siswa Berkelanjutan (Kelas 1 s.d. Lulus / Sem 1–12): Identitas induk, mutasi masuk, catatan kelulusan ASAJ/Ijazah, sinkronisasi otomatis nilai semester lintas tahun ajaran, serta cetak/unduh PDF (A4/F4) & Excel.',
@@ -386,7 +386,7 @@ export const RELEASE_CODENAMES: Record<number, string> = {
   4: 'Duyung Inklusi',
   5: 'Elang Merdeka',
   6: 'Fregat Literat',
-  7: 'Gelatik Jawa',
+  7: 'Gajah Empati',
   8: 'Harimau Vokal',
   9: 'Ikan Belida Bestari',
   10: 'Jalak Berkarya',
@@ -486,9 +486,9 @@ export const SERBU_VERSION_ROADMAP: VersionRoadmapItem[] = [
   {
     version: 'v7.0',
     major: 7,
-    codename: 'Gelatik Jawa',
+    codename: 'Gajah Empati',
     character: 'Tangkas, Harmonis & Berkelanjutan',
-    description: 'Kelincahan Gelatik Jawa dalam arsitektur ringan anti-ngelag, Buku Induk Siswa berkelanjutan (Kelas 1–Lulus), CP/TP Adaptif Inklusi, Simulator KKTP, Rapor Depan 4 Lembar, Monitor TKA, serta ekspor Dapodik & PDF A4/F4.',
+    description: 'Kelincahan Gajah Empati dalam arsitektur ringan anti-ngelag, Buku Induk Siswa berkelanjutan (Kelas 1–Lulus), CP/TP Adaptif Inklusi, Simulator KKTP, Rapor Depan 4 Lembar, Monitor TKA, serta ekspor Dapodik & PDF A4/F4.',
     phase: 'Fase 2: Kecerdasan Pedagogi & Kolaborasi Antar-Sekolah (v6.0 – v10.0)',
     phaseNumber: 2,
     status: 'active',
