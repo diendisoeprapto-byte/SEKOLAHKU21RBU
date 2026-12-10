@@ -1521,7 +1521,7 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
 
       {/* MODAL RINCIAN LAPORAN 7 KEBIASAAN */}
       {activeModalReport && (
-        <div className="fixed inset-0 z-[950] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[950] bg-slate-900/60 flex items-center justify-center p-4">
           <div className="bg-white max-w-xl w-full rounded-3xl p-6 shadow-2xl border border-slate-100 space-y-5 animate-in zoom-in-95 duration-200 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div>
@@ -1637,7 +1637,7 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
 
       {/* MODAL KONFIRMASI HAPUS LAPORAN TUNGGAL */}
       {deleteTargetReportId && (
-        <div className="fixed inset-0 z-[950] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[950] bg-slate-900/60 flex items-center justify-center p-4">
           <div className="bg-white max-w-sm w-full rounded-3xl p-6 shadow-2xl border border-rose-200 space-y-4">
             <div className="flex items-center gap-3">
               <div className="w-11 h-11 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center shrink-0">
@@ -1674,7 +1674,7 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
 
       {/* MODAL KONFIRMASI KOSONGKAN DATA */}
       {isClearAllModalOpen && (
-        <div className="fixed inset-0 z-[950] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[950] bg-slate-900/60 flex items-center justify-center p-4">
           <div className="bg-white max-w-md w-full rounded-3xl p-6 shadow-2xl border-2 border-rose-200 space-y-4 animate-in zoom-in-95 duration-200">
             <div className="w-14 h-14 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center mx-auto">
               <AlertTriangle className="w-8 h-8" />
@@ -1721,7 +1721,7 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
 
       {/* MODAL CETAK LAPORAN BULANAN 7 KEBIASAAN */}
       {isMonthlyPrintModalOpen && (
-        <div className="fixed inset-0 z-[960] bg-slate-900/75 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 overflow-y-auto">
+        <div className="fixed inset-0 z-[960] bg-slate-900/75 flex items-center justify-center p-2 sm:p-4 overflow-y-auto">
           {/* Print Style Injector untuk mengisolasi hanya modal saat window.print() dipanggil */}
           <style>{`
             @media print {
@@ -1756,7 +1756,7 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
             {/* Top Modal Header */}
             <div className="px-6 py-4 bg-gradient-to-r from-amber-600 via-orange-600 to-rose-600 text-white flex flex-wrap items-center justify-between gap-3 shrink-0 no-print-in-modal">
               <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-white/20 backdrop-blur-md flex items-center justify-center text-white">
+                <div className="w-10 h-10 rounded-xl bg-white/20 flex items-center justify-center text-white">
                   <Calendar className="w-5 h-5" />
                 </div>
                 <div>

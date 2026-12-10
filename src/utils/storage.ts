@@ -4,6 +4,7 @@ import { getDefaultSubjectsForGrade, getGradeNumberFromClass } from '../data/cla
 import { getLocalTodayStr } from './dateUtils';
 import { idbGet, idbRemove, idbSet } from './idbStorage';
 import { isSemesterOneLabel } from './semesterUtils';
+import { extractSubjectReligion } from './religionUtils';
 
 const STORAGE_KEYS = {
   PROFILE: 'sekolahku_school_profile',
@@ -269,7 +270,12 @@ export const getStoredProfile = (): SchoolProfile => {
   const data = localStorage.getItem(STORAGE_KEYS.PROFILE);
   if (!data) return DEFAULT_SCHOOL_PROFILE;
   try {
-    return JSON.parse(data);
+    const parsed = JSON.parse(data) as SchoolProfile;
+    const rawNpsn = String(parsed?.npsn || '').trim();
+    if (!rawNpsn || rawNpsn === '20100789' || rawNpsn === '20105060') {
+      return { ...parsed, npsn: '20100673' };
+    }
+    return parsed;
   } catch {
     return DEFAULT_SCHOOL_PROFILE;
   }
@@ -321,6 +327,47 @@ export const getSiblingClassesForGrade = (
   return Array.from(siblings);
 };
 
+const ensureAllReligionSubjects = (list: Subject[], defaultList: Subject[]): Subject[] => {
+  const withNormalizedAgama = list.map((sub) => {
+    const rel = extractSubjectReligion(sub);
+    if (rel && (!sub.agamaKhusus || sub.kategori !== 'agama')) {
+      return { ...sub, kategori: 'agama' as const, agamaKhusus: rel };
+    }
+    return sub;
+  });
+
+  const existingReligions = new Set(
+    withNormalizedAgama
+      .map((sub) => extractSubjectReligion(sub))
+      .filter((rel): rel is NonNullable<typeof rel> => Boolean(rel))
+  );
+
+  const missingReligions = defaultList.filter((defSub) => {
+    const defRel = extractSubjectReligion(defSub);
+    return Boolean(defRel && !existingReligions.has(defRel));
+  });
+
+  if (missingReligions.length === 0) return withNormalizedAgama;
+
+  // Sisipkan mapel agama yang belum ada tepat setelah mapel agama terakhir agar urutannya rapi
+  let lastReligionIndex = -1;
+  withNormalizedAgama.forEach((sub, idx) => {
+    if (extractSubjectReligion(sub)) {
+      lastReligionIndex = idx;
+    }
+  });
+
+  if (lastReligionIndex === -1) {
+    return [...missingReligions, ...withNormalizedAgama];
+  }
+
+  return [
+    ...withNormalizedAgama.slice(0, lastReligionIndex + 1),
+    ...missingReligions,
+    ...withNormalizedAgama.slice(lastReligionIndex + 1),
+  ];
+};
+
 const normalizeSubjectsForGradeCurriculum = (
   list: Subject[],
   grade: number,
@@ -341,7 +388,7 @@ const normalizeSubjectsForGradeCurriculum = (
       const isKka = code.startsWith('KKA') || id.includes('_kka') || name.includes('koding');
       return !isLegacyIpas && !isLegacyBing && !isKka;
     });
-    return normalized.length > 0 ? normalized : defaultList;
+    return ensureAllReligionSubjects(normalized.length > 0 ? normalized : defaultList, defaultList);
   }
 
   if (grade === 3 || grade === 4) {
@@ -351,7 +398,7 @@ const normalizeSubjectsForGradeCurriculum = (
       const name = (s.name || '').toLowerCase();
       return !(code.startsWith('KKA') || id.includes('_kka') || name.includes('koding'));
     });
-    return normalized.length > 0 ? normalized : defaultList;
+    return ensureAllReligionSubjects(normalized.length > 0 ? normalized : defaultList, defaultList);
   }
 
   // Kelas 5 & 6: pastikan mapel KKA tersedia
@@ -361,9 +408,11 @@ const normalizeSubjectsForGradeCurriculum = (
       (s.name || '').toLowerCase().includes('koding') ||
       (s.name || '').toLowerCase().includes('kka')
   );
-  if (hasKka) return normalized;
-  const kkaDefault = defaultList.find((s) => (s.code || '').toUpperCase().startsWith('KKA'));
-  return kkaDefault ? [...normalized, kkaDefault] : normalized;
+  if (!hasKka) {
+    const kkaDefault = defaultList.find((s) => (s.code || '').toUpperCase().startsWith('KKA'));
+    if (kkaDefault) normalized = [...normalized, kkaDefault];
+  }
+  return ensureAllReligionSubjects(normalized, defaultList);
 };
 
 const normalizeTpArray = (tps?: string[]): string[] =>

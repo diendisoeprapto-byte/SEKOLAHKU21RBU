@@ -1150,7 +1150,7 @@ export const SarahStudentWidget: React.FC<Props> = ({
 
           {/* Info Modal inside Widget */}
           {isInfoModalOpen && (
-            <div className="absolute inset-0 z-20 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-5">
+            <div className="absolute inset-0 z-20 bg-slate-900/60 flex items-center justify-center p-5">
               <div className="bg-white rounded-3xl p-5 shadow-xl border-2 border-rose-200 text-center space-y-3 w-full">
                 <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-rose-500 to-pink-600 text-white flex items-center justify-center mx-auto">
                   <Heart className="w-6 h-6 fill-white" />

@@ -8,7 +8,14 @@ import {
   getDoc,
   getDocs,
 } from 'firebase/firestore';
-import { db, guardReadOnlyFirestore, isCurrentSessionReadOnly } from './firebase';
+import {
+  db,
+  guardReadOnlyFirestore,
+  isCurrentSessionReadOnly,
+  tenantCollection,
+  tenantDoc,
+  resolveTenantNpsn,
+} from './firebase';
 import { AttendanceRecordItem, saveStoredAttendance, safeSetLocalStorage } from './storage';
 import { KaldikDay } from '../types';
 
@@ -200,7 +207,7 @@ async function commitAttendanceUpsertChunks(records: AttendanceRecordItem[]): Pr
         const batch = writeBatch(db);
         chunk.forEach((rec) => {
           const docId = rec.id || `${rec.date}_${rec.studentId}`;
-          const docRef = doc(db, ATTENDANCE_COLLECTION, docId);
+          const docRef = tenantDoc(ATTENDANCE_COLLECTION, docId);
           batch.set(
             docRef,
             {
@@ -250,7 +257,7 @@ async function commitAttendanceDeleteChunks(recordIds: string[]): Promise<boolea
     const results = await Promise.all(
       group.map(async (chunk) => {
         const batch = writeBatch(db);
-        chunk.forEach((id) => batch.delete(doc(db, ATTENDANCE_COLLECTION, id)));
+        chunk.forEach((id) => batch.delete(tenantDoc(ATTENDANCE_COLLECTION, id)));
         const ok = await withAttendanceTimeout(
           batch.commit().then(() => true).catch((err) => {
             console.warn('Attendance batch delete warning:', err);
@@ -291,7 +298,7 @@ export async function saveSingleAttendanceToFirestore(
   enqueuePendingAttendanceUpserts([cleanRecord]);
 
   try {
-    const docRef = doc(db, ATTENDANCE_COLLECTION, docId);
+    const docRef = tenantDoc(ATTENDANCE_COLLECTION, docId);
     const ok = await withAttendanceTimeout(
       setDoc(
         docRef,
@@ -403,7 +410,7 @@ export async function replaceAttendanceInFirestore(
   try {
     localStorage.removeItem(PENDING_ATTENDANCE_UPSERTS_KEY);
     localStorage.removeItem(PENDING_ATTENDANCE_DELETES_KEY);
-    const colRef = collection(db, ATTENDANCE_COLLECTION);
+    const colRef = tenantCollection(ATTENDANCE_COLLECTION);
     const normalized = (records || []).map((rec) => ({
       ...rec,
       id: rec.id || `${rec.date}_${rec.studentId}`,
@@ -423,7 +430,7 @@ export async function replaceAttendanceInFirestore(
       for (let i = 0; i < staleIds.length; i += CHUNK_SIZE) {
         const chunk = staleIds.slice(i, i + CHUNK_SIZE);
         const batch = writeBatch(db);
-        chunk.forEach((id) => batch.delete(doc(db, ATTENDANCE_COLLECTION, id)));
+        chunk.forEach((id) => batch.delete(tenantDoc(ATTENDANCE_COLLECTION, id)));
         await batch.commit();
       }
     }
@@ -434,7 +441,7 @@ export async function replaceAttendanceInFirestore(
         const chunk = normalized.slice(i, i + CHUNK_SIZE);
         const batch = writeBatch(db);
         chunk.forEach((rec) => {
-          const docRef = doc(db, ATTENDANCE_COLLECTION, rec.id);
+          const docRef = tenantDoc(ATTENDANCE_COLLECTION, rec.id);
           batch.set(docRef, {
             ...rec,
             updatedAt: rec.updatedAt || new Date().toISOString(),
@@ -455,8 +462,11 @@ export async function replaceAttendanceInFirestore(
 
 export async function fetchAttendanceFromFirestore(): Promise<Record<string, AttendanceRecordItem>> {
   try {
-    const colRef = collection(db, ATTENDANCE_COLLECTION);
-    const snapshot = await getDocs(colRef);
+    const colRef = tenantCollection(ATTENDANCE_COLLECTION);
+    let snapshot = await getDocs(colRef);
+    if (snapshot.empty) {
+      snapshot = await getDocs(collection(db, ATTENDANCE_COLLECTION));
+    }
     const map: Record<string, AttendanceRecordItem> = {};
     snapshot.forEach((docSnap) => {
       const data = docSnap.data() as AttendanceRecordItem;
@@ -478,7 +488,7 @@ export async function fetchAttendanceFromFirestore(): Promise<Record<string, Att
 }
 
 /**
- * Realtime listener onSnapshot untuk koleksi 'attendance' di Firestore
+ * Realtime listener onSnapshot untuk koleksi 'attendance' di Firestore (schools/{npsn}/attendance)
  */
 export function subscribeToAttendanceCollection(
   onUpdate: (
@@ -487,8 +497,10 @@ export function subscribeToAttendanceCollection(
   ) => void,
   onError?: (err: any) => void
 ): () => void {
+  const npsn = resolveTenantNpsn();
+  let checkedLegacy = false;
   try {
-    const colRef = collection(db, ATTENDANCE_COLLECTION);
+    const colRef = tenantCollection(ATTENDANCE_COLLECTION, npsn);
     const unsubscribe = onSnapshot(
       colRef,
       (snapshot) => {
@@ -505,6 +517,43 @@ export function subscribeToAttendanceCollection(
             ...(data.updatedAt ? { updatedAt: data.updatedAt } : {}),
           };
         });
+
+        if (Object.keys(map).length === 0 && !checkedLegacy && !snapshot.metadata?.fromCache) {
+          checkedLegacy = true;
+          void getDocs(collection(db, ATTENDANCE_COLLECTION))
+            .then((legacySnap) => {
+              if (legacySnap.empty) {
+                const overlaid = applyPendingAttendanceOverlay({});
+                onUpdate(overlaid, { empty: Object.keys(overlaid).length === 0, fromCache: false });
+                return;
+              }
+              const legacyMap: Record<string, AttendanceRecordItem> = {};
+              const legacyArr: AttendanceRecordItem[] = [];
+              legacySnap.forEach((docSnap) => {
+                const data = docSnap.data() as AttendanceRecordItem;
+                const key = data.date && data.studentId ? `${data.date}_${data.studentId}` : docSnap.id;
+                const rec: AttendanceRecordItem = {
+                  id: docSnap.id,
+                  studentId: data.studentId,
+                  date: data.date,
+                  status: data.status,
+                  time: data.time || '07:00',
+                  ...(data.updatedAt ? { updatedAt: data.updatedAt } : {}),
+                };
+                legacyMap[key] = rec;
+                legacyArr.push(rec);
+              });
+              const overlaid = applyPendingAttendanceOverlay(legacyMap);
+              saveStoredAttendance(overlaid);
+              onUpdate(overlaid, { empty: Object.keys(overlaid).length === 0, fromCache: false });
+              if (!isCurrentSessionReadOnly() && legacyArr.length > 0) {
+                void commitAttendanceUpsertChunks(legacyArr).catch(() => {});
+              }
+            })
+            .catch(() => {});
+          return;
+        }
+
         const overlaid = applyPendingAttendanceOverlay(map);
         const isEmpty = Object.keys(overlaid).length === 0;
         const fromCache = Boolean(snapshot.metadata?.fromCache);
@@ -526,13 +575,12 @@ export function subscribeToAttendanceCollection(
 }
 
 /**
- * Menyimpan Kaldik langsung ke dokumen dedicated settings/kaldik_days
- * agar sinkron real-time dengan AbsensiTab & KalenderTab tanpa terhambat ukuran dokumen utama.
+ * Menyimpan Kaldik langsung ke dokumen dedicated schools/{npsn}/settings/kaldik_days
  */
 export async function saveKaldikToFirestore(days: KaldikDay[]): Promise<boolean> {
   guardReadOnlyFirestore('Simpan Kalender Pendidikan');
   try {
-    const docRef = doc(db, KALDIK_DOC_COLLECTION, KALDIK_DOC_ID);
+    const docRef = tenantDoc(KALDIK_DOC_COLLECTION, KALDIK_DOC_ID);
     await setDoc(
       docRef,
       {
@@ -551,10 +599,15 @@ export async function saveKaldikToFirestore(days: KaldikDay[]): Promise<boolean>
 
 export async function fetchKaldikFromFirestore(): Promise<KaldikDay[] | null> {
   try {
-    const docRef = doc(db, KALDIK_DOC_COLLECTION, KALDIK_DOC_ID);
+    const docRef = tenantDoc(KALDIK_DOC_COLLECTION, KALDIK_DOC_ID);
     const snap = await getDoc(docRef);
     if (snap.exists()) {
       const data = snap.data() as { days?: KaldikDay[] };
+      if (Array.isArray(data.days)) return data.days;
+    }
+    const legacySnap = await getDoc(doc(db, KALDIK_DOC_COLLECTION, KALDIK_DOC_ID));
+    if (legacySnap.exists()) {
+      const data = legacySnap.data() as { days?: KaldikDay[] };
       if (Array.isArray(data.days)) return data.days;
     }
     return null;
@@ -567,7 +620,7 @@ export function subscribeToKaldikDoc(
   onUpdate: (days: KaldikDay[]) => void
 ): () => void {
   try {
-    const docRef = doc(db, KALDIK_DOC_COLLECTION, KALDIK_DOC_ID);
+    const docRef = tenantDoc(KALDIK_DOC_COLLECTION, KALDIK_DOC_ID);
     return onSnapshot(
       docRef,
       (snap) => {

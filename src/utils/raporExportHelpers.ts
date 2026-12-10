@@ -15,7 +15,12 @@ import {
 import { formatNipLabel } from './teacherSync';
 import { isSemesterOneLabel } from './semesterUtils';
 import { computeKktpIntervals } from './kktpInterval';
-import { getPdfImageFormat, loadImageDataUrlForPdf } from './pdfImageHelper';
+import {
+  getPdfImageFormat,
+  loadImageDataUrlForPdf,
+  loadStudentPhotoDataUrlForPdf,
+} from './pdfImageHelper';
+import { isUsableRealPhotoUrl } from './faceRecognition';
 import { LOGO_JAYA_RAYA_DEFAULT } from '../data/defaultData';
 
 export const SCHOOL_IDENTITY_DEFAULTS = {
@@ -129,6 +134,17 @@ export async function downloadRaporDepanPdf(params: {
     loadImageDataUrlForPdf(profile.logoSekolahUrl),
     loadImageDataUrlForPdf(LOGO_JAYA_RAYA_DEFAULT),
   ]);
+
+  const studentPhotoMap = new Map<string, string>();
+  await Promise.all(
+    students.map(async (st) => {
+      if (!isUsableRealPhotoUrl(st.fotoUrl)) return;
+      const photoDataUrl = await loadStudentPhotoDataUrlForPdf(st.fotoUrl);
+      if (photoDataUrl) {
+        studentPhotoMap.set(st.id, photoDataUrl);
+      }
+    })
+  );
 
   const format = resolvePaperFormat(paperSize);
   const docPdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format });
@@ -268,13 +284,20 @@ export async function downloadRaporDepanPdf(params: {
     });
 
     const afterIdentitasY = Math.min((docPdf as any).lastAutoTable?.finalY + 10 || 220, pageH - 52);
-    // Kotak Pas Foto 3x4
+    // Kotak Pas Foto 3x4 (terkoneksi data foto siswa; biarkan kosong jika tidak ada foto valid)
     docPdf.setLineWidth(0.4);
     docPdf.rect(36, afterIdentitasY, 26, 34);
-    docPdf.setFont('helvetica', 'normal');
-    docPdf.setFontSize(8.5);
-    docPdf.text('Pas Foto', 49, afterIdentitasY + 15, { align: 'center' });
-    docPdf.text('3 x 4', 49, afterIdentitasY + 20, { align: 'center' });
+    const studentPhotoDataUrl = studentPhotoMap.get(student.id);
+    if (studentPhotoDataUrl) {
+      docPdf.addImage(
+        studentPhotoDataUrl,
+        getPdfImageFormat(studentPhotoDataUrl),
+        36.3,
+        afterIdentitasY + 0.3,
+        25.4,
+        33.4
+      );
+    }
 
     // Blok Pengesahan Kepala Sekolah
     docPdf.setFontSize(9.5);

@@ -210,7 +210,7 @@ export const TkaDocxPreviewModal: React.FC<TkaDocxPreviewModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-[1100] bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5">
+    <div className="fixed inset-0 z-[1100] bg-slate-950/75 flex items-center justify-center p-3 sm:p-5">
       <div className="bg-white rounded-3xl max-w-5xl w-full max-h-[92vh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden">
         {/* Header */}
         <div className="px-6 py-4 sm:py-5 border-b border-slate-200 bg-slate-50 flex items-start justify-between gap-4">

@@ -13,7 +13,7 @@ export const ImageZoomModal: React.FC<Props> = ({ isOpen, imageUrl, title, onClo
 
   return (
     <div
-      className="fixed inset-0 z-[950] bg-slate-900/80 backdrop-blur-xs flex items-center justify-center p-4"
+      className="fixed inset-0 z-[950] bg-slate-900/80 flex items-center justify-center p-4"
       onClick={onClose}
     >
       <div

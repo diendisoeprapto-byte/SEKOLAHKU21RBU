@@ -7,7 +7,12 @@ import {
   serverTimestamp,
   deleteField,
 } from 'firebase/firestore';
-import { db, guardReadOnlyFirestore, isCurrentSessionReadOnly } from './firebase';
+import {
+  db,
+  guardReadOnlyFirestore,
+  isCurrentSessionReadOnly,
+  tenantDoc,
+} from './firebase';
 import {
   SchoolProfile,
   Teacher,
@@ -229,7 +234,7 @@ async function writeChunkedJsonDocs(
     const end = Math.min(totalChunks, start + MAX_CHUNKS_PER_BATCH);
     for (let i = start; i < end; i++) {
       const slice = jsonStr.slice(i * CHUNK_CHAR_LIMIT, (i + 1) * CHUNK_CHAR_LIMIT);
-      batch.set(doc(db, collectionName, `${prefix}_${i}`), {
+      batch.set(tenantDoc(collectionName, `${prefix}_${i}`), {
         index: i,
         totalChunks,
         revision: chunkRevision,
@@ -256,11 +261,18 @@ export async function readChunkedJsonDocs(
 ): Promise<Record<string, any> | null> {
   if (!chunkCount || chunkCount <= 0) return null;
   try {
-    const snaps = await Promise.all(
+    let snaps = await Promise.all(
       Array.from({ length: chunkCount }, (_, i) =>
-        getDoc(doc(db, collectionName, `${prefix}_${i}`))
+        getDoc(tenantDoc(collectionName, `${prefix}_${i}`))
       )
     );
+    if (!snaps[0]?.exists()) {
+      snaps = await Promise.all(
+        Array.from({ length: chunkCount }, (_, i) =>
+          getDoc(doc(db, collectionName, `${prefix}_${i}`))
+        )
+      );
+    }
 
     let combined = '';
     let firstRevision: string | null = null;
@@ -713,8 +725,14 @@ function buildSizeSafePrimaryPayload(basePayload: Record<string, any>): Record<s
   return cleanPayload;
 }
 
+async function fetchCloudBackupSnapshot() {
+  const tenantSnap = await getDoc(tenantDoc(BACKUP_DOC_PATH, BACKUP_DOC_ID));
+  if (tenantSnap.exists()) return tenantSnap;
+  return getDoc(doc(db, BACKUP_DOC_PATH, BACKUP_DOC_ID));
+}
+
 /**
- * Mengirim data ringan ke dokumen sentral `school_data/primary_data`.
+ * Mengirim data ringan ke dokumen sentral `schools/{npsn}/school_data/primary_data`.
  */
 export async function pushAllDataToCloud(
   payload: Partial<CloudSyncPayload>,
@@ -722,7 +740,7 @@ export async function pushAllDataToCloud(
 ): Promise<boolean> {
   if (isCurrentSessionReadOnly()) return false;
   try {
-    const docRef = doc(db, PRIMARY_DOC_PATH, PRIMARY_DOC_ID);
+    const docRef = tenantDoc(PRIMARY_DOC_PATH, PRIMARY_DOC_ID);
     const nextVersion = Date.now();
     const safeBody = buildSizeSafePrimaryPayload({
       ...payload,
@@ -758,8 +776,11 @@ export async function pushAllDataToCloud(
  */
 export async function pullAllDataFromCloud(): Promise<CloudSyncPayload | null> {
   try {
-    const docRef = doc(db, PRIMARY_DOC_PATH, PRIMARY_DOC_ID);
-    const snapshot = await getDoc(docRef);
+    const docRef = tenantDoc(PRIMARY_DOC_PATH, PRIMARY_DOC_ID);
+    let snapshot = await getDoc(docRef);
+    if (!snapshot.exists()) {
+      snapshot = await getDoc(doc(db, PRIMARY_DOC_PATH, PRIMARY_DOC_ID));
+    }
     if (snapshot.exists()) {
       const data = snapshot.data() as CloudSyncPayload;
       safeSetLocalStorage('sekolahku_last_cloud_sync', new Date().toISOString());
@@ -773,19 +794,29 @@ export async function pullAllDataFromCloud(): Promise<CloudSyncPayload | null> {
 }
 
 /**
- * Listener realtime untuk perubahan data di perangkat lain (school_data/primary_data)
+ * Listener realtime untuk perubahan data di perangkat lain (schools/{npsn}/school_data/primary_data)
  */
 export function subscribeToCloudChanges(
   onDataChanged: (data: CloudSyncPayload) => void
 ): () => void {
+  let checkedLegacy = false;
   try {
-    const docRef = doc(db, PRIMARY_DOC_PATH, PRIMARY_DOC_ID);
+    const docRef = tenantDoc(PRIMARY_DOC_PATH, PRIMARY_DOC_ID);
     const unsubscribe = onSnapshot(
       docRef,
       (snapshot) => {
         if (snapshot.exists()) {
           const data = snapshot.data() as CloudSyncPayload;
           onDataChanged(data);
+        } else if (!checkedLegacy && !snapshot.metadata?.fromCache) {
+          checkedLegacy = true;
+          void getDoc(doc(db, PRIMARY_DOC_PATH, PRIMARY_DOC_ID))
+            .then((legacySnap) => {
+              if (legacySnap.exists()) {
+                onDataChanged(legacySnap.data() as CloudSyncPayload);
+              }
+            })
+            .catch(() => {});
         }
       },
       (error) => {
@@ -800,19 +831,27 @@ export function subscribeToCloudChanges(
 }
 
 /**
- * Listener realtime untuk dokumen cadangan cloud (backups/latest)
+ * Listener realtime untuk dokumen cadangan cloud (schools/{npsn}/backups/latest)
  */
 export function subscribeToCloudBackupDoc(
   onUpdate: (meta: CloudBackupDocMeta | null) => void,
   onError?: (err: any) => void
 ): () => void {
+  let checkedLegacy = false;
   try {
-    const docRef = doc(db, BACKUP_DOC_PATH, BACKUP_DOC_ID);
+    const docRef = tenantDoc(BACKUP_DOC_PATH, BACKUP_DOC_ID);
     return onSnapshot(
       docRef,
       (snapshot) => {
         if (snapshot.exists()) {
           onUpdate(snapshot.data() as CloudBackupDocMeta);
+        } else if (!checkedLegacy && !snapshot.metadata?.fromCache) {
+          checkedLegacy = true;
+          void getDoc(doc(db, BACKUP_DOC_PATH, BACKUP_DOC_ID))
+            .then((legacySnap) => {
+              onUpdate(legacySnap.exists() ? (legacySnap.data() as CloudBackupDocMeta) : null);
+            })
+            .catch(() => onUpdate(null));
         } else {
           onUpdate(null);
         }
@@ -829,7 +868,7 @@ export function subscribeToCloudBackupDoc(
 }
 
 /**
- * Menulis cadangan penuh ke `backups/latest` (dengan chunking otomatis bila besar).
+ * Menulis cadangan penuh ke `schools/{npsn}/backups/latest` (dengan chunking otomatis bila besar).
  */
 async function writeCloudBackupDocs(
   backupMap: Record<string, any>,
@@ -842,7 +881,7 @@ async function writeCloudBackupDocs(
     const chunkRevision = Date.now();
 
     if (jsonStr.length <= CHUNK_CHAR_LIMIT) {
-      await setDoc(doc(db, BACKUP_DOC_PATH, BACKUP_DOC_ID), {
+      await setDoc(tenantDoc(BACKUP_DOC_PATH, BACKUP_DOC_ID), {
         id: BACKUP_DOC_ID,
         timestamp: new Date().toISOString(),
         version: '3.0',
@@ -860,7 +899,7 @@ async function writeCloudBackupDocs(
         backupMap,
         chunkRevision
       );
-      await setDoc(doc(db, BACKUP_DOC_PATH, BACKUP_DOC_ID), {
+      await setDoc(tenantDoc(BACKUP_DOC_PATH, BACKUP_DOC_ID), {
         id: BACKUP_DOC_ID,
         timestamp: new Date().toISOString(),
         version: '3.0',
@@ -961,7 +1000,7 @@ async function pushSnapshotAndPrimaryDocs(
     });
 
     await setDoc(
-      doc(db, PRIMARY_DOC_PATH, PRIMARY_DOC_ID),
+      tenantDoc(PRIMARY_DOC_PATH, PRIMARY_DOC_ID),
       {
         ...primaryPayload,
         students: deleteField(),
@@ -1159,7 +1198,7 @@ export async function pullBackupFromCloudRealtime(): Promise<{
     firestoreCbtExams,
     firestoreTkaSubmissions,
   ] = await Promise.all([
-    getDoc(doc(db, BACKUP_DOC_PATH, BACKUP_DOC_ID)),
+    fetchCloudBackupSnapshot(),
     pullAllDataFromCloud(),
     fetchStudentsFromFirestore(),
     fetchTeachersFromFirestore(),
@@ -1354,7 +1393,7 @@ export async function reconcileTkaFromCloudBackup(options?: {
     await flushPendingTkaSubmissionsToFirestore().catch(() => 0);
 
     const [backupSnap, primaryCloud, firestoreTkaSubs, firestoreStudents] = await Promise.all([
-      getDoc(doc(db, BACKUP_DOC_PATH, BACKUP_DOC_ID)),
+      fetchCloudBackupSnapshot(),
       pullAllDataFromCloud(),
       fetchTkaSubmissionsFromFirestore(),
       fetchStudentsFromFirestore(),
@@ -1509,7 +1548,7 @@ export async function reconcileTkaFromCloudBackup(options?: {
 export async function syncDeletionLogFromCloud(): Promise<ExamDeletionLogEntry[]> {
   try {
     const [backupSnap, primaryCloud] = await Promise.all([
-      getDoc(doc(db, BACKUP_DOC_PATH, BACKUP_DOC_ID)),
+      fetchCloudBackupSnapshot(),
       pullAllDataFromCloud(),
     ]);
 
@@ -1743,7 +1782,7 @@ export async function recoverDeletedExamDataByStudentId(params: {
   // 2. Pindai Cloud Backup, Snapshot, & Firestore untuk data milik studentId tersebut yang mungkin terhapus sebelum pencatatan log
   try {
     const [backupSnap, primaryCloud, firestoreTkaSubs] = await Promise.all([
-      getDoc(doc(db, BACKUP_DOC_PATH, BACKUP_DOC_ID)),
+      fetchCloudBackupSnapshot(),
       pullAllDataFromCloud(),
       category === 'all' || category === 'tka'
         ? fetchTkaSubmissionsFromFirestore()

@@ -42,10 +42,33 @@ export function resolveWaliKelas(teachers: Teacher[] = [], kelas?: string): Teac
   });
 }
 
+export function cleanNomorKepegawaian(nomor?: string): string {
+  const raw = String(nomor || '').trim();
+  if (!raw || raw === '-') return '';
+  const withoutPrefix = raw
+    .replace(/^(ni\.?\s*pppk|nipppk|nikki|nip)\.?\s*/i, '')
+    .trim();
+  const normalized = withoutPrefix.replace(/[\s.\-_]+/g, '');
+  if (!normalized || normalized === '-') return '';
+  return normalized;
+}
+
+export function formatNomorKepegawaian(
+  statusPegawai?: string,
+  nomor?: string
+): string {
+  const cleanNumber = cleanNomorKepegawaian(nomor);
+  if (!cleanNumber) return '-';
+
+  const st = String(statusPegawai || '').trim().toUpperCase();
+  if (st === 'HONOR' || st === 'HONORER') return '-';
+  if (st === 'PPPK' || st === 'P3K') return `NI PPPK ${cleanNumber}`;
+  if (st === 'KKI') return `NIKKI ${cleanNumber}`;
+  return `NIP ${cleanNumber}`;
+}
+
 export function formatNipLabel(status?: string, nip?: string): string {
-  const prefix =
-    status === 'PPPK' ? 'NIPPPK. ' : status === 'KKI' ? 'NIKKI. ' : 'NIP. ';
-  return `${prefix}${nip && nip.trim() ? nip.trim() : '-'}`;
+  return formatNomorKepegawaian(status, nip);
 }
 
 export function syncProfileKepsekWithTeachers(

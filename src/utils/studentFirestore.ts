@@ -1,6 +1,5 @@
 import {
   collection,
-  doc,
   writeBatch,
   onSnapshot,
   getDocs,
@@ -8,33 +7,37 @@ import {
   setDoc,
   query,
   where,
+  limit,
   serverTimestamp,
 } from 'firebase/firestore';
-import { db, guardReadOnlyFirestore } from './firebase';
+import {
+  db,
+  guardReadOnlyFirestore,
+  tenantCollection,
+  tenantDoc,
+  resolveTenantNpsn,
+  enqueueOutboxWrite,
+  isCurrentSessionReadOnly,
+  logFirestoreError,
+  OperationType,
+} from './firebase';
 import { Student } from '../types';
 import { saveStoredStudents } from './storage';
 
 export const STUDENTS_COLLECTION = 'students';
 
-/**
- * Mengurutkan array siswa berdasarkan Nama secara alfabetis (A -> Z)
- */
 export function sortStudentsAlphabetically(list: Student[]): Student[] {
   return [...list].sort((a, b) =>
     (a.nama || '').localeCompare(b.nama || '', 'id', { sensitivity: 'base' })
   );
 }
 
-/**
- * Menyimpan array siswa dalam batch ke koleksi 'students' di Firebase Firestore.
- * Menggunakan writeBatch(db) dan await batch.commit() dengan pembagian chunk
- * untuk menghindari batas maksimal 500 operasi Firestore per batch.
- */
 export async function saveStudentsToFirestoreBatch(
   students: Student[],
-  updatedBy: string = 'admin'
+  _updatedBy: string = 'admin'
 ): Promise<boolean> {
   guardReadOnlyFirestore('Simpan Batch Data Siswa');
+  const npsn = resolveTenantNpsn();
   try {
     if (students && students.length > 0) {
       const CHUNK_SIZE = 400;
@@ -48,7 +51,7 @@ export async function saveStudentsToFirestoreBatch(
           const studentId =
             student.id ||
             (student.nisn ? `std_${student.nisn.trim()}` : `std_${Date.now()}_${i}_${idx}`);
-          const docRef = doc(db, STUDENTS_COLLECTION, studentId);
+          const docRef = tenantDoc(STUDENTS_COLLECTION, studentId, npsn);
 
           batch.set(
             docRef,
@@ -77,17 +80,14 @@ export async function saveStudentsToFirestoreBatch(
   }
 }
 
-/**
- * Mengganti seluruh koleksi 'students' di Firestore agar persis sama dengan daftar siswa cadangan
- * (menghapus siswa usang yang tidak ada di cadangan dan menyimpan seluruh siswa cadangan).
- */
 export async function replaceStudentsInFirestore(
   students: Student[],
   _updatedBy: string = 'admin'
 ): Promise<boolean> {
   guardReadOnlyFirestore('Sinkronisasi Koleksi Siswa');
+  const npsn = resolveTenantNpsn();
   try {
-    const colRef = collection(db, STUDENTS_COLLECTION);
+    const colRef = tenantCollection(STUDENTS_COLLECTION, npsn);
     const normalizedStudents = (students || []).map((student, idx) => {
       const studentId =
         student.id ||
@@ -109,7 +109,7 @@ export async function replaceStudentsInFirestore(
       for (let i = 0; i < staleIds.length; i += CHUNK_SIZE) {
         const chunk = staleIds.slice(i, i + CHUNK_SIZE);
         const batch = writeBatch(db);
-        chunk.forEach((id) => batch.delete(doc(db, STUDENTS_COLLECTION, id)));
+        chunk.forEach((id) => batch.delete(tenantDoc(STUDENTS_COLLECTION, id, npsn)));
         await batch.commit();
       }
     }
@@ -120,7 +120,7 @@ export async function replaceStudentsInFirestore(
         const chunk = normalizedStudents.slice(i, i + CHUNK_SIZE);
         const batch = writeBatch(db);
         chunk.forEach((student) => {
-          const docRef = doc(db, STUDENTS_COLLECTION, student.id);
+          const docRef = tenantDoc(STUDENTS_COLLECTION, student.id, npsn);
           batch.set(docRef, {
             ...student,
             updatedAt: new Date().toISOString(),
@@ -141,58 +141,64 @@ export async function replaceStudentsInFirestore(
   }
 }
 
-/**
- * Menyimpan atau memperbarui data satu siswa secara permanen di Firestore
- */
 export async function saveSingleStudentToFirestore(
   student: Student,
   remainingStudents?: Student[],
-  updatedBy: string = 'admin'
+  _updatedBy: string = 'admin'
 ): Promise<boolean> {
   guardReadOnlyFirestore('Simpan Data Siswa');
+  const npsn = resolveTenantNpsn();
+  const studentId =
+    student.id || (student.nisn ? `std_${student.nisn.trim()}` : `std_${Date.now()}`);
+  const payload = {
+    ...student,
+    id: studentId,
+    updatedAt: new Date().toISOString(),
+  };
+
+  if (remainingStudents) {
+    const sorted = sortStudentsAlphabetically(remainingStudents);
+    saveStoredStudents(sorted);
+  }
+
   try {
-    const studentId =
-      student.id || (student.nisn ? `std_${student.nisn.trim()}` : `std_${Date.now()}`);
-    const docRef = doc(db, STUDENTS_COLLECTION, studentId);
+    const docRef = tenantDoc(STUDENTS_COLLECTION, studentId, npsn);
     await setDoc(
       docRef,
       {
-        ...student,
-        id: studentId,
-        updatedAt: new Date().toISOString(),
+        ...payload,
         serverTime: serverTimestamp(),
       },
       { merge: true }
     );
-
-    if (remainingStudents) {
-      const sorted = sortStudentsAlphabetically(remainingStudents);
-      saveStoredStudents(sorted);
-    }
     return true;
   } catch (error) {
-    console.error(`Gagal menyimpan siswa ${student.nama} ke Firestore:`, error);
-    throw error;
+    enqueueOutboxWrite(['schools', npsn, STUDENTS_COLLECTION, studentId], 'set', payload, true);
+    console.warn(`Simpan siswa ${student.nama} masuk antrean offline:`, error);
+    return false;
   }
 }
 
-/**
- * Menghapus data satu siswa secara permanen dari Firestore (termasuk membersihkan doc legacy jika ada)
- */
 export async function deleteStudentFromFirestore(
   studentId: string,
   remainingStudents?: Student[],
-  updatedBy: string = 'admin'
+  _updatedBy: string = 'admin'
 ): Promise<boolean> {
   guardReadOnlyFirestore('Hapus Data Siswa');
+  const npsn = resolveTenantNpsn();
+
+  localStorage.setItem('sekolahku_students_seeded', 'true');
+  if (remainingStudents) {
+    const sorted = sortStudentsAlphabetically(remainingStudents);
+    saveStoredStudents(sorted);
+  }
+
   try {
-    // 1. Hapus dokumen berdasarkan document ID langsung
-    const docRef = doc(db, STUDENTS_COLLECTION, studentId);
+    const docRef = tenantDoc(STUDENTS_COLLECTION, studentId, npsn);
     await deleteDoc(docRef);
 
-    // 2. Pastikan tidak ada dokumen legacy dengan field id == studentId tetapi docId berbeda
     try {
-      const colRef = collection(db, STUDENTS_COLLECTION);
+      const colRef = tenantCollection(STUDENTS_COLLECTION, npsn);
       const q = query(colRef, where('id', '==', studentId));
       const snap = await getDocs(q);
       if (!snap.empty) {
@@ -204,29 +210,21 @@ export async function deleteStudentFromFirestore(
       console.warn('Secondary cleanup query warning:', cleanupErr);
     }
 
-    // 3. Sinkronkan ke localStorage
-    localStorage.setItem('sekolahku_students_seeded', 'true');
-    if (remainingStudents) {
-      const sorted = sortStudentsAlphabetically(remainingStudents);
-      saveStoredStudents(sorted);
-    }
-
     return true;
   } catch (error) {
-    console.error(`Gagal menghapus siswa ${studentId} dari Firestore:`, error);
-    throw error;
+    enqueueOutboxWrite(['schools', npsn, STUDENTS_COLLECTION, studentId], 'delete');
+    console.warn(`Hapus siswa ${studentId} masuk antrean offline:`, error);
+    return false;
   }
 }
 
-/**
- * Menghapus beberapa siswa sekaligus menggunakan writeBatch di Firestore
- */
 export async function deleteMultipleStudentsFromFirestore(
   studentIds: string[],
   remainingStudents: Student[],
-  updatedBy: string = 'admin'
+  _updatedBy: string = 'admin'
 ): Promise<boolean> {
   guardReadOnlyFirestore('Hapus Banyak Data Siswa');
+  const npsn = resolveTenantNpsn();
   try {
     if (studentIds.length > 0) {
       const CHUNK_SIZE = 400;
@@ -236,7 +234,7 @@ export async function deleteMultipleStudentsFromFirestore(
         const chunk = studentIds.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE);
         const batch = writeBatch(db);
         chunk.forEach((id) => {
-          const docRef = doc(db, STUDENTS_COLLECTION, id);
+          const docRef = tenantDoc(STUDENTS_COLLECTION, id, npsn);
           batch.delete(docRef);
         });
         await batch.commit();
@@ -254,50 +252,83 @@ export async function deleteMultipleStudentsFromFirestore(
   }
 }
 
-/**
- * Mendapatkan seluruh data siswa dari koleksi Firestore secara langsung (terurut A-Z)
- */
 export async function fetchStudentsFromFirestore(): Promise<Student[]> {
+  const npsn = resolveTenantNpsn();
+  const tenantPath = `schools/${npsn}/${STUDENTS_COLLECTION}`;
   try {
-    const colRef = collection(db, STUDENTS_COLLECTION);
-    const snapshot = await getDocs(colRef);
+    const colRef = tenantCollection(STUDENTS_COLLECTION, npsn);
+    const snapshot = await getDocs(query(colRef, limit(1000)));
     const students: Student[] = [];
     snapshot.forEach((docSnap) => {
       students.push({ ...(docSnap.data() as Student), id: docSnap.id });
     });
+    if (students.length > 0) {
+      return sortStudentsAlphabetically(students);
+    }
+
+    // Fallback read from legacy root collection once if tenant collection is empty
+    const legacySnap = await getDocs(query(collection(db, STUDENTS_COLLECTION), limit(1000)));
+    legacySnap.forEach((docSnap) => {
+      students.push({ ...(docSnap.data() as Student), id: docSnap.id });
+    });
     return sortStudentsAlphabetically(students);
   } catch (error) {
-    console.error('Gagal mengambil data siswa dari Firestore:', error);
+    logFirestoreError(error, OperationType.LIST, tenantPath);
     return [];
   }
 }
 
-/**
- * Memasang realtime listener onSnapshot pada koleksi 'students' (selalu terurut A-Z)
- */
 export function subscribeToStudentsCollection(
   onUpdate: (students: Student[]) => void,
   onError?: (err: any) => void
 ): () => void {
+  const npsn = resolveTenantNpsn();
+  const tenantPath = `schools/${npsn}/${STUDENTS_COLLECTION}`;
+  let migratedLegacy = false;
+
   try {
-    const colRef = collection(db, STUDENTS_COLLECTION);
+    const colRef = tenantCollection(STUDENTS_COLLECTION, npsn);
+    const boundedQuery = query(colRef, limit(1000));
     const unsubscribe = onSnapshot(
-      colRef,
+      boundedQuery,
       (snapshot) => {
         const students: Student[] = [];
         snapshot.forEach((docSnap) => {
           students.push({ ...(docSnap.data() as Student), id: docSnap.id });
         });
+
+        if (students.length === 0 && !migratedLegacy && !snapshot.metadata?.fromCache) {
+          migratedLegacy = true;
+          void getDocs(query(collection(db, STUDENTS_COLLECTION), limit(1000)))
+            .then((legacySnap) => {
+              const legacyList: Student[] = [];
+              legacySnap.forEach((d) => {
+                legacyList.push({ ...(d.data() as Student), id: d.id });
+              });
+              if (legacyList.length > 0) {
+                const sorted = sortStudentsAlphabetically(legacyList);
+                onUpdate(sorted);
+                if (!isCurrentSessionReadOnly()) {
+                  void saveStudentsToFirestoreBatch(sorted).catch(() => {});
+                }
+              } else {
+                onUpdate([]);
+              }
+            })
+            .catch(() => onUpdate([]));
+          return;
+        }
+
         onUpdate(sortStudentsAlphabetically(students));
       },
       (error) => {
-        console.error('Error pada listener onSnapshot students:', error);
+        logFirestoreError(error, OperationType.LIST, tenantPath);
         if (onError) onError(error);
       }
     );
     return unsubscribe;
   } catch (e) {
-    console.error('Gagal mendaftarkan realtime listener students:', e);
+    logFirestoreError(e, OperationType.LIST, tenantPath);
     return () => {};
   }
 }

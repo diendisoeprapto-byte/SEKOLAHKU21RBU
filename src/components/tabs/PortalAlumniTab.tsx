@@ -32,6 +32,7 @@ import { db, guardReadOnlyFirestore } from '../../utils/firebase';
 import { ActiveUser, SchoolProfile, Student, hasAdminMenuAccess } from '../../types';
 import { formatTanggalIndo } from '../../utils/dateUtils';
 import { sanitizeHtmlFragment } from '../../utils/sanitize';
+import { formatNipLabel } from '../../utils/teacherSync';
 
 interface Props {
   activeUser: ActiveUser;
@@ -922,7 +923,7 @@ export const PortalAlumniTab: React.FC<Props> = ({
             <div>Kepala ${escHtml(profile.name)},</div>
             <div style="height: 58px;"></div>
             <div style="font-weight: bold; text-decoration: underline;">${escHtml(profile.kepalaSekolah?.nama || '-')}</div>
-            <div>NIP. ${escHtml(profile.kepalaSekolah?.nip || '-')}</div>
+            <div>${escHtml(formatNipLabel(profile.kepalaSekolah?.status, profile.kepalaSekolah?.nip))}</div>
           </div>
         </div>
       </div>
@@ -1173,7 +1174,7 @@ export const PortalAlumniTab: React.FC<Props> = ({
 
       {/* MODAL: MIGRASI LULUSAN KELAS 6 */}
       {isMigModalOpen && isAdmin && (
-        <div className="no-print fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="no-print fixed inset-0 z-50 bg-slate-900/70 flex items-center justify-center p-4">
           <div className="bg-white rounded-[2rem] max-w-4xl w-full p-6 shadow-2xl border-2 border-emerald-200 flex flex-col max-h-[90vh]">
             <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-4">
               <div>
@@ -1353,7 +1354,7 @@ export const PortalAlumniTab: React.FC<Props> = ({
 
       {/* MODAL: TAMBAH ALUMNI MANUAL */}
       {isAddModalOpen && isAdmin && (
-        <div className="no-print fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="no-print fixed inset-0 z-50 bg-slate-900/70 flex items-center justify-center p-4">
           <form
             onSubmit={handleAddManualSubmit}
             className="bg-white rounded-[2rem] max-w-3xl w-full p-6 shadow-2xl border-2 border-rose-200 flex flex-col max-h-[90vh]"
@@ -1580,7 +1581,7 @@ export const PortalAlumniTab: React.FC<Props> = ({
 
       {/* MODAL: KONFIRMASI HAPUS */}
       {deleteTarget && isAdmin && (
-        <div className="no-print fixed inset-0 z-[70] bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="no-print fixed inset-0 z-[70] bg-slate-900/70 flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border-2 border-rose-200 space-y-4">
             <div className="flex items-center gap-3">
               <div className="w-11 h-11 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center shrink-0">
@@ -1616,7 +1617,7 @@ export const PortalAlumniTab: React.FC<Props> = ({
 
       {/* MODAL: BUKU INDUK DIGITAL ALUMNI (4 TAB) */}
       {selectedAlumni && (
-        <div className="no-print fixed inset-0 z-50 bg-slate-900/75 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4">
+        <div className="no-print fixed inset-0 z-50 bg-slate-900/75 flex items-center justify-center p-2 sm:p-4">
           <div className="bg-white rounded-[2rem] max-w-6xl w-full shadow-2xl border-2 border-rose-200 flex flex-col max-h-[94vh] overflow-hidden">
             {/* Profile Header */}
             <div className="bg-gradient-to-r from-rose-600 via-rose-700 to-red-600 text-white p-5 sm:p-6 shrink-0">
@@ -2468,7 +2469,7 @@ export const PortalAlumniTab: React.FC<Props> = ({
 
       {/* MODAL: INPUT / EDIT URL DOKUMEN */}
       {docEditTarget && isAdmin && (
-        <div className="no-print fixed inset-0 z-[60] bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="no-print fixed inset-0 z-[60] bg-slate-900/70 flex items-center justify-center p-4">
           <form
             onSubmit={handleSaveDocUrl}
             className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl border-2 border-indigo-200 space-y-4"
@@ -2522,7 +2523,7 @@ export const PortalAlumniTab: React.FC<Props> = ({
 
       {/* MODAL: PRATINJAU DOKUMEN */}
       {previewDoc && (
-        <div className="no-print fixed inset-0 z-[65] bg-slate-900/80 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6">
+        <div className="no-print fixed inset-0 z-[65] bg-slate-900/80 flex items-center justify-center p-3 sm:p-6">
           <div className="bg-white rounded-3xl max-w-5xl w-full h-[88vh] shadow-2xl border-2 border-slate-200 flex flex-col overflow-hidden">
             <div className="px-5 py-3.5 bg-slate-900 text-white flex items-center justify-between gap-3 shrink-0">
               <div className="min-w-0">

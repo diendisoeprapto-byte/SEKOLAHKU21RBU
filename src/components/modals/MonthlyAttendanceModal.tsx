@@ -56,7 +56,7 @@ export const MonthlyAttendanceModal: React.FC<Props> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-[920] bg-slate-900/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6">
+    <div className="fixed inset-0 z-[920] bg-slate-900/75 flex items-center justify-center p-3 sm:p-6">
       <div className="bg-white max-w-[96vw] w-full max-h-[92vh] rounded-3xl shadow-2xl border-2 border-sky-200 flex flex-col overflow-hidden">
         <div className="px-6 py-4 bg-gradient-to-r from-sky-600 via-sky-700 to-indigo-700 text-white flex flex-wrap items-center justify-between gap-3">
           <div>

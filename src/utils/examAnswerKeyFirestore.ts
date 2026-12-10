@@ -81,24 +81,25 @@ function stripUndefinedDeep<T>(value: T): T {
   return value;
 }
 
-export function cleanTenantId(raw?: string | null, fallback: string = '20105060'): string {
+export function cleanTenantId(raw?: string | null, fallback: string = '20100673'): string {
   const cleaned = String(raw || '')
     .trim()
     .replace(/[^a-zA-Z0-9_-]+/g, '_')
     .replace(/^_+|_+$/g, '')
     .slice(0, 120);
-  return cleaned || fallback;
+  if (!cleaned || cleaned === '20100789' || cleaned === '20105060') return fallback;
+  return cleaned;
 }
 
 export function getActiveSchoolNpsn(overrideNpsn?: string | null): string {
   if (overrideNpsn && overrideNpsn.trim()) {
-    return cleanTenantId(overrideNpsn, '20105060');
+    return cleanTenantId(overrideNpsn, '20100673');
   }
   try {
     const profile = getStoredProfile();
-    return cleanTenantId(profile?.npsn, '20105060');
+    return cleanTenantId(profile?.npsn, '20100673');
   } catch {
-    return '20105060';
+    return '20100673';
   }
 }
 

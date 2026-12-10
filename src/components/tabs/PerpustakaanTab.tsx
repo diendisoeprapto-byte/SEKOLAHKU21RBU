@@ -48,6 +48,8 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
+  limit,
   onSnapshot,
   increment,
   serverTimestamp,
@@ -73,7 +75,19 @@ import {
   SchoolProfile,
   Student,
 } from '../../types';
-import { db, guardReadOnlyFirestore, handleFirestoreError, isCurrentSessionReadOnly, OperationType } from '../../utils/firebase';
+import {
+  db,
+  formatFirestoreErrorSummary,
+  guardReadOnlyFirestore,
+  isCurrentSessionReadOnly,
+  logFirestoreError,
+  OperationType,
+  resolveTenantNpsn,
+  tenantCollection,
+  tenantDoc,
+} from '../../utils/firebase';
+import { useDebouncedValue } from '../../hooks/useDebouncedValue';
+import { formatNomorKepegawaian } from '../../utils/teacherSync';
 import { mapFirestorePermissionError, sanitizeInput } from '../../utils/sanitize';
 import { CLASSES_LIST } from '../../utils/storage';
 import { getLocalTodayStr, formatTanggalIndo } from '../../utils/dateUtils';
@@ -144,7 +158,7 @@ interface BookCoverImageProps {
   kategori: PerpustakaanKategori;
 }
 
-const BookCoverImage: React.FC<BookCoverImageProps> = ({ src, fileUrl, title, kategori }) => {
+const BookCoverImage: React.FC<BookCoverImageProps> = React.memo(({ src, fileUrl, title, kategori }) => {
   const [hasError, setHasError] = useState(false);
   const resolvedSrc = useMemo(() => resolveBookCoverUrl(src, fileUrl), [src, fileUrl]);
 
@@ -198,7 +212,204 @@ const BookCoverImage: React.FC<BookCoverImageProps> = ({ src, fileUrl, title, ka
       className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
     />
   );
-};
+});
+
+interface PerpustakaanBookCardProps {
+  book: PerpustakaanBook;
+  mode: 'minimalis' | 'kartu';
+  isStaff: boolean;
+  activeLoanCount: number;
+  latestLoan?: PeminjamanPerpustakaanItem;
+  onOpenPreview: (book: PerpustakaanBook) => void;
+  onOpenReader: (book: PerpustakaanBook) => void;
+  onOpenEdit: (book: PerpustakaanBook) => void;
+  onOpenDelete: (book: PerpustakaanBook) => void;
+  onOpenCheckout: (book: PerpustakaanBook) => void;
+  onMarkReturned: (loan: PeminjamanPerpustakaanItem) => void;
+}
+
+const PerpustakaanBookCard = React.memo<PerpustakaanBookCardProps>(
+  ({
+    book,
+    mode,
+    isStaff,
+    activeLoanCount,
+    latestLoan,
+    onOpenPreview,
+    onOpenReader,
+    onOpenEdit,
+    onOpenDelete,
+    onOpenCheckout,
+    onMarkReturned,
+  }) => {
+    const isCheckedOut = activeLoanCount > 0;
+    const isMinimal = mode === 'minimalis';
+
+    return (
+      <article className="group bg-white rounded-2xl border border-slate-200/85 hover:border-rose-300 shadow-2xs hover:shadow-md transition-all overflow-hidden flex flex-col justify-between">
+        <div>
+          <div
+            onClick={() => onOpenPreview(book)}
+            className={`relative bg-slate-50/90 border-b border-slate-100 flex items-center justify-center cursor-pointer ${
+              isMinimal ? 'p-2.5' : 'pt-5 pb-4 px-8'
+            }`}
+            title="Klik untuk preview buku"
+          >
+            <div
+              className={`relative w-full aspect-[3/4] rounded-lg overflow-hidden shadow-sm border border-slate-200/80 bg-white ${
+                isMinimal ? 'max-w-[116px]' : 'max-w-[144px] shadow-md'
+              }`}
+            >
+              <BookCoverImage
+                src={book.cover_url}
+                fileUrl={book.file_url}
+                title={book.judul}
+                kategori={book.kategori}
+              />
+              <div className="absolute inset-0 bg-slate-950/0 group-hover:bg-slate-950/25 transition-colors flex items-end justify-center p-1.5">
+                <span className="opacity-0 group-hover:opacity-100 transition-opacity px-2 py-0.5 rounded-lg bg-white/95 text-slate-900 text-[10px] font-bold shadow-xs inline-flex items-center gap-1">
+                  <Eye className="w-3 h-3 text-rose-600" />
+                  <span>Preview</span>
+                </span>
+              </div>
+            </div>
+
+            {isStaff && (
+              <div
+                className={`absolute flex items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity ${
+                  isMinimal ? 'top-1.5 right-1.5' : 'top-2.5 right-2.5'
+                }`}
+                onClick={(e) => e.stopPropagation()}
+              >
+                <button
+                  type="button"
+                  onClick={() => onOpenEdit(book)}
+                  title="Edit Buku"
+                  className="w-6 h-6 rounded-lg bg-white/95 hover:bg-sky-600 text-slate-600 hover:text-white flex items-center justify-center shadow-xs cursor-pointer transition"
+                >
+                  <Pencil className="w-3 h-3" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenDelete(book)}
+                  title="Hapus Buku"
+                  className="w-6 h-6 rounded-lg bg-white/95 hover:bg-rose-600 text-slate-600 hover:text-white flex items-center justify-center shadow-xs cursor-pointer transition"
+                >
+                  <Trash2 className="w-3 h-3" />
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className={isMinimal ? 'p-2.5 space-y-1' : 'p-4 space-y-1.5'}>
+            <div
+              className={`flex items-center gap-1 font-medium text-slate-500 truncate ${
+                isMinimal ? 'text-[10px]' : 'text-[11px] gap-1.5'
+              }`}
+            >
+              <span className="font-semibold text-rose-700 truncate">{book.kategori}</span>
+              <span aria-hidden="true">·</span>
+              <span className="shrink-0">
+                {book.kelas === 'Semua' ? 'Semua Kelas' : `Kelas ${book.kelas}`}
+              </span>
+            </div>
+
+            <h3
+              onClick={() => onOpenPreview(book)}
+              title={book.judul}
+              className={`font-display font-bold text-slate-900 leading-snug line-clamp-2 cursor-pointer group-hover:text-rose-700 transition-colors ${
+                isMinimal ? 'text-xs min-h-[2rem]' : 'text-sm'
+              }`}
+            >
+              {book.judul}
+            </h3>
+
+            <div
+              className={`text-slate-500 flex items-center gap-1 truncate ${
+                isMinimal ? 'text-[10px]' : 'text-[11px] gap-1.5'
+              }`}
+            >
+              <span className="truncate">{book.penulis}</span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums shrink-0">{book.dibaca_count}x</span>
+            </div>
+
+            <div
+              className={`pt-0.5 flex items-center justify-between gap-1.5 ${
+                isMinimal ? 'text-[10px]' : 'pt-1 text-[11px]'
+              }`}
+            >
+              {isCheckedOut ? (
+                <span className="inline-flex items-center gap-1 font-semibold text-amber-700 truncate">
+                  <Clock className="w-3 h-3 shrink-0" />
+                  <span className="truncate">
+                    Dipinjam ({activeLoanCount})
+                    {!isMinimal && latestLoan?.nama_siswa ? ` · ${latestLoan.nama_siswa}` : ''}
+                  </span>
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 font-semibold text-emerald-700">
+                  <CheckCircle2 className="w-3 h-3 shrink-0" />
+                  <span>Tersedia</span>
+                </span>
+              )}
+
+              {!isMinimal && isStaff && isCheckedOut && latestLoan && (
+                <button
+                  type="button"
+                  onClick={() => onMarkReturned(latestLoan)}
+                  className="text-[10px] font-bold text-emerald-700 hover:underline shrink-0 cursor-pointer"
+                >
+                  Tandai Kembali
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <div
+          className={`border-t border-slate-100 flex items-center gap-1.5 ${
+            isMinimal ? 'px-2.5 py-2' : 'px-4 py-3'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => onOpenReader(book)}
+            className={`flex-1 rounded-xl bg-slate-900 hover:bg-rose-600 text-white font-display font-bold flex items-center justify-center gap-1 cursor-pointer transition whitespace-nowrap ${
+              isMinimal ? 'py-1.5 px-2 text-[11px]' : 'py-2 px-3 text-xs gap-1.5'
+            }`}
+          >
+            <BookOpen className="w-3 h-3 shrink-0" />
+            <span>{isMinimal ? 'Baca' : 'Baca Buku'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onOpenPreview(book)}
+            className={`rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-display font-bold flex items-center justify-center cursor-pointer transition whitespace-nowrap ${
+              isMinimal ? 'w-7 h-7 p-0' : 'py-2 px-3 text-xs gap-1'
+            }`}
+            title="Lihat preview sampul & isi buku"
+          >
+            <Eye className="w-3.5 h-3.5 text-rose-600" />
+            {!isMinimal && <span>Preview</span>}
+          </button>
+          {isStaff && (
+            <button
+              type="button"
+              onClick={() => onOpenCheckout(book)}
+              className={`rounded-xl border border-sky-200 bg-sky-50 hover:bg-sky-600 text-sky-700 hover:text-white flex items-center justify-center cursor-pointer transition shrink-0 ${
+                isMinimal ? 'w-7 h-7' : 'w-8 h-8'
+              }`}
+              title="Pinjamkan (Scan Barcode)"
+            >
+              <QrCode className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+      </article>
+    );
+  }
+);
 
 export const PerpustakaanTab: React.FC<Props> = ({
   activeUser,
@@ -217,11 +428,14 @@ export const PerpustakaanTab: React.FC<Props> = ({
   // Firestore collections state
   const [books, setBooks] = useState<PerpustakaanBook[]>([]);
   const [booksLoaded, setBooksLoaded] = useState(false);
+  const [firestoreError, setFirestoreError] = useState<string | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
   const [literacyLogs, setLiteracyLogs] = useState<LogLiterasiItem[]>([]);
   const [loans, setLoans] = useState<PeminjamanPerpustakaanItem[]>([]);
 
   // Catalog filters & view/pagination preferences
   const [searchQuery, setSearchQuery] = useState('');
+  const debouncedSearchQuery = useDebouncedValue(searchQuery, 300);
   const [filterKelas, setFilterKelas] = useState<string>('Semua');
   const [filterKategori, setFilterKategori] = useState<string>('Semua');
   const [catalogViewMode, setCatalogViewMode] = useState<'minimalis' | 'kartu'>(() => {
@@ -259,6 +473,7 @@ export const PerpustakaanTab: React.FC<Props> = ({
 
   // Dedicated Pencarian Koleksi sub-tab states
   const [searchTabQuery, setSearchTabQuery] = useState('');
+  const debouncedSearchTabQuery = useDebouncedValue(searchTabQuery, 300);
   const [searchTabKelas, setSearchTabKelas] = useState<string>('Semua');
   const [searchTabKategori, setSearchTabKategori] = useState<string>('Semua');
   const [searchTabSumber, setSearchTabSumber] = useState<string>('Semua');
@@ -323,6 +538,7 @@ export const PerpustakaanTab: React.FC<Props> = ({
   const [isSavingLoan, setIsSavingLoan] = useState(false);
   const [loanStatusFilter, setLoanStatusFilter] = useState<'ALL' | 'Dipinjam' | 'Dikembalikan'>('ALL');
   const [loanSearchQuery, setLoanSearchQuery] = useState('');
+  const debouncedLoanSearchQuery = useDebouncedValue(loanSearchQuery, 300);
   const [loanToDelete, setLoanToDelete] = useState<PeminjamanPerpustakaanItem | null>(null);
 
   // Barcode Checkout Modal State (linking student's attendance/library barcode to a specific book ID)
@@ -352,58 +568,98 @@ export const PerpustakaanTab: React.FC<Props> = ({
   const cardCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const printCardCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  // Subscribe to Firestore collections
+  // Subscribe to Firestore collections (scoped to schools/{npsn}/... with legacy fallback & limit)
   useEffect(() => {
-    const qBooks = query(collection(db, 'perpustakaan'), orderBy('createdAt', 'desc'));
+    const npsn = resolveTenantNpsn(profile?.npsn);
+    setFirestoreError(null);
+    let checkedLegacyBooks = false;
+    let checkedLegacyLogs = false;
+    let checkedLegacyPinjaman = false;
+    let checkedLegacyPeminjaman = false;
+
+    const mapBookDoc = (d: any): PerpustakaanBook => {
+      const data = d.data() as any;
+      return {
+        id: d.id,
+        judul: data.judul || '',
+        penulis: data.penulis || '-',
+        kategori: data.kategori || 'Buku Pelajaran',
+        kelas: data.kelas || 'Semua',
+        cover_url: data.cover_url || '',
+        file_url: data.file_url || '',
+        sumber: data.sumber || 'Perpustakaan Digital',
+        dibaca_count: typeof data.dibaca_count === 'number' ? data.dibaca_count : 0,
+        createdAt: data.createdAt,
+      };
+    };
+
+    const qBooks = query(tenantCollection('perpustakaan', npsn), limit(60));
     const unsubBooks = onSnapshot(
       qBooks,
       (snap) => {
-        const items: PerpustakaanBook[] = snap.docs.map((d) => {
-          const data = d.data() as any;
-          return {
-            id: d.id,
-            judul: data.judul || '',
-            penulis: data.penulis || '-',
-            kategori: data.kategori || 'Buku Pelajaran',
-            kelas: data.kelas || 'Semua',
-            cover_url: data.cover_url || '',
-            file_url: data.file_url || '',
-            sumber: data.sumber || 'Perpustakaan Digital',
-            dibaca_count: typeof data.dibaca_count === 'number' ? data.dibaca_count : 0,
-            createdAt: data.createdAt,
-          };
+        const items: PerpustakaanBook[] = snap.docs.map(mapBookDoc);
+        if (items.length === 0 && !checkedLegacyBooks && !snap.metadata?.fromCache) {
+          checkedLegacyBooks = true;
+          void getDocs(query(collection(db, 'perpustakaan'), orderBy('createdAt', 'desc'), limit(60)))
+            .catch(() => getDocs(query(collection(db, 'perpustakaan'), limit(60))))
+            .then((legacySnap) => {
+              const legacyItems = legacySnap.docs.map(mapBookDoc);
+              setBooks(legacyItems);
+              setBooksLoaded(true);
+            })
+            .catch(() => {
+              setBooks([]);
+              setBooksLoaded(true);
+            });
+          return;
+        }
+        items.sort((a: any, b: any) => {
+          const ta = a.createdAt?.toMillis ? a.createdAt.toMillis() : new Date(a.createdAt || 0).getTime() || 0;
+          const tb = b.createdAt?.toMillis ? b.createdAt.toMillis() : new Date(b.createdAt || 0).getTime() || 0;
+          return tb - ta;
         });
         setBooks(items);
         setBooksLoaded(true);
       },
       (err) => {
         setBooksLoaded(true);
-        handleFirestoreError(err, OperationType.LIST, 'perpustakaan');
+        const summary = formatFirestoreErrorSummary(err);
+        setFirestoreError(`Gagal memuat katalog perpustakaan (${summary}).`);
+        logFirestoreError(err, OperationType.LIST, `schools/${npsn}/perpustakaan`);
       }
     );
 
+    const mapLogDoc = (d: any): LogLiterasiItem => {
+      const data = d.data() as any;
+      return {
+        id: d.id,
+        nisn: data.nisn || '',
+        nama_siswa: data.nama_siswa || '',
+        kelas: data.kelas || '',
+        buku_id: data.buku_id || '',
+        judul_buku: data.judul_buku || '',
+        kategori_buku: data.kategori_buku || '',
+        waktu_baca: data.waktu_baca,
+        tanggal: data.tanggal || '',
+        bulan_tahun: data.bulan_tahun || '',
+      };
+    };
+
     const unsubLogs = onSnapshot(
-      collection(db, 'log_literasi'),
+      query(tenantCollection('log_literasi', npsn), limit(60)),
       (snap) => {
-        const items: LogLiterasiItem[] = snap.docs.map((d) => {
-          const data = d.data() as any;
-          return {
-            id: d.id,
-            nisn: data.nisn || '',
-            nama_siswa: data.nama_siswa || '',
-            kelas: data.kelas || '',
-            buku_id: data.buku_id || '',
-            judul_buku: data.judul_buku || '',
-            kategori_buku: data.kategori_buku || '',
-            waktu_baca: data.waktu_baca,
-            tanggal: data.tanggal || '',
-            bulan_tahun: data.bulan_tahun || '',
-          };
-        });
+        const items: LogLiterasiItem[] = snap.docs.map(mapLogDoc);
+        if (items.length === 0 && !checkedLegacyLogs && !snap.metadata?.fromCache) {
+          checkedLegacyLogs = true;
+          void getDocs(query(collection(db, 'log_literasi'), limit(60)))
+            .then((legacySnap) => setLiteracyLogs(legacySnap.docs.map(mapLogDoc)))
+            .catch(() => setLiteracyLogs([]));
+          return;
+        }
         setLiteracyLogs(items);
       },
       (err) => {
-        handleFirestoreError(err, OperationType.LIST, 'log_literasi');
+        logFirestoreError(err, OperationType.LIST, `schools/${npsn}/log_literasi`);
       }
     );
 
@@ -445,24 +701,44 @@ export const PerpustakaanTab: React.FC<Props> = ({
     };
 
     const unsubPinjaman = onSnapshot(
-      collection(db, 'pinjaman'),
+      query(tenantCollection('pinjaman', npsn), limit(60)),
       (snap) => {
         pinjamanDocs = snap.docs.map((d) => mapLoanDoc(d, 'pinjaman'));
+        if (pinjamanDocs.length === 0 && !checkedLegacyPinjaman && !snap.metadata?.fromCache) {
+          checkedLegacyPinjaman = true;
+          void getDocs(query(collection(db, 'pinjaman'), limit(60)))
+            .then((legacySnap) => {
+              pinjamanDocs = legacySnap.docs.map((d) => mapLoanDoc(d, 'pinjaman'));
+              mergeAndSortLoans();
+            })
+            .catch(() => mergeAndSortLoans());
+          return;
+        }
         mergeAndSortLoans();
       },
       (err) => {
-        handleFirestoreError(err, OperationType.LIST, 'pinjaman');
+        logFirestoreError(err, OperationType.LIST, `schools/${npsn}/pinjaman`);
       }
     );
 
     const unsubLegacyLoans = onSnapshot(
-      collection(db, 'peminjaman_perpustakaan'),
+      query(tenantCollection('peminjaman_perpustakaan', npsn), limit(60)),
       (snap) => {
         legacyDocs = snap.docs.map((d) => mapLoanDoc(d, 'peminjaman_perpustakaan'));
+        if (legacyDocs.length === 0 && !checkedLegacyPeminjaman && !snap.metadata?.fromCache) {
+          checkedLegacyPeminjaman = true;
+          void getDocs(query(collection(db, 'peminjaman_perpustakaan'), limit(60)))
+            .then((legacySnap) => {
+              legacyDocs = legacySnap.docs.map((d) => mapLoanDoc(d, 'peminjaman_perpustakaan'));
+              mergeAndSortLoans();
+            })
+            .catch(() => mergeAndSortLoans());
+          return;
+        }
         mergeAndSortLoans();
       },
       (err) => {
-        handleFirestoreError(err, OperationType.LIST, 'peminjaman_perpustakaan');
+        logFirestoreError(err, OperationType.LIST, `schools/${npsn}/peminjaman_perpustakaan`);
       }
     );
 
@@ -472,7 +748,7 @@ export const PerpustakaanTab: React.FC<Props> = ({
       unsubPinjaman();
       unsubLegacyLoans();
     };
-  }, []);
+  }, [profile?.npsn, retryNonce]);
 
   // Auto-select logged-in student for Sirkulasi tab
   useEffect(() => {
@@ -645,9 +921,9 @@ export const PerpustakaanTab: React.FC<Props> = ({
     }
   };
 
-  // Filtered Catalog Books
+  // Filtered Catalog Books (using 300ms debounced search)
   const filteredBooks = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = debouncedSearchQuery.trim().toLowerCase();
     return books.filter((b) => {
       const matchQuery =
         !q ||
@@ -661,7 +937,7 @@ export const PerpustakaanTab: React.FC<Props> = ({
       const matchKategori = filterKategori === 'Semua' || b.kategori === filterKategori;
       return matchQuery && matchKelas && matchKategori;
     });
-  }, [books, searchQuery, filterKelas, filterKategori]);
+  }, [books, debouncedSearchQuery, filterKelas, filterKategori]);
 
   const availableSources = useMemo(() => {
     const set = new Set<string>();
@@ -672,7 +948,7 @@ export const PerpustakaanTab: React.FC<Props> = ({
   }, [books]);
 
   const searchTabMatchedBooks = useMemo(() => {
-    const q = searchTabQuery.trim().toLowerCase();
+    const q = debouncedSearchTabQuery.trim().toLowerCase();
     return books.filter((b) => {
       const matchQuery =
         !q ||
@@ -687,10 +963,10 @@ export const PerpustakaanTab: React.FC<Props> = ({
       const matchSumber = searchTabSumber === 'Semua' || b.sumber === searchTabSumber;
       return matchQuery && matchKelas && matchKategori && matchSumber;
     });
-  }, [books, searchTabQuery, searchTabKelas, searchTabKategori, searchTabSumber]);
+  }, [books, debouncedSearchTabQuery, searchTabKelas, searchTabKategori, searchTabSumber]);
 
   const searchTabMatchedPortals = useMemo(() => {
-    const q = searchTabQuery.trim().toLowerCase();
+    const q = debouncedSearchTabQuery.trim().toLowerCase();
     if (!q) return OFFICIAL_LIBRARY_PORTALS;
     return OFFICIAL_LIBRARY_PORTALS.filter(
       (p) =>
@@ -698,10 +974,10 @@ export const PerpustakaanTab: React.FC<Props> = ({
         p.subtitle.toLowerCase().includes(q) ||
         p.url.toLowerCase().includes(q)
     );
-  }, [searchTabQuery]);
+  }, [debouncedSearchTabQuery]);
 
   const searchTabMatchedLoans = useMemo(() => {
-    const q = searchTabQuery.trim().toLowerCase();
+    const q = debouncedSearchTabQuery.trim().toLowerCase();
     if (!q) return loans.slice(0, 8);
     return loans.filter((l) => {
       if (isStudent && currentStudentRecord) {
@@ -719,7 +995,7 @@ export const PerpustakaanTab: React.FC<Props> = ({
         l.nisn.toLowerCase().includes(q)
       );
     });
-  }, [loans, searchTabQuery, isStudent, currentStudentRecord]);
+  }, [loans, debouncedSearchTabQuery, isStudent, currentStudentRecord]);
 
   // Available months & classes for Leaderboard filters
   const availableMonths = useMemo(() => {
@@ -819,14 +1095,21 @@ export const PerpustakaanTab: React.FC<Props> = ({
   // Open Book in Modal Reader + increment dibaca_count + duplicate-safe log_literasi
   const handleOpenBookReader = async (book: PerpustakaanBook) => {
     setReadingBook(book);
+    const npsn = resolveTenantNpsn(profile?.npsn);
 
     if (!isCurrentSessionReadOnly()) {
       try {
-        await updateDoc(doc(db, 'perpustakaan', book.id), {
+        await updateDoc(tenantDoc('perpustakaan', book.id, npsn), {
           dibaca_count: increment(1),
         });
-      } catch (err) {
-        console.warn('Gagal memperbarui hitungan baca:', err);
+      } catch {
+        try {
+          await updateDoc(doc(db, 'perpustakaan', book.id), {
+            dibaca_count: increment(1),
+          });
+        } catch (err) {
+          console.warn('Gagal memperbarui hitungan baca:', err);
+        }
       }
     }
 
@@ -842,7 +1125,7 @@ export const PerpustakaanTab: React.FC<Props> = ({
       const logDocId = `${todayStr}_${studentNisn}_${safeBookId}`;
 
       try {
-        const logRef = doc(db, 'log_literasi', logDocId);
+        const logRef = tenantDoc('log_literasi', logDocId, npsn);
         const existing = await getDoc(logRef);
         if (!existing.exists()) {
           await setDoc(logRef, {
@@ -869,9 +1152,10 @@ export const PerpustakaanTab: React.FC<Props> = ({
     if (!isStaff || isSeeding) return;
     setIsSeeding(true);
     try {
+      const npsn = resolveTenantNpsn(profile?.npsn);
       const batch = writeBatch(db);
       SEED_LIBRARY_BOOKS.forEach((book) => {
-        const ref = doc(collection(db, 'perpustakaan'));
+        const ref = doc(tenantCollection('perpustakaan', npsn));
         batch.set(ref, {
           ...book,
           dibaca_count: 0,
@@ -949,11 +1233,12 @@ export const PerpustakaanTab: React.FC<Props> = ({
         file_url: sanitizeInput(formFileUrl, 1000),
       };
 
+      const npsn = resolveTenantNpsn(profile?.npsn);
       if (editingBookId) {
-        await updateDoc(doc(db, 'perpustakaan', editingBookId), payload);
+        await updateDoc(tenantDoc('perpustakaan', editingBookId, npsn), payload);
         showToast(`Buku "${payload.judul}" berhasil diperbarui.`, 'success');
       } else {
-        await addDoc(collection(db, 'perpustakaan'), {
+        await addDoc(tenantCollection('perpustakaan', npsn), {
           ...payload,
           dibaca_count: 0,
           createdAt: serverTimestamp(),
@@ -973,7 +1258,9 @@ export const PerpustakaanTab: React.FC<Props> = ({
     if (!bookToDelete || isDeletingBook) return;
     setIsDeletingBook(true);
     try {
-      await deleteDoc(doc(db, 'perpustakaan', bookToDelete.id));
+      const npsn = resolveTenantNpsn(profile?.npsn);
+      await deleteDoc(tenantDoc('perpustakaan', bookToDelete.id, npsn));
+      await deleteDoc(doc(db, 'perpustakaan', bookToDelete.id)).catch(() => {});
       showToast(`Buku "${bookToDelete.judul}" telah dihapus.`, 'success');
       setBookToDelete(null);
     } catch (err: any) {
@@ -1014,12 +1301,13 @@ export const PerpustakaanTab: React.FC<Props> = ({
     if (!csvPreview || csvPreview.validBooks.length === 0 || isImportingCsv) return;
     setIsImportingCsv(true);
     try {
+      const npsn = resolveTenantNpsn(profile?.npsn);
       const items = csvPreview.validBooks;
       for (let i = 0; i < items.length; i += 400) {
         const chunk = items.slice(i, i + 400);
         const batch = writeBatch(db);
         chunk.forEach((book) => {
-          const ref = doc(collection(db, 'perpustakaan'));
+          const ref = doc(tenantCollection('perpustakaan', npsn));
           batch.set(ref, {
             ...book,
             dibaca_count: 0,
@@ -1155,7 +1443,8 @@ export const PerpustakaanTab: React.FC<Props> = ({
       createdAt: serverTimestamp(),
     };
 
-    const docRef = await addDoc(collection(db, 'pinjaman'), payload);
+    const npsn = resolveTenantNpsn(profile?.npsn);
+    const docRef = await addDoc(tenantCollection('pinjaman', npsn), payload);
     return {
       ...payload,
       id: docRef.id,
@@ -1366,11 +1655,17 @@ export const PerpustakaanTab: React.FC<Props> = ({
   const handleMarkReturned = async (loan: PeminjamanPerpustakaanItem) => {
     guardReadOnlyFirestore('Tandai Pengembalian Buku');
     const colName = loan.sourceCollection || 'pinjaman';
+    const npsn = resolveTenantNpsn(profile?.npsn);
+    const updatePayload = {
+      status: 'Dikembalikan',
+      tanggal_dikembalikan: getLocalTodayStr(),
+    };
     try {
-      await updateDoc(doc(db, colName, loan.id), {
-        status: 'Dikembalikan',
-        tanggal_dikembalikan: getLocalTodayStr(),
-      });
+      try {
+        await updateDoc(tenantDoc(colName, loan.id, npsn), updatePayload);
+      } catch {
+        await updateDoc(doc(db, colName, loan.id), updatePayload);
+      }
       showToast(`Buku "${loan.judul_buku}" ditandai sudah dikembalikan.`, 'success');
     } catch (err: any) {
       showToast(`Gagal memperbarui status kembali: ${err?.message || 'Kendala Firestore'}`, 'error');
@@ -1381,8 +1676,10 @@ export const PerpustakaanTab: React.FC<Props> = ({
     guardReadOnlyFirestore('Hapus Catatan Peminjaman');
     if (!loanToDelete) return;
     const colName = loanToDelete.sourceCollection || 'pinjaman';
+    const npsn = resolveTenantNpsn(profile?.npsn);
     try {
-      await deleteDoc(doc(db, colName, loanToDelete.id));
+      await deleteDoc(tenantDoc(colName, loanToDelete.id, npsn)).catch(() => {});
+      await deleteDoc(doc(db, colName, loanToDelete.id)).catch(() => {});
       showToast('Catatan peminjaman berhasil dihapus.', 'success');
       setLoanToDelete(null);
     } catch (err: any) {
@@ -1392,7 +1689,7 @@ export const PerpustakaanTab: React.FC<Props> = ({
 
   // Filtered loans table
   const visibleLoans = useMemo(() => {
-    const q = loanSearchQuery.trim().toLowerCase();
+    const q = debouncedLoanSearchQuery.trim().toLowerCase();
     return loans.filter((loan) => {
       if (isStudent && currentStudentRecord) {
         const matchesMe =
@@ -1410,7 +1707,7 @@ export const PerpustakaanTab: React.FC<Props> = ({
         loan.nisn.toLowerCase().includes(q);
       return matchStatus && matchSearch;
     });
-  }, [loans, isStudent, currentStudentRecord, loanStatusFilter, loanSearchQuery]);
+  }, [loans, isStudent, currentStudentRecord, loanStatusFilter, debouncedLoanSearchQuery]);
 
   const activeLoansForSelectedStudent = useMemo(() => {
     if (!activeBorrowStudent) return [];
@@ -1448,178 +1745,21 @@ export const PerpustakaanTab: React.FC<Props> = ({
     mode: 'minimalis' | 'kartu' = catalogViewMode
   ) => {
     const activeBookLoans = activeLoansByBookId.get(book.id) || [];
-    const isCheckedOut = activeBookLoans.length > 0;
-    const latestLoan = activeBookLoans[0];
-    const isMinimal = mode === 'minimalis';
-
     return (
-      <article
+      <PerpustakaanBookCard
         key={book.id}
-        className="group bg-white rounded-2xl border border-slate-200/85 hover:border-rose-300 shadow-2xs hover:shadow-md transition-all overflow-hidden flex flex-col justify-between"
-      >
-        <div>
-          {/* Book Cover Preview Stage (Portrait 3:4 framed on clean neutral stage) */}
-          <div
-            onClick={() => openBookPreviewModal(book)}
-            className={`relative bg-slate-50/90 border-b border-slate-100 flex items-center justify-center cursor-pointer ${
-              isMinimal ? 'p-2.5' : 'pt-5 pb-4 px-8'
-            }`}
-            title="Klik untuk preview buku"
-          >
-            <div
-              className={`relative w-full aspect-[3/4] rounded-lg overflow-hidden shadow-sm border border-slate-200/80 bg-white ${
-                isMinimal ? 'max-w-[116px]' : 'max-w-[144px] shadow-md'
-              }`}
-            >
-              <BookCoverImage
-                src={book.cover_url}
-                fileUrl={book.file_url}
-                title={book.judul}
-                kategori={book.kategori}
-              />
-              <div className="absolute inset-0 bg-slate-950/0 group-hover:bg-slate-950/25 transition-colors flex items-end justify-center p-1.5">
-                <span className="opacity-0 group-hover:opacity-100 transition-opacity px-2 py-0.5 rounded-lg bg-white/95 text-slate-900 text-[10px] font-bold shadow-xs inline-flex items-center gap-1">
-                  <Eye className="w-3 h-3 text-rose-600" />
-                  <span>Preview</span>
-                </span>
-              </div>
-            </div>
-
-            {isStaff && (
-              <div
-                className={`absolute flex items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity ${
-                  isMinimal ? 'top-1.5 right-1.5' : 'top-2.5 right-2.5'
-                }`}
-                onClick={(e) => e.stopPropagation()}
-              >
-                <button
-                  type="button"
-                  onClick={() => openEditBookModal(book)}
-                  title="Edit Buku"
-                  className="w-6 h-6 rounded-lg bg-white/95 hover:bg-sky-600 text-slate-600 hover:text-white flex items-center justify-center shadow-xs cursor-pointer transition"
-                >
-                  <Pencil className="w-3 h-3" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setBookToDelete(book)}
-                  title="Hapus Buku"
-                  className="w-6 h-6 rounded-lg bg-white/95 hover:bg-rose-600 text-slate-600 hover:text-white flex items-center justify-center shadow-xs cursor-pointer transition"
-                >
-                  <Trash2 className="w-3 h-3" />
-                </button>
-              </div>
-            )}
-          </div>
-
-          {/* Minimalist Typography Body (Zero-Pill) */}
-          <div className={isMinimal ? 'p-2.5 space-y-1' : 'p-4 space-y-1.5'}>
-            <div
-              className={`flex items-center gap-1 font-medium text-slate-500 truncate ${
-                isMinimal ? 'text-[10px]' : 'text-[11px] gap-1.5'
-              }`}
-            >
-              <span className="font-semibold text-rose-700 truncate">{book.kategori}</span>
-              <span aria-hidden="true">·</span>
-              <span className="shrink-0">
-                {book.kelas === 'Semua' ? 'Semua Kelas' : `Kelas ${book.kelas}`}
-              </span>
-            </div>
-
-            <h3
-              onClick={() => openBookPreviewModal(book)}
-              title={book.judul}
-              className={`font-display font-bold text-slate-900 leading-snug line-clamp-2 cursor-pointer group-hover:text-rose-700 transition-colors ${
-                isMinimal ? 'text-xs min-h-[2rem]' : 'text-sm'
-              }`}
-            >
-              {book.judul}
-            </h3>
-
-            <div
-              className={`text-slate-500 flex items-center gap-1 truncate ${
-                isMinimal ? 'text-[10px]' : 'text-[11px] gap-1.5'
-              }`}
-            >
-              <span className="truncate">{book.penulis}</span>
-              <span aria-hidden="true">·</span>
-              <span className="font-mono tabular-nums shrink-0">{book.dibaca_count}x</span>
-            </div>
-
-            <div
-              className={`pt-0.5 flex items-center justify-between gap-1.5 ${
-                isMinimal ? 'text-[10px]' : 'pt-1 text-[11px]'
-              }`}
-            >
-              {isCheckedOut ? (
-                <span className="inline-flex items-center gap-1 font-semibold text-amber-700 truncate">
-                  <Clock className="w-3 h-3 shrink-0" />
-                  <span className="truncate">
-                    Dipinjam ({activeBookLoans.length})
-                    {!isMinimal && latestLoan?.nama_siswa ? ` · ${latestLoan.nama_siswa}` : ''}
-                  </span>
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1 font-semibold text-emerald-700">
-                  <CheckCircle2 className="w-3 h-3 shrink-0" />
-                  <span>Tersedia</span>
-                </span>
-              )}
-
-              {!isMinimal && isStaff && isCheckedOut && latestLoan && (
-                <button
-                  type="button"
-                  onClick={() => handleMarkReturned(latestLoan)}
-                  className="text-[10px] font-bold text-emerald-700 hover:underline shrink-0 cursor-pointer"
-                >
-                  Tandai Kembali
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-
-        {/* Minimal Single-Row Footer Actions */}
-        <div
-          className={`border-t border-slate-100 flex items-center gap-1.5 ${
-            isMinimal ? 'px-2.5 py-2' : 'px-4 py-3'
-          }`}
-        >
-          <button
-            type="button"
-            onClick={() => handleOpenBookReader(book)}
-            className={`flex-1 rounded-xl bg-slate-900 hover:bg-rose-600 text-white font-display font-bold flex items-center justify-center gap-1 cursor-pointer transition whitespace-nowrap ${
-              isMinimal ? 'py-1.5 px-2 text-[11px]' : 'py-2 px-3 text-xs gap-1.5'
-            }`}
-          >
-            <BookOpen className="w-3 h-3 shrink-0" />
-            <span>{isMinimal ? 'Baca' : 'Baca Buku'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => openBookPreviewModal(book)}
-            className={`rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-display font-bold flex items-center justify-center cursor-pointer transition whitespace-nowrap ${
-              isMinimal ? 'w-7 h-7 p-0' : 'py-2 px-3 text-xs gap-1'
-            }`}
-            title="Lihat preview sampul & isi buku"
-          >
-            <Eye className="w-3.5 h-3.5 text-rose-600" />
-            {!isMinimal && <span>Preview</span>}
-          </button>
-          {isStaff && (
-            <button
-              type="button"
-              onClick={() => openCheckoutScannerForBook(book)}
-              className={`rounded-xl border border-sky-200 bg-sky-50 hover:bg-sky-600 text-sky-700 hover:text-white flex items-center justify-center cursor-pointer transition shrink-0 ${
-                isMinimal ? 'w-7 h-7' : 'w-8 h-8'
-              }`}
-              title="Pinjamkan (Scan Barcode)"
-            >
-              <QrCode className="w-3.5 h-3.5" />
-            </button>
-          )}
-        </div>
-      </article>
+        book={book}
+        mode={mode}
+        isStaff={isStaff}
+        activeLoanCount={activeBookLoans.length}
+        latestLoan={activeBookLoans[0]}
+        onOpenPreview={openBookPreviewModal}
+        onOpenReader={handleOpenBookReader}
+        onOpenEdit={openEditBookModal}
+        onOpenDelete={setBookToDelete}
+        onOpenCheckout={openCheckoutScannerForBook}
+        onMarkReturned={handleMarkReturned}
+      />
     );
   };
 
@@ -1640,7 +1780,7 @@ export const PerpustakaanTab: React.FC<Props> = ({
       )}
 
       {/* ========================================================= */}
-      {/* SCREEN UI (no-print)                                       */}
+      {/* SCREEN UI (no-print) */}
       {/* ========================================================= */}
       <div className="no-print space-y-6">
         {/* Header & Sub-Tab Switcher */}
@@ -1769,7 +1909,7 @@ export const PerpustakaanTab: React.FC<Props> = ({
         </div>
 
         {/* ========================================================= */}
-        {/* SUB-TAB 1: KATALOG BUKU                                   */}
+        {/* SUB-TAB 1: KATALOG BUKU */}
         {/* ========================================================= */}
         {subTab === 'katalog' && (
           <div className="space-y-5">
@@ -1948,6 +2088,24 @@ export const PerpustakaanTab: React.FC<Props> = ({
               </div>
             </div>
 
+            {/* Firestore Error Retry Banner */}
+            {firestoreError && (
+              <div className="bg-rose-50 border border-rose-200 rounded-3xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-center gap-3 text-rose-900">
+                  <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0" />
+                  <span className="text-xs sm:text-sm font-bold">{firestoreError}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setRetryNonce((n) => n + 1)}
+                  className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold cursor-pointer transition shrink-0"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Coba Muat Ulang Firestore</span>
+                </button>
+              </div>
+            )}
+
             {/* Seeder Empty State or Book Grid */}
             {booksLoaded && books.length === 0 ? (
               <div className="bg-white rounded-3xl p-8 sm:p-10 border border-dashed border-rose-300 text-center space-y-4">
@@ -2080,7 +2238,7 @@ export const PerpustakaanTab: React.FC<Props> = ({
         )}
 
         {/* ========================================================= */}
-        {/* SUB-TAB 1B: PENCARIAN KOLEKSI PERPUSTAKAAN DIGITAL        */}
+        {/* SUB-TAB 1B: PENCARIAN KOLEKSI PERPUSTAKAAN DIGITAL */}
         {/* ========================================================= */}
         {subTab === 'pencarian' && (
           <div className="space-y-5">
@@ -2291,7 +2449,7 @@ export const PerpustakaanTab: React.FC<Props> = ({
         )}
 
         {/* ========================================================= */}
-        {/* SUB-TAB 2: PEMBACA TERAJIN (DUTA LITERASI)                */}
+        {/* SUB-TAB 2: PEMBACA TERAJIN (DUTA LITERASI) */}
         {/* ========================================================= */}
         {subTab === 'literasi' && (
           <div className="space-y-5">
@@ -2472,7 +2630,7 @@ export const PerpustakaanTab: React.FC<Props> = ({
         )}
 
         {/* ========================================================= */}
-        {/* SUB-TAB 3: KARTU PEMINJAMAN (KARTU ABSENSI BARCODE)       */}
+        {/* SUB-TAB 3: KARTU PEMINJAMAN (KARTU ABSENSI BARCODE) */}
         {/* ========================================================= */}
         {subTab === 'sirkulasi' && (
           <div className="space-y-6">
@@ -2952,7 +3110,7 @@ export const PerpustakaanTab: React.FC<Props> = ({
       </div>
 
       {/* ========================================================= */}
-      {/* MODAL PREVIEW COVER BUKU & LINK URL BUKU                  */}
+      {/* MODAL PREVIEW COVER BUKU & LINK URL BUKU */}
       {/* ========================================================= */}
       {previewBook && (() => {
         const resolvedCover = resolveBookCoverUrl(previewBook.cover_url, previewBook.file_url);
@@ -2960,7 +3118,7 @@ export const PerpustakaanTab: React.FC<Props> = ({
         const activeBookLoans = activeLoansByBookId.get(previewBook.id) || [];
 
         return (
-          <div className="fixed inset-0 z-[945] bg-slate-900/75 backdrop-blur-xs flex items-center justify-center p-4 no-print overflow-y-auto">
+          <div className="fixed inset-0 z-[945] bg-slate-900/75 flex items-center justify-center p-4 no-print overflow-y-auto">
             <div className="bg-white max-w-3xl w-full rounded-3xl p-5 sm:p-6 shadow-2xl border border-slate-200 max-h-[92vh] overflow-y-auto space-y-5 my-4">
               <div className="flex items-center justify-between border-b border-slate-100 pb-3">
                 <div className="flex items-center gap-2.5 min-w-0">
@@ -3141,10 +3299,10 @@ export const PerpustakaanTab: React.FC<Props> = ({
       })()}
 
       {/* ========================================================= */}
-      {/* MODAL IFRAME READER (FULLSCREEN RESPONSIVE)               */}
+      {/* MODAL IFRAME READER (FULLSCREEN RESPONSIVE) */}
       {/* ========================================================= */}
       {readingBook && (
-        <div className="fixed inset-0 z-[950] bg-slate-950/90 backdrop-blur-xs flex flex-col no-print">
+        <div className="fixed inset-0 z-[950] bg-slate-950/90 flex flex-col no-print">
           <div className="bg-slate-900 text-white px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3 border-b border-slate-800">
             <div className="flex items-center gap-3 min-w-0 flex-1">
               <div className="w-10 h-12 rounded-xl overflow-hidden border border-slate-700 shrink-0 hidden sm:block">
@@ -3215,7 +3373,7 @@ export const PerpustakaanTab: React.FC<Props> = ({
       )}
 
       {/* ========================================================= */}
-      {/* MODAL TAMBAH / EDIT BUKU (ADMIN & GURU)                   */}
+      {/* MODAL TAMBAH / EDIT BUKU (ADMIN & GURU) */}
       {/* ========================================================= */}
       {isBookModalOpen && (() => {
         const liveResolvedCover = resolveBookCoverUrl(formCoverUrl, formFileUrl);
@@ -3223,7 +3381,7 @@ export const PerpustakaanTab: React.FC<Props> = ({
         const liveEmbedUrl = convertToEmbedUrl(formFileUrl);
 
         return (
-          <div className="fixed inset-0 z-[920] bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-4 no-print">
+          <div className="fixed inset-0 z-[920] bg-slate-900/70 flex items-center justify-center p-4 no-print">
             <div className="bg-white max-w-4xl w-full rounded-3xl p-6 shadow-2xl border border-slate-200 max-h-[92vh] overflow-y-auto space-y-4">
               <div className="flex items-center justify-between border-b border-slate-100 pb-3">
                 <h3 className="font-display font-black text-lg text-slate-900">
@@ -3458,10 +3616,10 @@ export const PerpustakaanTab: React.FC<Props> = ({
       })()}
 
       {/* ========================================================= */}
-      {/* MODAL IMPORT CSV KATALOG (ADMIN & GURU)                   */}
+      {/* MODAL IMPORT CSV KATALOG (ADMIN & GURU) */}
       {/* ========================================================= */}
       {isCsvModalOpen && (
-        <div className="fixed inset-0 z-[920] bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-4 no-print">
+        <div className="fixed inset-0 z-[920] bg-slate-900/70 flex items-center justify-center p-4 no-print">
           <div className="bg-white max-w-2xl w-full rounded-3xl p-6 shadow-2xl border border-slate-200 max-h-[90vh] overflow-y-auto space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <h3 className="font-display font-black text-lg text-slate-900">Import Massal Katalog CSV</h3>
@@ -3569,10 +3727,10 @@ export const PerpustakaanTab: React.FC<Props> = ({
       )}
 
       {/* ========================================================= */}
-      {/* MODAL KONFIRMASI HAPUS BUKU / HAPUS PEMINJAMAN            */}
+      {/* MODAL KONFIRMASI HAPUS BUKU / HAPUS PEMINJAMAN */}
       {/* ========================================================= */}
       {bookToDelete && (
-        <div className="fixed inset-0 z-[940] bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-4 no-print">
+        <div className="fixed inset-0 z-[940] bg-slate-900/70 flex items-center justify-center p-4 no-print">
           <div className="bg-white max-w-md w-full rounded-3xl p-6 shadow-2xl border border-slate-200 space-y-4">
             <div className="flex items-start gap-3">
               <div className="w-10 h-10 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center shrink-0">
@@ -3607,7 +3765,7 @@ export const PerpustakaanTab: React.FC<Props> = ({
       )}
 
       {loanToDelete && (
-        <div className="fixed inset-0 z-[940] bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-4 no-print">
+        <div className="fixed inset-0 z-[940] bg-slate-900/70 flex items-center justify-center p-4 no-print">
           <div className="bg-white max-w-md w-full rounded-3xl p-6 shadow-2xl border border-slate-200 space-y-4">
             <div className="flex items-start gap-3">
               <div className="w-10 h-10 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center shrink-0">
@@ -3645,7 +3803,7 @@ export const PerpustakaanTab: React.FC<Props> = ({
       {/* MODAL BARCODE CHECKOUT BUKU (LINK KARTU SISWA -> BOOK ID) */}
       {/* ========================================================= */}
       {isCheckoutModalOpen && isStaff && (
-        <div className="fixed inset-0 z-[935] bg-slate-900/75 backdrop-blur-xs flex items-center justify-center p-4 no-print">
+        <div className="fixed inset-0 z-[935] bg-slate-900/75 flex items-center justify-center p-4 no-print">
           <div className="bg-white max-w-2xl w-full rounded-3xl p-5 sm:p-6 shadow-2xl border border-slate-200 max-h-[92vh] overflow-y-auto space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div>
@@ -3918,7 +4076,7 @@ export const PerpustakaanTab: React.FC<Props> = ({
       )}
 
       {/* ========================================================= */}
-      {/* PRINTABLE AREAS (hidden on screen, rendered on print)     */}
+      {/* PRINTABLE AREAS (hidden on screen, rendered on print) */}
       {/* ========================================================= */}
       {printMode === 'laporan' && (
         <div className="hidden print-only a4-rapor-sheet text-slate-900">
@@ -3990,7 +4148,12 @@ export const PerpustakaanTab: React.FC<Props> = ({
               <div className="font-bold">Kepala {profile.name}</div>
               <div className="h-20" />
               <div className="font-bold sig-name-line">{profile.kepalaSekolah.nama}</div>
-              <div>NIP. {profile.kepalaSekolah.nip}</div>
+              <div>
+                {formatNomorKepegawaian(
+                  profile.kepalaSekolah?.status || 'PNS',
+                  profile.kepalaSekolah?.nip
+                )}
+              </div>
             </div>
             <div className="text-center">
               <div>Jakarta, {formatTanggalIndo(getLocalTodayStr())}</div>

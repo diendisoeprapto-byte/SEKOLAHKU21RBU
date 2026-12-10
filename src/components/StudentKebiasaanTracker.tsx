@@ -178,7 +178,7 @@ export const StudentKebiasaanTracker: React.FC<Props> = ({
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 bg-white/20 backdrop-blur-xs px-3 py-1 rounded-full text-[11px] font-black uppercase tracking-wider">
+              <span className="inline-flex items-center gap-1.5 bg-white/20 px-3 py-1 rounded-full text-[11px] font-black uppercase tracking-wider">
                 <HeartHandshake className="w-3.5 h-3.5" /> Pelacak Harian &amp; Skor Mingguan
               </span>
               <span className="inline-flex items-center gap-1 bg-white/15 px-2.5 py-1 rounded-full text-[11px] font-bold">

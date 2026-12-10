@@ -1,7 +1,7 @@
 import { signInAnonymously } from 'firebase/auth';
 import { doc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
 import { ActiveUser } from '../types';
-import { auth, db } from './firebase';
+import { auth, db, tenantDoc } from './firebase';
 
 export const LOGIN_BG_CACHE_KEY = 'serbu21_login_bg_cache';
 export const ADMIN_LOCKOUT_CACHE_KEY = 'serbu21_admin_lockout';
@@ -30,7 +30,7 @@ export interface AdminLockoutState {
 
 /**
  * Mengaktifkan Firebase Anonymous Auth di latar belakang agar Firestore Rules
- * mengenali sesi pengguna aktif, lalu menyinkronkan profil peran ke `/users/{uid}`.
+ * mengenali sesi pengguna aktif, lalu menyinkronkan profil peran ke `/schools/{npsn}/users/{uid}` dan `/users/{uid}`.
  */
 export async function ensureFirebaseSessionUser(user: ActiveUser): Promise<string | null> {
   try {
@@ -53,7 +53,10 @@ export async function ensureFirebaseSessionUser(user: ActiveUser): Promise<strin
       serverTime: serverTimestamp(),
     };
 
-    await setDoc(doc(db, 'users', fbUser.uid), payload, { merge: true });
+    await Promise.allSettled([
+      setDoc(tenantDoc('users', fbUser.uid), payload, { merge: true }),
+      setDoc(doc(db, 'users', fbUser.uid), payload, { merge: true }),
+    ]);
     return fbUser.uid;
   } catch (err) {
     console.warn('Sinkronisasi Firebase Anonymous Auth info:', err);

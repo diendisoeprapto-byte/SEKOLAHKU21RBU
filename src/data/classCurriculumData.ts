@@ -191,28 +191,292 @@ export const getSeniBudayaPreset = (
   };
 };
 
+export const buildReligionSubjectsForGrade = (grade: number, kelasName: string): Subject[] => {
+  const kPrefix = `k${grade}`;
+  const islamPresets: Record<number, { description: string; tujuanPembelajaran: string[] }> = {
+    1: {
+      description:
+        '[Fase A - Kelas 1] Peserta didik mengenal huruf hijaiyah berharakat, surah pendek Al-Fatihah dan Al-Ikhlas, mengenal rukun Islam, serta membiasakan sikap santun.',
+      tujuanPembelajaran: [
+        'Mengenal dan melafalkan huruf hijaiyah berharakat fathah, kasrah, dan dhommah',
+        'Menghafal dan melafalkan surah Al-Fatihah dan Al-Ikhlas dengan tartil',
+        'Menyebutkan rukun Islam dan mengucapkan dua kalimat syahadat',
+        'Mempraktikkan adab makan, minum, dan berdoa sebelum beraktivitas',
+      ],
+    },
+    2: {
+      description:
+        '[Fase A - Kelas 2] Peserta didik membaca dan menghafal Surah An-Nas, memahami Asmaul Husna Al-Kholiq, dan mempraktikkan tata cara bersuci (wudhu).',
+      tujuanPembelajaran: [
+        'Membaca dan menghafal Surah An-Nas dengan makhraj huruf yang tepat',
+        'Menjelaskan makna Asmaul Husna Al-Kholiq dan Al-Quddus',
+        'Mempraktikkan rukun dan sunnah wudhu secara berurutan dan tertib',
+        'Membiasakan perilaku hidup bersih dan bersikap jujur kepada orang tua',
+      ],
+    },
+    3: {
+      description:
+        '[Fase B - Kelas 3] Peserta didik membaca Surah Al-Kautsar, beriman kepada 10 Malaikat Allah dan tugasnya, serta mempraktikkan gerakan sholat fardhu.',
+      tujuanPembelajaran: [
+        'Membaca dan menuliskan ayat-ayat Surah Al-Kautsar dengan kaidah tajwid',
+        'Mengenal 10 Malaikat Allah SWT beserta tugas-tugas yang diembannya',
+        'Menghafal bacaan dan mempraktikkan gerakan sholat fardhu secara tertib',
+        'Meneladani sifat rendah hati (tawadhu) dan hemat dalam kehidupan harian',
+      ],
+    },
+    4: {
+      description:
+        '[Fase B - Kelas 4] Peserta didik membaca Surah Al-Hujurat: 13 tentang menghargai keragaman, memahami Asmaul Husna Al-Malik, dan mengenal tanda baligh.',
+      tujuanPembelajaran: [
+        'Membaca dan menghafal Surah Al-Hujurat ayat 13 dengan hukum bacaan tajwid',
+        "Menjelaskan makna Asmaul Husna Al-Malik, Al-Quddus, As-Salam, dan Al-Mu'min",
+        'Menjelaskan tanda-tanda usia baligh menurut pandangan ilmu fiqih dan medis',
+        'Membiasakan sikap toleransi dan tolong-menolong dalam keragaman budaya',
+      ],
+    },
+    5: {
+      description:
+        "[Fase C - Kelas 5] Peserta didik memahami Surah Al-Ma'un tentang kepedulian sosial, beriman kepada kitab-kitab Allah SWT, dan meneladani Nabi Ulul Azmi.",
+      tujuanPembelajaran: [
+        "Membaca, menghafal, dan memahami pesan kepedulian yatim dalam Surah Al-Ma'un",
+        'Menyebutkan 4 nama kitab suci Allah SWT beserta para Rasul penerimanya',
+        'Meneladani keteguhan hati dan kesabaran para Nabi Ulul Azmi',
+        'Membiasakan sikap saling menghargai pendapat dan gemar berinfak',
+      ],
+    },
+    6: {
+      description:
+        '[Fase C - Kelas 6] Peserta didik memahami pesan pokok Surah Al-Kafirun dan Ad-Duha, beriman kepada Hari Akhir (Kiamat), serta menghitung zakat fitrah dan infak.',
+      tujuanPembelajaran: [
+        'Membaca dan menghafal Surah Al-Kafirun dan Ad-Duha dengan tartil dan tajwid',
+        'Menjelaskan peristiwa dan tanda-tanda datangnya Hari Kiamat serta hikmahnya',
+        'Menghitung dan mempraktikkan simulasi pembayaran zakat fitrah dan sedekah',
+        'Menunjukkan sikap toleransi beragama dan menjauhi perilaku tercela',
+      ],
+    },
+  };
+
+  const fase = grade <= 2 ? 'Fase A' : grade <= 4 ? 'Fase B' : 'Fase C';
+  const islam = islamPresets[grade] || islamPresets[6];
+
+  const kristenDesc =
+    grade <= 2
+      ? `[${fase} - Kelas ${grade}] Peserta didik mengenal Allah sebagai Pencipta, bersyukur atas tubuh dan keluarga pemberian Tuhan, serta mempraktikkan kasih kepada sesama.`
+      : grade <= 4
+      ? `[${fase} - Kelas ${grade}] Peserta didik memahami kisah karya keselamatan Yesus Kristus, makna ibadah sejati, serta mewujudkan sikap pengampunan dan tolong-menolong di sekolah.`
+      : `[${fase} - Kelas ${grade}] Peserta didik menghayati makna pertobatan dan pemeliharaan Allah, melayani sesama dalam gereja dan masyarakat, serta menjaga keutuhan ciptaan Tuhan.`;
+  const kristenTps =
+    grade <= 2
+      ? [
+          'Mengucapkan syukur atas ciptaan Tuhan dan anggota tubuh melalui doa sederhana',
+          'Menunjukkan kasih kepada orang tua dan teman dalam pergaulan di kelas',
+          'Menceritakan kembali kisah kasih Tuhan Yesus dalam keluarga secara sederhana',
+          'Membiasakan sikap jujur, disiplin, dan rajin berdoa sebelum belajar',
+        ]
+      : grade <= 4
+      ? [
+          'Menjelaskan makna ibadah yang sejati dalam kehidupan keluarga dan sekolah',
+          'Mempraktikkan sikap saling mengampuni dan menolong teman tanpa membeda-bedakan',
+          'Mengidentifikasi tokoh-tokoh Alkitab yang taat dan setia kepada perintah Allah',
+          'Menjaga kebersihan lingkungan sekolah sebagai wujud tanggung jawab ciptaan Allah',
+        ]
+      : [
+          'Menjelaskan makna karya keselamatan Allah melalui pengorbanan Yesus Kristus',
+          'Mewujudkan pelayanan kasih dan kepedulian sosial di lingkungan sekolah dan masyarakat',
+          'Menunjukkan sikap toleransi beragama dan hidup rukun dalam keberagaman Indonesia',
+          'Merawat alam ciptaan Tuhan dengan tindakan pelestarian lingkungan sehari-hari',
+        ];
+
+  const katolikDesc =
+    grade <= 2
+      ? `[${fase} - Kelas ${grade}] Peserta didik mengenal dirinya sebagai ciptaan Allah yang unik, mengenal doa Bapa Kami dan Salam Maria, serta membiasakan kasih dalam keluarga.`
+      : grade <= 4
+      ? `[${fase} - Kelas ${grade}] Peserta didik memahami Sepuluh Perintah Allah, makna Sakramen Baptis dan Ekaristi, serta meneladani Yesus Kristus dalam tindakan kasih.`
+      : `[${fase} - Kelas ${grade}] Peserta didik mengimani Yesus Kristus sebagai Putra Allah, memahami peran Roh Kudus dalam Gereja, serta mengamalkan pelayanan bagi sesama dan bangsa.`;
+  const katolikTps =
+    grade <= 2
+      ? [
+          'Membuat tanda salib dan mengucapkan doa Bapa Kami dengan sikap hormat',
+          'Mensyukuri kelebihan diri sendiri dan menghargai keunikan teman sekelas',
+          'Menceritakan teladan kasih keluarga kudus Nazaret dalam hidup sehari-hari',
+          'Mempraktikkan sikap sopan santun dan suka menolong di rumah dan sekolah',
+        ]
+      : grade <= 4
+      ? [
+          'Menjelaskan makna Sepuluh Perintah Allah sebagai pedoman hidup anak Katolik',
+          'Mengenal makna Sakramen Baptis dan Ekaristi dalam kehidupan menggereja',
+          'Menerapkan nilai keadilan, kejujuran, dan pengampunan di lingkungan sekolah',
+          'Berpartisipasi aktif dalam kegiatan doa bersama dan aksi sosial kelas',
+        ]
+      : [
+          'Menjelaskan karya Roh Kudus yang mempersatukan umat beriman dan Gereja',
+          'Meneladani semangat pelayanan Yesus Kristus bagi kaum kecil dan membutuhkan',
+          'Mengamalkan tanggung jawab warga negara Katolik dalam menjaga kerukunan umat',
+          'Menunjukkan sikap peduli lingkungan dan kejujuran dalam setiap aktivitas belajar',
+        ];
+
+  const hinduDesc =
+    grade <= 2
+      ? `[${fase} - Kelas ${grade}] Peserta didik mengenal Hyang Widhi Wasa melalui ciptaan-Nya, membiasakan Tri Sandhya dan Kramaning Sembah dasar, serta berperilaku Tri Kaya Parisudha.`
+      : grade <= 4
+      ? `[${fase} - Kelas ${grade}] Peserta didik memahami ajaran Tri Hita Karana, Panca Sradha, dan cerita kepahlawanan Ramayana-Mahabharata untuk membentuk budi pekerti luhur.`
+      : `[${fase} - Kelas ${grade}] Peserta didik mendalami ajaran Catur Purusa Artha, Karma Phala, dan nilai Dharma dalam menjaga keharmonisan dengan Tuhan, sesama, dan alam.`;
+  const hinduTps =
+    grade <= 2
+      ? [
+          'Mengucapkan mantra Gayatri dan doa Puja Tri Sandhya secara tertib',
+          'Membedakan perbuatan baik dan buruk berdasarkan ajaran Tri Kaya Parisudha',
+          'Mengenal ciptaan Sang Hyang Widhi Wasa dan cara menyayangi makhluk hidup',
+          'Membiasakan ucapan salam Om Swastyastu dengan sikap Anjali yang santun',
+        ]
+      : grade <= 4
+      ? [
+          'Menjelaskan bagian-bagian ajaran Tri Hita Karana dalam kehidupan sekolah',
+          'Menyebutkan lima keyakinan dasar umat Hindu dalam ajaran Panca Sradha',
+          'Meneladani nilai kesetiaan dan kebenaran tokoh cerita Ramayana dan Mahabharata',
+          'Melaksanakan persembahyangan Kramaning Sembah sesuai tata urutan yang benar',
+        ]
+      : [
+          'Menganalisis hukum sebab akibat (Karma Phala) dalam perilaku sehari-hari',
+          'Menerapkan ajaran Catur Guru (menghormati orang tua, guru, pemerintah, Tuhan)',
+          'Mengamalkan nilai Dharma dan ahimsa dalam menjaga kerukunan antarumat',
+          'Melestarikan kesucian dan kebersihan pura serta lingkungan sekolah',
+        ];
+
+  const buddhaDesc =
+    grade <= 2
+      ? `[${fase} - Kelas ${grade}] Peserta didik mengenal riwayat Pangeran Siddhartha, mempraktikkan namaskara dan sila dasar, serta membiasakan cinta kasih (Metta) kepada semua makhluk.`
+      : grade <= 4
+      ? `[${fase} - Kelas ${grade}] Peserta didik memahami Pancasila Buddhis, makna Triratna (Buddha, Dhamma, Sangha), serta kisah Jataka untuk menumbuhkan kebijaksanaan dan welas asih.`
+      : `[${fase} - Kelas ${grade}] Peserta didik mendalami Empat Kebenaran Mulia, Hukum Karma, dan meditasi ketenangan batin untuk membentuk karakter penuh cinta kasih dan tanggung jawab.`;
+  const buddhaTps =
+    grade <= 2
+      ? [
+          'Melakukan sikap namaskara dan mengucapkan salam Namo Buddhaya dengan santun',
+          'Menceritakan secara sederhana masa kecil Pangeran Siddhartha Gautama',
+          'Mempraktikkan cinta kasih (Metta) dengan tidak menyakiti teman dan hewan',
+          'Membiasakan ucapan yang jujur, lembut, dan suka berdana kepada sesama',
+        ]
+      : grade <= 4
+      ? [
+          'Menjelaskan makna perlindungan kepada Triratna (Buddha, Dhamma, Sangha)',
+          'Mengamalkan lima aturan moral Pancasila Buddhis dalam pergaulan sekolah',
+          'Meneladani sifat kebajikan Bodhisattva dari kisah-kisah Jataka pilihan',
+          'Melatih konsentrasi pikiran melalui praktik meditasi pernapasan singkat',
+        ]
+      : [
+          'Menjelaskan pokok ajaran Empat Kebenaran Mulia dan Jalan Mulia Berunsur Delapan',
+          'Menerapkan kesadaran penuh (Sati) dalam mengendalikan ucapan dan perbuatan',
+          'Mengamalkan semangat berdana dan kerukunan antarumat beragama di masyarakat',
+          'Menjaga kelestarian lingkungan hidup sebagai wujud kasih terhadap semua makhluk',
+        ];
+
+  const konghucuDesc =
+    grade <= 2
+      ? `[${fase} - Kelas ${grade}] Peserta didik mengenal Tian sebagai Maha Pencipta, meneladani sikap bakti (Xiao) kepada orang tua, serta membiasakan salam Wei De Dong Tian.`
+      : grade <= 4
+      ? `[${fase} - Kelas ${grade}] Peserta didik memahami ajaran Wu Chang (Lima Kebajikan) dan kisah teladan Nabi Kongzi, serta mengamalkan sikap hormat dan jujur di rumah dan sekolah.`
+      : `[${fase} - Kelas ${grade}] Peserta didik menghayati ajaran Delapan Kebajikan (Ba De) dan laku bakti (Xiao) sebagai wujud iman kepada Tian dalam kehidupan bermasyarakat yang harmonis.`;
+  const konghucuTps =
+    grade <= 2
+      ? [
+          'Mengucapkan salam keagamaan Konghucu dengan sikap Bao Quan yang benar',
+          'Mempraktikkan sikap berbakti (Xiao) dan hormat kepada orang tua serta guru',
+          'Mengenal riwayat singkat Nabi Kongzi sebagai teladan gemar belajar',
+          'Membiasakan sikap jujur (Xin) dan ramah kepada seluruh teman di sekolah',
+        ]
+      : grade <= 4
+      ? [
+          'Menyebutkan Lima Kebajikan (Wu Chang: Ren, Yi, Li, Zhi, Xin) dan contohnya',
+          'Mempraktikkan tata krama (Li) dalam beribadah di Lithang/Kelenteng dan rumah',
+          'Menunjukkan rasa cinta kasih (Ren) dengan membantu teman yang mengalami kesulitan',
+          'Menerapkan disiplin diri dan semangat belajar sepanjang hayat',
+        ]
+      : [
+          'Menjelaskan makna Delapan Kebajikan (Ba De) dalam membangun karakter mulia',
+          'Mengamalkan prinsip keharmonisan Zhong Shu (setia dan tepa selira) dalam kelompok',
+          'Menjaga tradisi luhur penghormatan leluhur dan kerukunan antarumat beragama',
+          'Menunjukkan tanggung jawab moral dan kepedulian sosial di lingkungan sekitar',
+        ];
+
+  return [
+    {
+      id: `s_${kPrefix}_pabp_islam`,
+      code: `PAIBP-${grade}`,
+      name: 'Pendidikan Agama Islam dan Budi Pekerti',
+      kategori: 'agama',
+      agamaKhusus: 'Islam',
+      kktp: 75,
+      kelas: kelasName,
+      description: islam.description,
+      tujuanPembelajaran: islam.tujuanPembelajaran,
+    },
+    {
+      id: `s_${kPrefix}_pabp_kristen`,
+      code: `PAKR-${grade}`,
+      name: 'Pendidikan Agama Kristen dan Budi Pekerti',
+      kategori: 'agama',
+      agamaKhusus: 'Kristen',
+      kktp: 75,
+      kelas: kelasName,
+      description: kristenDesc,
+      tujuanPembelajaran: kristenTps,
+    },
+    {
+      id: `s_${kPrefix}_pabp_katolik`,
+      code: `PAKA-${grade}`,
+      name: 'Pendidikan Agama Katolik dan Budi Pekerti',
+      kategori: 'agama',
+      agamaKhusus: 'Katolik',
+      kktp: 75,
+      kelas: kelasName,
+      description: katolikDesc,
+      tujuanPembelajaran: katolikTps,
+    },
+    {
+      id: `s_${kPrefix}_pabp_hindu`,
+      code: `PAHI-${grade}`,
+      name: 'Pendidikan Agama Hindu dan Budi Pekerti',
+      kategori: 'agama',
+      agamaKhusus: 'Hindu',
+      kktp: 75,
+      kelas: kelasName,
+      description: hinduDesc,
+      tujuanPembelajaran: hinduTps,
+    },
+    {
+      id: `s_${kPrefix}_pabp_buddha`,
+      code: `PABU-${grade}`,
+      name: 'Pendidikan Agama Buddha dan Budi Pekerti',
+      kategori: 'agama',
+      agamaKhusus: 'Buddha',
+      kktp: 75,
+      kelas: kelasName,
+      description: buddhaDesc,
+      tujuanPembelajaran: buddhaTps,
+    },
+    {
+      id: `s_${kPrefix}_pabp_konghucu`,
+      code: `PAKO-${grade}`,
+      name: 'Pendidikan Agama Konghucu dan Budi Pekerti',
+      kategori: 'agama',
+      agamaKhusus: 'Konghucu',
+      kktp: 75,
+      kelas: kelasName,
+      description: konghucuDesc,
+      tujuanPembelajaran: konghucuTps,
+    },
+  ];
+};
+
 export const getDefaultSubjectsForGrade = (grade: number, kelasName: string): Subject[] => {
   const kPrefix = `k${grade}`;
+  const religionSubjects = buildReligionSubjectsForGrade(grade, kelasName);
 
   switch (grade) {
     case 1:
       return [
-        {
-          id: `s_${kPrefix}_pabp_islam`,
-          code: 'PAIBP-1',
-          name: 'Pendidikan Agama Islam dan Budi Pekerti',
-          kategori: 'agama',
-          agamaKhusus: 'Islam',
-          kktp: 75,
-          kelas: kelasName,
-          description: '[Fase A - Kelas 1] Peserta didik mengenal huruf hijaiyah berharakat, surah pendek Al-Fatihah dan Al-Ikhlas, mengenal rukun Islam, serta membiasakan sikap santun.',
-          tujuanPembelajaran: [
-            'Mengenal dan melafalkan huruf hijaiyah berharakat fathah, kasrah, dan dhommah',
-            'Menghafal dan melafalkan surah Al-Fatihah dan Al-Ikhlas dengan tartil',
-            'Menyebutkan rukun Islam dan mengucapkan dua kalimat syahadat',
-            'Mempraktikkan adab makan, minum, dan berdoa sebelum beraktivitas',
-          ],
-        },
+        ...religionSubjects,
         {
           id: `s_${kPrefix}_pancasila`,
           code: 'PANCASILA-1',
@@ -307,22 +571,7 @@ export const getDefaultSubjectsForGrade = (grade: number, kelasName: string): Su
 
     case 2:
       return [
-        {
-          id: `s_${kPrefix}_pabp_islam`,
-          code: 'PAIBP-2',
-          name: 'Pendidikan Agama Islam dan Budi Pekerti',
-          kategori: 'agama',
-          agamaKhusus: 'Islam',
-          kktp: 75,
-          kelas: kelasName,
-          description: '[Fase A - Kelas 2] Peserta didik membaca dan menghafal Surah An-Nas, memahami Asmaul Husna Al-Kholiq, dan mempraktikkan tata cara bersuci (wudhu).',
-          tujuanPembelajaran: [
-            'Membaca dan menghafal Surah An-Nas dengan makhraj huruf yang tepat',
-            'Menjelaskan makna Asmaul Husna Al-Kholiq dan Al-Quddus',
-            'Mempraktikkan rukun dan sunnah wudhu secara berurutan dan tertib',
-            'Membiasakan perilaku hidup bersih dan bersikap jujur kepada orang tua',
-          ],
-        },
+        ...religionSubjects,
         {
           id: `s_${kPrefix}_pancasila`,
           code: 'PANCASILA-2',
@@ -417,22 +666,7 @@ export const getDefaultSubjectsForGrade = (grade: number, kelasName: string): Su
 
     case 3:
       return [
-        {
-          id: `s_${kPrefix}_pabp_islam`,
-          code: 'PAIBP-3',
-          name: 'Pendidikan Agama Islam dan Budi Pekerti',
-          kategori: 'agama',
-          agamaKhusus: 'Islam',
-          kktp: 75,
-          kelas: kelasName,
-          description: '[Fase B - Kelas 3] Peserta didik membaca Surah Al-Kautsar, beriman kepada 10 Malaikat Allah dan tugasnya, serta mempraktikkan gerakan sholat fardhu.',
-          tujuanPembelajaran: [
-            'Membaca dan menuliskan ayat-ayat Surah Al-Kautsar dengan kaidah tajwid',
-            'Mengenal 10 Malaikat Allah SWT beserta tugas-tugas yang diembannya',
-            'Menghafal bacaan dan mempraktikkan gerakan sholat fardhu secara tertib',
-            'Meneladani sifat rendah hati (tawadhu) dan hemat dalam kehidupan harian',
-          ],
-        },
+        ...religionSubjects,
         {
           id: `s_${kPrefix}_pancasila`,
           code: 'PANCASILA-3',
@@ -557,22 +791,7 @@ export const getDefaultSubjectsForGrade = (grade: number, kelasName: string): Su
 
     case 4:
       return [
-        {
-          id: `s_${kPrefix}_pabp_islam`,
-          code: 'PAIBP-4',
-          name: 'Pendidikan Agama Islam dan Budi Pekerti',
-          kategori: 'agama',
-          agamaKhusus: 'Islam',
-          kktp: 75,
-          kelas: kelasName,
-          description: '[Fase B - Kelas 4] Peserta didik membaca Surah Al-Hujurat: 13 tentang menghargai keragaman, memahami Asmaul Husna Al-Malik, dan mengenal tanda baligh.',
-          tujuanPembelajaran: [
-            'Membaca dan menghafal Surah Al-Hujurat ayat 13 dengan hukum bacaan tajwid',
-            'Menjelaskan makna Asmaul Husna Al-Malik, Al-Quddus, As-Salam, dan Al-Mu\'min',
-            'Menjelaskan tanda-tanda usia baligh menurut pandangan ilmu fiqih dan medis',
-            'Membiasakan sikap toleransi dan tolong-menolong dalam keragaman budaya',
-          ],
-        },
+        ...religionSubjects,
         {
           id: `s_${kPrefix}_pancasila`,
           code: 'PANCASILA-4',
@@ -697,22 +916,7 @@ export const getDefaultSubjectsForGrade = (grade: number, kelasName: string): Su
 
     case 5:
       return [
-        {
-          id: `s_${kPrefix}_pabp_islam`,
-          code: 'PAIBP-5',
-          name: 'Pendidikan Agama Islam dan Budi Pekerti',
-          kategori: 'agama',
-          agamaKhusus: 'Islam',
-          kktp: 75,
-          kelas: kelasName,
-          description: '[Fase C - Kelas 5] Peserta didik memahami Surah Al-Ma\'un tentang kepedulian sosial, beriman kepada kitab-kitab Allah SWT, dan meneladani Nabi Ulul Azmi.',
-          tujuanPembelajaran: [
-            'Membaca, menghafal, dan memahami pesan kepedulian yatim dalam Surah Al-Ma\'un',
-            'Menyebutkan 4 nama kitab suci Allah SWT beserta para Rasul penerimanya',
-            'Meneladani keteguhan hati dan kesabaran para Nabi Ulul Azmi',
-            'Membiasakan sikap saling menghargai pendapat dan gemar berinfak',
-          ],
-        },
+        ...religionSubjects,
         {
           id: `s_${kPrefix}_pancasila`,
           code: 'PANCASILA-5',
@@ -853,22 +1057,7 @@ export const getDefaultSubjectsForGrade = (grade: number, kelasName: string): Su
     case 6:
     default:
       return [
-        {
-          id: `s_${kPrefix}_pabp_islam`,
-          code: 'PAIBP-6',
-          name: 'Pendidikan Agama Islam dan Budi Pekerti',
-          kategori: 'agama',
-          agamaKhusus: 'Islam',
-          kktp: 75,
-          kelas: kelasName,
-          description: '[Fase C - Kelas 6] Peserta didik memahami pesan pokok Surah Al-Kafirun dan Ad-Duha, beriman kepada Hari Akhir (Kiamat), serta menghitung zakat fitrah dan infak.',
-          tujuanPembelajaran: [
-            'Membaca dan menghafal Surah Al-Kafirun dan Ad-Duha dengan tartil dan tajwid',
-            'Menjelaskan peristiwa dan tanda-tanda datangnya Hari Kiamat serta hikmahnya',
-            'Menghitung dan mempraktikkan simulasi pembayaran zakat fitrah dan sedekah',
-            'Menunjukkan sikap toleransi beragama dan menjauhi perilaku tercela',
-          ],
-        },
+        ...religionSubjects,
         {
           id: `s_${kPrefix}_pancasila`,
           code: 'PANCASILA-6',

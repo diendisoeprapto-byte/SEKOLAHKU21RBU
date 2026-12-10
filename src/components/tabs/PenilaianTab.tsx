@@ -42,6 +42,11 @@ import {
   saveAssessmentToFirestore,
   subscribeToAssessmentDoc,
 } from '../../utils/assessmentFirestore';
+import {
+  extractSubjectReligion,
+  isReligionSubject,
+  matchesStudentReligion,
+} from '../../utils/religionUtils';
 
 interface Props {
   subjects: Subject[];
@@ -119,12 +124,11 @@ export const PenilaianTab: React.FC<Props> = ({
     void saveAssessmentToFirestore(targetKey, data, 'guru');
   };
 
-  // Filter students by active class
-  // If subject is religion-specific (e.g. PAIBP for Islam, PAKBP for Kristen), filter to students of that religion or list all with note
+  // Filter students by active class and strictly by student religion when a religion subject is selected
   const currentClassStudents = students.filter((s) => {
     if (s.kelas !== activeClass) return false;
-    if (selectedSubject?.agamaKhusus) {
-      return s.agama === selectedSubject.agamaKhusus;
+    if (isReligionSubject(selectedSubject)) {
+      return matchesStudentReligion(s.agama, selectedSubject);
     }
     return true;
   });
@@ -753,12 +757,18 @@ export const PenilaianTab: React.FC<Props> = ({
         </div>
 
         {/* Notice for Religion-specific subjects */}
-        {selectedSubject?.agamaKhusus && (
-          <div className="p-3 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900 font-semibold flex items-center gap-2">
-            <HelpCircle className="w-4 h-4 text-amber-600 shrink-0" />
-            <span>
-              Mata pelajaran ini khusus untuk peserta didik beragama <strong>{selectedSubject.agamaKhusus}</strong>.
-              Hanya peserta didik yang beragama {selectedSubject.agamaKhusus} yang ditampilkan pada tabel di bawah.
+        {isReligionSubject(selectedSubject) && (
+          <div className="p-3 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900 font-semibold flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2">
+              <HelpCircle className="w-4 h-4 text-amber-600 shrink-0" />
+              <span>
+                Mata pelajaran ini khusus untuk peserta didik beragama{' '}
+                <strong>{extractSubjectReligion(selectedSubject) || selectedSubject?.agamaKhusus || 'tertentu'}</strong>.
+                Hanya peserta didik dengan agama tersebut di <strong>{activeClass}</strong> yang ditampilkan pada tabel.
+              </span>
+            </div>
+            <span className="px-2.5 py-0.5 rounded-full bg-amber-200/80 text-amber-950 font-black text-[11px]">
+              {currentClassStudents.length} Siswa
             </span>
           </div>
         )}
@@ -1339,7 +1349,9 @@ export const PenilaianTab: React.FC<Props> = ({
               {currentClassStudents.length === 0 && (
                 <tr>
                   <td colSpan={7 + asCount * 2} className="p-8 text-center text-slate-400 italic">
-                    Tidak ada peserta didik terdaftar pada rombel ini yang cocok dengan kriteria mata pelajaran.
+                    {isReligionSubject(selectedSubject)
+                      ? `Tidak ada peserta didik beragama ${extractSubjectReligion(selectedSubject) || selectedSubject?.agamaKhusus || 'tersebut'} di ${activeClass}.`
+                      : 'Tidak ada peserta didik terdaftar pada rombel ini yang cocok dengan kriteria mata pelajaran.'}
                   </td>
                 </tr>
               )}
@@ -1371,7 +1383,7 @@ export const PenilaianTab: React.FC<Props> = ({
 
       {/* Modal Hapus / Kosongkan Nilai */}
       {isDeleteModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl space-y-5 border border-slate-100 animate-in fade-in zoom-in-95">
             <div className="flex items-center justify-between border-b pb-3">
               <div className="flex items-center gap-2">

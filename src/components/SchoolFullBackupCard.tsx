@@ -206,7 +206,7 @@ export const SchoolFullBackupCard: React.FC<Props> = ({
       {/* Main Two-Column Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         {/* Column 1: Unduh Full Backup Sekolah */}
-        <div className="p-5 rounded-2xl bg-white/10 backdrop-blur-xs border border-white/15 flex flex-col justify-between space-y-4">
+        <div className="p-5 rounded-2xl bg-white/10 border border-white/15 flex flex-col justify-between space-y-4">
           <div className="space-y-3">
             <div className="flex items-center justify-between gap-2">
               <h4 className="font-display font-black text-sm text-white flex items-center gap-2">

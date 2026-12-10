@@ -28,6 +28,7 @@ import { isEndiSoepraptoUser } from '../../utils/sarahAttachments';
 import { publishItemToKkgLibrary } from '../../utils/kkgFirestore';
 import { sanitizeInput } from '../../utils/sanitize';
 import { getLocalTodayStr, getLocalYearMonthStr } from '../../utils/dateUtils';
+import { formatNipLabel } from '../../utils/teacherSync';
 import {
   AttendanceRecordItem,
   CLASSES_LIST,
@@ -1218,7 +1219,7 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
         <div className="absolute right-0 top-0 bottom-0 w-96 bg-white/10 rounded-full blur-3xl pointer-events-none transform translate-x-20 -translate-y-20" />
         <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-6">
           <div className="space-y-2">
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/20 backdrop-blur-md text-xs font-bold tracking-wide">
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/20 text-xs font-bold tracking-wide">
               <BookOpen className="w-4 h-4 text-amber-300" />
               <span>Modul Resmi SERBU 21 • Tahun Ajaran {defaultYear}</span>
             </div>
@@ -1231,7 +1232,7 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
           </div>
 
           {(isAdmin || isEndi) && (
-            <div className="bg-white/10 backdrop-blur-md border border-white/20 p-4 rounded-3xl flex items-center justify-between gap-4 shrink-0">
+            <div className="bg-white/10 border border-white/20 p-4 rounded-3xl flex items-center justify-between gap-4 shrink-0">
               <div className="space-y-0.5">
                 <span className="text-xs font-bold text-amber-200 block">
                   Aktifkan Menu Administrasi Pembelajaran untuk Semua Guru
@@ -2017,7 +2018,7 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
 
       {/* ================= MODAL UPLOAD / EDIT PERANGKAT AJAR ================= */}
       {showAddDocModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl space-y-4 border border-slate-100 animate-in fade-in zoom-in-95 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b pb-3">
               <h3 className="font-display font-black text-base text-slate-800 flex items-center gap-2">
@@ -2167,7 +2168,7 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
 
       {/* ================= MODAL PRATINJAU PERANGKAT AJAR ================= */}
       {previewDoc && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl space-y-4 border border-slate-100 animate-in fade-in zoom-in-95">
             <div className="flex items-center justify-between border-b pb-3">
               <div className="flex items-center gap-2">
@@ -2254,7 +2255,7 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
 
       {/* ================= MODAL KONFIRMASI HAPUS PERANGKAT AJAR ================= */}
       {deletingDocTarget && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-4 border border-rose-100 animate-in fade-in zoom-in-95">
             <div className="flex items-start gap-3">
               <div className="w-10 h-10 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center shrink-0">
@@ -2301,7 +2302,7 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
 
       {/* ================= MODAL KONFIRMASI HAPUS JURNAL ================= */}
       {deletingJournalTarget && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-4 border border-rose-100 animate-in fade-in zoom-in-95">
             <div className="flex items-start gap-3">
               <div className="w-10 h-10 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center shrink-0">
@@ -2337,7 +2338,7 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
 
       {/* ================= MODAL CATAT JURNAL HARIAN (TERINTEGRASI ABSENSI & TP) ================= */}
       {showAddJournalModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl max-w-2xl w-full p-6 shadow-2xl space-y-4 border border-slate-100 animate-in fade-in zoom-in-95 max-h-[92vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b pb-3">
               <h3 className="font-display font-black text-base text-slate-800 flex items-center gap-2">
@@ -2628,7 +2629,7 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
 
       {/* ================= MODAL CATAT REMEDIAL / PEMBINAAN ================= */}
       {showAddRemedialModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl space-y-4 border border-slate-100 animate-in fade-in zoom-in-95">
             <div className="flex items-center justify-between border-b pb-3">
               <h3 className="font-display font-black text-base text-slate-800 flex items-center gap-2">
@@ -2767,7 +2768,7 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
 
       {/* ================= MODAL SUPERVISI KEPSEK ================= */}
       {reviewingDoc && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-4 border border-slate-100 animate-in fade-in zoom-in-95">
             <div className="flex items-center justify-between border-b pb-3">
               <h3 className="font-display font-black text-base text-slate-800 flex items-center gap-2">
@@ -2834,7 +2835,7 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
 
       {/* ================= PRINT VIEW / PDF REPORT MODAL UNTUK JURNAL ================= */}
       {isPrintingJournal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/90 backdrop-blur-md flex flex-col items-center justify-start p-4 overflow-y-auto print:p-0 print:bg-white">
+        <div className="fixed inset-0 z-50 bg-slate-900/90 flex flex-col items-center justify-start p-4 overflow-y-auto print:p-0 print:bg-white">
           <div className="w-full max-w-5xl bg-white rounded-3xl shadow-2xl p-8 space-y-6 print:shadow-none print:rounded-none my-8 print:my-0">
             {/* Header Control for Web */}
             <div className="flex items-center justify-between border-b pb-4 no-print">
@@ -2967,7 +2968,7 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
                     <div className="font-black uppercase">
                       {profile?.kepalaSekolah?.nama || 'Darti Isyanti, M.Pd'}
                     </div>
-                    <div>NIP. {profile?.kepalaSekolah?.nip || '197405121998032005'}</div>
+                    <div>{formatNipLabel(profile?.kepalaSekolah?.status || 'PNS', profile?.kepalaSekolah?.nip || '197405121998032005')}</div>
                   </div>
                 </div>
 

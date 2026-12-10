@@ -83,7 +83,7 @@ export const CustomHolidayModal: React.FC<Props> = ({
   const holidaysList = [...kaldikDays].sort((a, b) => a.date.localeCompare(b.date));
 
   return (
-    <div className="fixed inset-0 z-[930] bg-slate-900/75 backdrop-blur-xs flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-[930] bg-slate-900/75 flex items-center justify-center p-4">
       <div className="bg-white max-w-2xl w-full rounded-3xl shadow-2xl border-2 border-rose-200 overflow-hidden flex flex-col max-h-[90vh]">
         <div className="px-6 py-4 bg-gradient-to-r from-rose-600 via-rose-700 to-amber-500 text-white flex items-center justify-between gap-3">
           <div>

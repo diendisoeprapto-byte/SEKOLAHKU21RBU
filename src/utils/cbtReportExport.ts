@@ -201,7 +201,7 @@ export const exportIndividualCbtReportToWord = (
           <div>${escapeHtml(tanggalCetak)}<br/>${escapeHtml(options.waliKelasLabel || `Wali Kelas ${record.kelas}`)}</div>
           ${WORD_SIGNATURE_SPACER}
           <div style="font-weight:bold;text-decoration:underline;">${escapeHtml(options.waliNama || 'Guru / Wali Kelas')}</div>
-          <div style="font-size:8.5pt;color:#475569;">${escapeHtml(options.waliNipLabel || 'NIP. -')}</div>
+          <div style="font-size:8.5pt;color:#475569;">${escapeHtml(options.waliNipLabel || '-')}</div>
         </td>
       </tr>
     </table>
@@ -290,7 +290,7 @@ export const exportClassCbtReportToWord = (
           <div>${escapeHtml(tanggalCetak)}<br/>${escapeHtml(options.waliKelasLabel || 'Wali Kelas / Guru Mapel')}</div>
           ${WORD_SIGNATURE_SPACER}
           <div style="font-weight:bold;text-decoration:underline;">${escapeHtml(options.waliNama || 'Guru Mata Pelajaran')}</div>
-          <div style="font-size:8.5pt;color:#475569;">${escapeHtml(options.waliNipLabel || 'NIP. -')}</div>
+          <div style="font-size:8.5pt;color:#475569;">${escapeHtml(options.waliNipLabel || '-')}</div>
         </td>
       </tr>
     </table>
@@ -474,7 +474,7 @@ export const exportIndividualCbtReportToPdf = async (
   doc.text(options.waliNama || 'Guru / Wali Kelas', cx3, sigY, { align: 'center' });
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8);
-  doc.text(options.waliNipLabel || 'NIP. -', cx3, sigY + 4, { align: 'center' });
+  doc.text(options.waliNipLabel || '-', cx3, sigY + 4, { align: 'center' });
 
   doc.save(`Rapor_CBT_${sanitizeFilenamePart(record.nama)}_${sanitizeFilenamePart(record.mapel)}.pdf`);
   return true;
@@ -588,7 +588,7 @@ export const exportClassCbtReportToPdf = async (
   doc.text(options.waliNama || 'Guru Mata Pelajaran', cx2, sigY, { align: 'center' });
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8);
-  doc.text(options.waliNipLabel || 'NIP. -', cx2, sigY + 4, { align: 'center' });
+  doc.text(options.waliNipLabel || '-', cx2, sigY + 4, { align: 'center' });
 
   doc.setFontSize(7.2);
   doc.setTextColor(100, 116, 139);

@@ -7311,7 +7311,7 @@ export const TKATabs: React.FC<Props> = ({
                                   if (!active || !payload || !payload.length) return null;
                                   const d = payload[0].payload as (typeof tkaChartData)[number];
                                   return (
-                                    <div className="bg-white/95 backdrop-blur-xs p-3 rounded-xl border border-slate-200 shadow-lg text-xs max-w-[260px] space-y-1.5">
+                                    <div className="bg-white/95 p-3 rounded-xl border border-slate-200 shadow-lg text-xs max-w-[260px] space-y-1.5">
                                       <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-1">
                                         <span className="font-display font-black text-slate-900">
                                           Soal No. {d.no} ({d.mapel})
@@ -8047,10 +8047,10 @@ export const TKATabs: React.FC<Props> = ({
       })()}
 
       {/* ============================================================== */}
-      {/* 5. MENU REPORT & HASIL TKA SISWA                               */}
+      {/* 5. MENU REPORT & HASIL TKA SISWA */}
       {/* ============================================================== */}
       {/* ============================================================== */}
-      {/* 5. MENU REPORT & HASIL TKA SISWA                               */}
+      {/* 5. MENU REPORT & HASIL TKA SISWA */}
       {/* ============================================================== */}
       {activeViewType === 'hasil-tka' && (() => {
         const eligibleAllTkaSubmissions = memoizedEligibleHasilRows;
@@ -9864,7 +9864,7 @@ export const TKATabs: React.FC<Props> = ({
                   <p className="text-[11px] font-mono text-slate-600 tabular-nums">
                     {waliKelasTkaReport
                       ? formatNipLabel(waliKelasTkaReport.statusPegawai, waliKelasTkaReport.nip)
-                      : 'NIP. -'}
+                      : '-'}
                   </p>
                 </div>
               </div>
@@ -9903,7 +9903,7 @@ export const TKATabs: React.FC<Props> = ({
               const classTuntas = classTargetRecords.filter((r) => r.status === 'Tuntas').length;
 
               return (
-                <div className="no-print fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+                <div className="no-print fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4 overflow-y-auto">
                   <div className="bg-white rounded-3xl max-w-2xl w-full p-6 shadow-2xl space-y-5 border-2 border-purple-200 animate-in fade-in zoom-in-95 my-8">
                     <div className="flex items-center justify-between border-b border-slate-100 pb-3">
                       <div className="flex items-center gap-3">
@@ -10218,7 +10218,7 @@ export const TKATabs: React.FC<Props> = ({
       })()}
 
       {/* ============================================================== */}
-      {/* 6. MENU RUANG TES KEMAMPUAN AKADEMIK (TKA) SISWA                */}
+      {/* 6. MENU RUANG TES KEMAMPUAN AKADEMIK (TKA) SISWA */}
       {/* ============================================================== */}
       {subType === 'tes-tka-siswa' && (() => {
         // Active student context
@@ -11734,7 +11734,7 @@ export const TKATabs: React.FC<Props> = ({
 
       {/* ================= MODAL RAPOR TKA INDIVIDU SISWA ================= */}
       {selectedHasilStudent && (
-        <div className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto print:static print:inset-auto print:z-auto print:bg-white print:p-0 print:overflow-visible print:block">
+        <div className="fixed inset-0 z-50 bg-slate-900/70 flex items-center justify-center p-4 overflow-y-auto print:static print:inset-auto print:z-auto print:bg-white print:p-0 print:overflow-visible print:block">
           <div className="bg-white rounded-3xl max-w-3xl w-full p-6 sm:p-8 shadow-2xl space-y-5 border border-slate-200 animate-in fade-in zoom-in-95 my-8 print:shadow-none print:border-0 print:rounded-none print:max-w-none print:w-full print:my-0 print:p-1">
             {/* Kop Surat Resmi Sekolah */}
             <div className="flex items-center justify-between gap-4 border-b-4 border-double border-slate-900 pb-3">
@@ -12132,7 +12132,7 @@ export const TKATabs: React.FC<Props> = ({
 
       {/* ================= MODAL TAMBAH KOMPETENSI TKA ================= */}
       {showAddCpModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-4 border border-slate-100 animate-in fade-in zoom-in-95">
             <div className="flex items-center justify-between border-b pb-3">
               <h3 className="font-display font-black text-base text-slate-800 flex items-center gap-2">
@@ -12218,7 +12218,7 @@ export const TKATabs: React.FC<Props> = ({
 
       {/* ================= MODAL TAMBAH SUB KOMPETENSI TKA ================= */}
       {showAddTpModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-4 border border-slate-100 animate-in fade-in zoom-in-95">
             <div className="flex items-center justify-between border-b pb-3">
               <h3 className="font-display font-black text-base text-slate-800 flex items-center gap-2">
@@ -12305,7 +12305,7 @@ export const TKATabs: React.FC<Props> = ({
           selectedClearMapels.length < clearableMapels.length;
 
         return (
-          <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
             <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl space-y-4 border border-rose-200 animate-in fade-in zoom-in-95 max-h-[90vh] overflow-y-auto">
               <div className="flex items-center justify-between border-b border-slate-100 pb-3">
                 <h3 className="font-display font-black text-base text-slate-800 flex items-center gap-2">
@@ -12472,7 +12472,7 @@ export const TKATabs: React.FC<Props> = ({
 
       {/* ================= MODAL HAPUS NILAI PER MAPEL (BARIS SISWA TKA) ================= */}
       {singleTkaDeleteModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-4 border border-rose-200 animate-in fade-in zoom-in-95">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div>

@@ -33,6 +33,99 @@ import {
   extractImageFilesFromDataTransfer,
   useWindowImagePaste,
 } from '../../utils/imageDropPaste';
+import { useDebouncedValue } from '../../hooks/useDebouncedValue';
+import { formatNomorKepegawaian } from '../../utils/teacherSync';
+
+const getJabatanBadgeClass = (pos: string) => {
+  switch (pos) {
+    case 'Tata Usaha':
+      return 'bg-sky-50 text-sky-800 border-sky-300 font-extrabold';
+    case 'Penjaga Sekolah':
+      return 'bg-amber-50 text-amber-800 border-amber-300 font-extrabold';
+    case 'Laboran':
+      return 'bg-purple-50 text-purple-800 border-purple-300 font-extrabold';
+    case 'Petugas Kebersihan':
+      return 'bg-teal-50 text-teal-800 border-teal-300 font-extrabold';
+    case 'Kepala Sekolah':
+      return 'bg-rose-50 text-rose-800 border-rose-300 font-extrabold';
+    default:
+      return 'bg-emerald-50 text-emerald-800 border-emerald-300 font-bold';
+  }
+};
+
+interface GuruTableRowProps {
+  teacher: Teacher;
+  onOpenZoom: (url: string, title: string) => void;
+  onEdit: (teacher: Teacher) => void;
+  onDelete: (teacher: Teacher) => void;
+}
+
+const GuruTableRow = React.memo<GuruTableRowProps>(
+  ({ teacher: t, onOpenZoom, onEdit, onDelete }) => (
+    <tr className="hover:bg-slate-50">
+      <td className="p-3">
+        <div className="flex items-center gap-2.5">
+          <img
+            src={t.fotoUrl}
+            alt={t.nama}
+            onClick={() => onOpenZoom(t.fotoUrl, t.nama)}
+            className="w-10 h-10 rounded-xl object-cover border border-slate-200 cursor-zoom-in"
+          />
+          <div>
+            <div className="font-bold text-slate-800">{t.nama}</div>
+            <div className="text-[11px] text-slate-500">{t.statusPernikahan}</div>
+          </div>
+        </div>
+      </td>
+      <td className="p-3 text-center">
+        <span className="inline-block px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-rose-50 text-rose-800 border border-rose-200">
+          {t.statusPegawai}
+        </span>
+      </td>
+      <td className="p-3 font-mono font-bold text-slate-700">
+        {formatNomorKepegawaian(t.statusPegawai, t.nip)}
+      </td>
+      <td className="p-3 text-slate-600 text-xs">
+        <div>{t.tempatLahir}, {t.tanggalLahir}</div>
+        <div className="text-[11px] text-slate-400">TMT: {t.tmtPertama}</div>
+      </td>
+      <td className="p-3 text-center">
+        <div className="flex flex-col items-center gap-1">
+          <span className={`inline-block px-3 py-1 rounded-full text-xs border shadow-2xs ${getJabatanBadgeClass(t.penugasan)}`}>
+            {t.penugasan}
+          </span>
+          {t.tugasTambahanKelas && (
+            <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-indigo-50 text-indigo-800 border border-indigo-200 whitespace-nowrap">
+              Wali Tambahan: {t.tugasTambahanKelas}
+            </span>
+          )}
+        </div>
+      </td>
+      <td className="p-3 text-center font-mono text-xs">
+        <span className="font-bold text-slate-800">{t.username}</span>
+      </td>
+      <td className="p-3 text-right">
+        <div className="flex items-center justify-end gap-1.5">
+          <button
+            onClick={() => onEdit(t)}
+            className="p-1.5 rounded-lg text-sky-600 hover:bg-sky-50"
+            title="Edit Data"
+          >
+            <Edit className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onDelete(t)}
+            className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer"
+            title="Hapus Data"
+          >
+            <Trash2 className="w-4 h-4" />
+          </button>
+        </div>
+      </td>
+    </tr>
+  )
+);
 
 type TeacherSortOption =
   | 'nama-asc'
@@ -68,6 +161,7 @@ export const GuruTab: React.FC<Props> = ({
 }) => {
   const [filterJabatan, setFilterJabatan] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const debouncedSearchQuery = useDebouncedValue(searchQuery, 300);
   const [sortBy, setSortBy] = useState<TeacherSortOption>('nama-asc');
   const [editId, setEditId] = useState<string | null>(null);
   const [nama, setNama] = useState('');
@@ -333,8 +427,8 @@ export const GuruTab: React.FC<Props> = ({
           ? !['Tata Usaha', 'Penjaga Sekolah', 'Laboran', 'Petugas Kebersihan', 'Kepala Sekolah'].includes(t.penugasan)
           : t.penugasan === filterJabatan;
       if (!matchesJabatan) return false;
-      if (!searchQuery.trim()) return true;
-      const q = searchQuery.toLowerCase().trim();
+      if (!debouncedSearchQuery.trim()) return true;
+      const q = debouncedSearchQuery.toLowerCase().trim();
       return (
         (t.nama || '').toLowerCase().includes(q) ||
         (t.nip || '').toLowerCase().includes(q) ||
@@ -394,7 +488,7 @@ export const GuruTab: React.FC<Props> = ({
           return compareName();
       }
     });
-  }, [teachers, filterJabatan, searchQuery, sortBy]);
+  }, [teachers, filterJabatan, debouncedSearchQuery, sortBy]);
 
   const handleToggleColumnSort = (col: 'nama' | 'status' | 'nip' | 'tmt' | 'jabatan') => {
     setSortBy((prev) => {
@@ -432,7 +526,7 @@ export const GuruTab: React.FC<Props> = ({
               Manajemen Data, Akun Login &amp; Foto Guru
             </h2>
             <p className="text-xs text-slate-500">
-              Mendukung hingga maksimal {MAX_TEACHERS} guru &amp; pegawai beserta Nama, NIP/NIPPPK, TTL, TMT Pertama,
+              Mendukung hingga maksimal {MAX_TEACHERS} guru &amp; pegawai beserta Nama, NIP / NI PPPK / NIKKI, TTL, TMT Pertama,
               Status Pernikahan, Penugasan, dan Akun Login Otomatis.
             </p>
           </div>
@@ -502,15 +596,15 @@ export const GuruTab: React.FC<Props> = ({
               onChange={(e) => setStatusPegawai(e.target.value as any)}
               className="w-full px-3.5 py-2 rounded-xl border-2 border-rose-600 text-xs font-extrabold bg-rose-50 text-rose-900"
             >
-              <option value="PNS">1. PNS (NIP.)</option>
-              <option value="PPPK">2. PPPK (NIPPPK.)</option>
-              <option value="KKI">3. KKI (NIKKI.)</option>
-              <option value="Honor">4. Honor ("-")</option>
+              <option value="PNS">1. PNS (Memakai NIP)</option>
+              <option value="PPPK">2. PPPK (Memakai NI PPPK)</option>
+              <option value="KKI">3. KKI (Memakai NIKKI)</option>
+              <option value="Honor">4. Honor (&quot;-&quot;)</option>
             </select>
           </div>
 
           <div>
-            <label className="block text-xs font-extrabold text-slate-600 mb-1">NIP / NIPPPK / NIKKI</label>
+            <label className="block text-xs font-extrabold text-slate-600 mb-1">NIP / NI PPPK / NIKKI</label>
             <input
               type="text"
               value={nip}
@@ -765,8 +859,8 @@ export const GuruTab: React.FC<Props> = ({
                   <option value="jabatan-desc">Jabatan / Penugasan (Z → A)</option>
                   <option value="status-asc">Status Pegawai (PNS → Honor)</option>
                   <option value="status-desc">Status Pegawai (Honor → PNS)</option>
-                  <option value="nip-asc">NIP / NIPPPK (Terkecil → Terbesar)</option>
-                  <option value="nip-desc">NIP / NIPPPK (Terbesar → Terkecil)</option>
+                  <option value="nip-asc">NIP / NI PPPK (Terkecil → Terbesar)</option>
+                  <option value="nip-desc">NIP / NI PPPK (Terbesar → Terkecil)</option>
                   <option value="tmt-asc">TMT Pertama (Terlama → Terbaru)</option>
                   <option value="tmt-desc">TMT Pertama (Terbaru → Terlama)</option>
                 </select>
@@ -921,9 +1015,9 @@ export const GuruTab: React.FC<Props> = ({
                     type="button"
                     onClick={() => handleToggleColumnSort('nip')}
                     className="flex items-center gap-1 hover:text-rose-700 cursor-pointer uppercase font-extrabold"
-                    title="Klik untuk mengurutkan berdasarkan NIP / NIPPPK / NIKKI"
+                    title="Klik untuk mengurutkan berdasarkan NIP / NI PPPK / NIKKI"
                   >
-                    <span>NIP / NIPPPK / NIKKI</span>
+                    <span>NIP / NI PPPK / NIKKI</span>
                     {sortBy === 'nip-asc' ? (
                       <ArrowUp className="w-3.5 h-3.5 text-rose-600" />
                     ) : sortBy === 'nip-desc' ? (
@@ -981,87 +1075,15 @@ export const GuruTab: React.FC<Props> = ({
                   </td>
                 </tr>
               ) : (
-                filteredAndSortedTeachers.map((t) => {
-                  const getJabatanBadge = (pos: string) => {
-                    switch (pos) {
-                      case 'Tata Usaha':
-                        return 'bg-sky-50 text-sky-800 border-sky-300 font-extrabold';
-                      case 'Penjaga Sekolah':
-                        return 'bg-amber-50 text-amber-800 border-amber-300 font-extrabold';
-                      case 'Laboran':
-                        return 'bg-purple-50 text-purple-800 border-purple-300 font-extrabold';
-                      case 'Petugas Kebersihan':
-                        return 'bg-teal-50 text-teal-800 border-teal-300 font-extrabold';
-                      case 'Kepala Sekolah':
-                        return 'bg-rose-50 text-rose-800 border-rose-300 font-extrabold';
-                      default:
-                        return 'bg-emerald-50 text-emerald-800 border-emerald-300 font-bold';
-                    }
-                  };
-
-                  return (
-                    <tr key={t.id} className="hover:bg-slate-50">
-                      <td className="p-3">
-                        <div className="flex items-center gap-2.5">
-                          <img
-                            src={t.fotoUrl}
-                            alt={t.nama}
-                            onClick={() => onOpenZoom(t.fotoUrl, t.nama)}
-                            className="w-10 h-10 rounded-xl object-cover border border-slate-200 cursor-zoom-in"
-                          />
-                          <div>
-                            <div className="font-bold text-slate-800">{t.nama}</div>
-                            <div className="text-[11px] text-slate-500">{t.statusPernikahan}</div>
-                          </div>
-                        </div>
-                      </td>
-                      <td className="p-3 text-center">
-                        <span className="inline-block px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-rose-50 text-rose-800 border border-rose-200">
-                          {t.statusPegawai}
-                        </span>
-                      </td>
-                      <td className="p-3 font-mono font-bold text-slate-700">{t.nip || '-'}</td>
-                      <td className="p-3 text-slate-600 text-xs">
-                        <div>{t.tempatLahir}, {t.tanggalLahir}</div>
-                        <div className="text-[11px] text-slate-400">TMT: {t.tmtPertama}</div>
-                      </td>
-                      <td className="p-3 text-center">
-                        <div className="flex flex-col items-center gap-1">
-                          <span className={`inline-block px-3 py-1 rounded-full text-xs border shadow-2xs ${getJabatanBadge(t.penugasan)}`}>
-                            {t.penugasan}
-                          </span>
-                          {t.tugasTambahanKelas && (
-                            <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-indigo-50 text-indigo-800 border border-indigo-200 whitespace-nowrap">
-                              Wali Tambahan: {t.tugasTambahanKelas}
-                            </span>
-                          )}
-                        </div>
-                      </td>
-                      <td className="p-3 text-center font-mono text-xs">
-                        <span className="font-bold text-slate-800">{t.username}</span>
-                      </td>
-                      <td className="p-3 text-right">
-                        <div className="flex items-center justify-end gap-1.5">
-                          <button
-                            onClick={() => handleEdit(t)}
-                            className="p-1.5 rounded-lg text-sky-600 hover:bg-sky-50"
-                            title="Edit Data"
-                          >
-                            <Edit className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setDeletingTeacher(t)}
-                            className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer"
-                            title="Hapus Data"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })
+                filteredAndSortedTeachers.map((t) => (
+                  <GuruTableRow
+                    key={t.id}
+                    teacher={t}
+                    onOpenZoom={onOpenZoom}
+                    onEdit={handleEdit}
+                    onDelete={setDeletingTeacher}
+                  />
+                ))
               )}
             </tbody>
           </table>
@@ -1070,7 +1092,7 @@ export const GuruTab: React.FC<Props> = ({
 
       {/* Modal Konfirmasi Hapus Guru/Pegawai */}
       {deletingTeacher && (
-        <div className="fixed inset-0 z-[950] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[950] bg-slate-900/75 flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4">
             <h3 className="font-display font-black text-base text-slate-900">
               Hapus Data Guru / Pegawai?

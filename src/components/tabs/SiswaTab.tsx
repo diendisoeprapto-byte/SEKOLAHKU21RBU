@@ -55,6 +55,7 @@ import {
 import {
   validateStudentsAgainstKelasConfig,
   applyAutoFixStudentClassDiscrepancies,
+  StudentFlagSummary,
 } from '../../utils/studentClassValidation';
 import {
   extractImageFilesFromClipboard,
@@ -70,6 +71,209 @@ import {
   saveStoredFaceProfiles,
   subscribeFaceProfilesFromCloud,
 } from '../../utils/faceRecognition';
+
+interface SiswaTableRowProps {
+  student: Student;
+  studentFlag?: StudentFlagSummary;
+  displayPhoto: string;
+  hasFaceId: boolean;
+  waProofUrl: string;
+  onOpenZoom: (url: string, title: string) => void;
+  onClassChange: (id: string, targetClass: string) => void;
+  onGraduate: (ids: string[]) => void;
+  onEdit: (student: Student) => void;
+  onDelete: (student: Student) => void;
+  onShowToast: (msg: string, type?: 'success' | 'error') => void;
+}
+
+const SiswaTableRow = React.memo<SiswaTableRowProps>(
+  ({
+    student: s,
+    studentFlag,
+    displayPhoto,
+    hasFaceId,
+    waProofUrl,
+    onOpenZoom,
+    onClassChange,
+    onGraduate,
+    onEdit,
+    onDelete,
+    onShowToast,
+  }) => (
+    <tr
+      className={
+        studentFlag
+          ? studentFlag.highestSeverity === 'error'
+            ? 'bg-rose-50/70 hover:bg-rose-50'
+            : 'bg-amber-50/60 hover:bg-amber-50'
+          : 'hover:bg-slate-50'
+      }
+    >
+      <td className="p-3">
+        <div className="flex items-center gap-2.5">
+          <img
+            src={displayPhoto}
+            alt={s.nama}
+            onClick={() => onOpenZoom(displayPhoto, s.nama)}
+            title={hasFaceId ? 'Terhubung dengan Face ID' : s.nama}
+            className="w-10 h-10 rounded-xl object-cover border border-slate-200 cursor-zoom-in shrink-0"
+          />
+          <div>
+            <div className="font-bold text-slate-800 flex flex-wrap items-center gap-1.5">
+              <span>{s.nama}</span>
+              {hasFaceId && (
+                <span
+                  title="Foto terhubung dengan data Face ID Absensi"
+                  className="inline-flex items-center px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 border border-indigo-200 text-[9px] font-black uppercase"
+                >
+                  Face ID ✓
+                </span>
+              )}
+              {studentFlag && (
+                <span
+                  title={studentFlag.reasons.join(' | ')}
+                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-black uppercase ${
+                    studentFlag.highestSeverity === 'error'
+                      ? 'bg-rose-600 text-white'
+                      : 'bg-amber-500 text-white'
+                  }`}
+                >
+                  <AlertTriangle className="w-2.5 h-2.5" /> Ter-Flag
+                </span>
+              )}
+            </div>
+            <div className="text-[11px] font-mono text-rose-700 font-bold">{s.barcodeId}</div>
+            {studentFlag && (
+              <div className="text-[10px] font-semibold text-rose-700 mt-0.5 max-w-[240px]">
+                {studentFlag.reasons[0]}
+              </div>
+            )}
+          </div>
+        </div>
+      </td>
+      <td className="p-3">
+        <div className="font-mono text-xs font-bold text-slate-700">NIK: {s.nik || '-'}</div>
+        <div className="font-mono text-[11px] text-slate-500">NISN: {s.nisn}</div>
+      </td>
+      <td className="p-3">
+        <div className="font-bold text-slate-800">
+          {s.jenisKelamin === 'P' ? 'Perempuan (P)' : 'Laki-Laki (L)'} • {s.agama}
+        </div>
+        <div className="text-[11px] text-slate-500">
+          {s.tempatLahir || '-'}, {s.tanggalLahir || '-'}
+        </div>
+      </td>
+      <td className="p-3 max-w-[200px]">
+        <span
+          className={`inline-block px-2 py-0.5 rounded-lg text-[10px] font-bold ${
+            isSiswaInklusi(s.kebutuhanKhusus)
+              ? 'bg-amber-100 text-amber-900 border border-amber-300'
+              : 'bg-slate-100 text-slate-600'
+          }`}
+        >
+          {s.kebutuhanKhusus || 'Tidak Ada (Reguler)'}
+        </span>
+      </td>
+      <td className="p-3 max-w-[210px]">
+        <div className="text-xs text-slate-700 font-semibold truncate">
+          Ayah: {s.namaAyah || '-'} | Ibu: {s.namaIbu || '-'}
+        </div>
+        <div className="mt-0.5 flex items-center gap-1 text-[11px] font-mono">
+          <Phone className="w-3 h-3 text-emerald-600 shrink-0" />
+          {s.noTelpOrtu ? (
+            <span className="font-bold text-emerald-700">{s.noTelpOrtu}</span>
+          ) : (
+            <span className="text-slate-400 italic font-sans">No. WA Ortu belum diisi</span>
+          )}
+        </div>
+        <div className="text-[11px] text-slate-500 truncate mt-0.5" title={s.alamat}>
+          {s.alamat || '-'}
+        </div>
+      </td>
+      <td className="p-3">
+        <select
+          value={s.kelas}
+          onChange={(e) => onClassChange(s.id, e.target.value)}
+          className="px-2 py-1 rounded-lg border border-slate-300 text-xs font-bold bg-white"
+        >
+          {CLASSES_LIST.map((c) => (
+            <option key={c} value={c}>
+              {c}
+            </option>
+          ))}
+        </select>
+      </td>
+      <td className="p-3 font-mono text-xs">
+        <div className="font-bold text-slate-700">{s.username}</div>
+        <div className="text-slate-500">{s.password}</div>
+      </td>
+      <td className="p-3 text-right">
+        <div className="flex items-center justify-end gap-1">
+          {waProofUrl ? (
+            <a
+              href={waProofUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={() =>
+                onShowToast(
+                  `Membuka WhatsApp konfirmasi kehadiran untuk ${s.nama} (${s.noTelpOrtu})`,
+                  'success'
+                )
+              }
+              className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold inline-flex items-center gap-1 shadow-2xs transition whitespace-nowrap"
+              title={`Kirim WhatsApp konfirmasi kehadiran ke orang tua (${s.noTelpOrtu})`}
+            >
+              <MessageCircle className="w-3.5 h-3.5" />
+              <span>Kirim WA</span>
+            </a>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                onEdit({ ...s });
+                onShowToast(
+                  `No. Telpon / WA orang tua ${s.nama} belum diisi. Silakan lengkapi di form edit.`,
+                  'error'
+                );
+              }}
+              className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-amber-50 text-slate-500 hover:text-amber-700 border border-slate-200 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition whitespace-nowrap"
+              title="No. Telpon / WA Orang Tua belum diisi — klik untuk mengisi"
+            >
+              <MessageCircle className="w-3.5 h-3.5" />
+              <span>Kirim WA</span>
+            </button>
+          )}
+          {isKelas6Class(s.kelas) && (
+            <button
+              type="button"
+              onClick={() => onGraduate([s.id])}
+              className="p-1.5 rounded-lg text-emerald-700 hover:bg-emerald-50 cursor-pointer"
+              title="Luluskan Siswa Kelas 6 Ini ke Portal Alumni"
+            >
+              <GraduationCap className="w-4 h-4" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => onEdit({ ...s })}
+            className="p-1.5 rounded-lg text-sky-600 hover:bg-sky-50 cursor-pointer"
+            title="Edit / Detail Siswa"
+          >
+            <Edit className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onDelete(s)}
+            className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer"
+            title="Hapus Siswa"
+          >
+            <Trash2 className="w-4 h-4" />
+          </button>
+        </div>
+      </td>
+    </tr>
+  )
+);
 
 export type StudentSortOption =
   | 'nama-asc'
@@ -154,7 +358,7 @@ export const SiswaTab: React.FC<Props> = ({
     const t = setTimeout(() => {
       setDebouncedSearchQuery(searchQuery);
       setCurrentPage(1);
-    }, 250);
+    }, 300);
     return () => clearTimeout(t);
   }, [searchQuery]);
 
@@ -1570,185 +1774,20 @@ export const SiswaTab: React.FC<Props> = ({
                       : 'Konfirmasi Kehadiran (Data Siswa)',
                   });
                   return (
-                  <tr
-                    key={s.id}
-                    className={
-                      studentFlag
-                        ? studentFlag.highestSeverity === 'error'
-                          ? 'bg-rose-50/70 hover:bg-rose-50'
-                          : 'bg-amber-50/60 hover:bg-amber-50'
-                        : 'hover:bg-slate-50'
-                    }
-                  >
-                    <td className="p-3">
-                      <div className="flex items-center gap-2.5">
-                        {(() => {
-                          const displayPhoto = resolveStudentDisplayPhoto(s, faceProfiles);
-                          const hasFaceId = Boolean(faceProfiles[s.id]);
-                          return (
-                            <img
-                              src={displayPhoto}
-                              alt={s.nama}
-                              onClick={() => onOpenZoom(displayPhoto, s.nama)}
-                              title={hasFaceId ? 'Terhubung dengan Face ID' : s.nama}
-                              className="w-10 h-10 rounded-xl object-cover border border-slate-200 cursor-zoom-in shrink-0"
-                            />
-                          );
-                        })()}
-                        <div>
-                          <div className="font-bold text-slate-800 flex flex-wrap items-center gap-1.5">
-                            <span>{s.nama}</span>
-                            {faceProfiles[s.id] && (
-                              <span
-                                title="Foto terhubung dengan data Face ID Absensi"
-                                className="inline-flex items-center px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 border border-indigo-200 text-[9px] font-black uppercase"
-                              >
-                                Face ID ✓
-                              </span>
-                            )}
-                            {studentFlag && (
-                              <span
-                                title={studentFlag.reasons.join(' | ')}
-                                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-black uppercase ${
-                                  studentFlag.highestSeverity === 'error'
-                                    ? 'bg-rose-600 text-white'
-                                    : 'bg-amber-500 text-white'
-                                }`}
-                              >
-                                <AlertTriangle className="w-2.5 h-2.5" /> Ter-Flag
-                              </span>
-                            )}
-                          </div>
-                          <div className="text-[11px] font-mono text-rose-700 font-bold">{s.barcodeId}</div>
-                          {studentFlag && (
-                            <div className="text-[10px] font-semibold text-rose-700 mt-0.5 max-w-[240px]">
-                              {studentFlag.reasons[0]}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    </td>
-                    <td className="p-3">
-                      <div className="font-mono text-xs font-bold text-slate-700">NIK: {s.nik || '-'}</div>
-                      <div className="font-mono text-[11px] text-slate-500">NISN: {s.nisn}</div>
-                    </td>
-                    <td className="p-3">
-                      <div className="font-bold text-slate-800">
-                        {s.jenisKelamin === 'P' ? 'Perempuan (P)' : 'Laki-Laki (L)'} • {s.agama}
-                      </div>
-                      <div className="text-[11px] text-slate-500">
-                        {s.tempatLahir || '-'}, {s.tanggalLahir || '-'}
-                      </div>
-                    </td>
-                    <td className="p-3 max-w-[200px]">
-                      <span
-                        className={`inline-block px-2 py-0.5 rounded-lg text-[10px] font-bold ${
-                          isSiswaInklusi(s.kebutuhanKhusus)
-                            ? 'bg-amber-100 text-amber-900 border border-amber-300'
-                            : 'bg-slate-100 text-slate-600'
-                        }`}
-                      >
-                        {s.kebutuhanKhusus || 'Tidak Ada (Reguler)'}
-                      </span>
-                    </td>
-                    <td className="p-3 max-w-[210px]">
-                      <div className="text-xs text-slate-700 font-semibold truncate">
-                        Ayah: {s.namaAyah || '-'} | Ibu: {s.namaIbu || '-'}
-                      </div>
-                      <div className="mt-0.5 flex items-center gap-1 text-[11px] font-mono">
-                        <Phone className="w-3 h-3 text-emerald-600 shrink-0" />
-                        {s.noTelpOrtu ? (
-                          <span className="font-bold text-emerald-700">{s.noTelpOrtu}</span>
-                        ) : (
-                          <span className="text-slate-400 italic font-sans">No. WA Ortu belum diisi</span>
-                        )}
-                      </div>
-                      <div className="text-[11px] text-slate-500 truncate mt-0.5" title={s.alamat}>
-                        {s.alamat || '-'}
-                      </div>
-                    </td>
-                    <td className="p-3">
-                      <select
-                        value={s.kelas}
-                        onChange={(e) => handleClassChange(s.id, e.target.value)}
-                        className="px-2 py-1 rounded-lg border border-slate-300 text-xs font-bold bg-white"
-                      >
-                        {CLASSES_LIST.map((c) => (
-                          <option key={c} value={c}>
-                            {c}
-                          </option>
-                        ))}
-                      </select>
-                    </td>
-                    <td className="p-3 font-mono text-xs">
-                      <div className="font-bold text-slate-700">{s.username}</div>
-                      <div className="text-slate-500">{s.password}</div>
-                    </td>
-                    <td className="p-3 text-right">
-                      <div className="flex items-center justify-end gap-1">
-                        {waProofLink.url ? (
-                          <a
-                            href={waProofLink.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            onClick={() =>
-                              showToast(
-                                `Membuka WhatsApp konfirmasi kehadiran untuk ${s.nama} (${s.noTelpOrtu})`,
-                                'success'
-                              )
-                            }
-                            className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold inline-flex items-center gap-1 shadow-2xs transition whitespace-nowrap"
-                            title={`Kirim WhatsApp konfirmasi kehadiran ke orang tua (${s.noTelpOrtu})`}
-                          >
-                            <MessageCircle className="w-3.5 h-3.5" />
-                            <span>Kirim WA</span>
-                          </a>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingStudent({ ...s });
-                              showToast(
-                                `No. Telpon / WA orang tua ${s.nama} belum diisi. Silakan lengkapi di form edit.`,
-                                'error'
-                              );
-                            }}
-                            className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-amber-50 text-slate-500 hover:text-amber-700 border border-slate-200 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition whitespace-nowrap"
-                            title="No. Telpon / WA Orang Tua belum diisi — klik untuk mengisi"
-                          >
-                            <MessageCircle className="w-3.5 h-3.5" />
-                            <span>Kirim WA</span>
-                          </button>
-                        )}
-                        {isKelas6Class(s.kelas) && (
-                          <button
-                            type="button"
-                            onClick={() => handleOpenGraduateModal([s.id])}
-                            className="p-1.5 rounded-lg text-emerald-700 hover:bg-emerald-50 cursor-pointer"
-                            title="Luluskan Siswa Kelas 6 Ini ke Portal Alumni"
-                          >
-                            <GraduationCap className="w-4 h-4" />
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => setEditingStudent({ ...s })}
-                          className="p-1.5 rounded-lg text-sky-600 hover:bg-sky-50 cursor-pointer"
-                          title="Edit / Detail Siswa"
-                        >
-                          <Edit className="w-4 h-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setDeletingStudent(s)}
-                          className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer"
-                          title="Hapus Siswa"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
+                    <SiswaTableRow
+                      key={s.id}
+                      student={s}
+                      studentFlag={studentFlag}
+                      displayPhoto={resolveStudentDisplayPhoto(s, faceProfiles)}
+                      hasFaceId={Boolean(faceProfiles[s.id])}
+                      waProofUrl={waProofLink.url || ''}
+                      onOpenZoom={onOpenZoom}
+                      onClassChange={handleClassChange}
+                      onGraduate={handleOpenGraduateModal}
+                      onEdit={setEditingStudent}
+                      onDelete={setDeletingStudent}
+                      onShowToast={showToast}
+                    />
                   );
                 })
               )}
@@ -1788,7 +1827,7 @@ export const SiswaTab: React.FC<Props> = ({
 
       {/* Modal Konfirmasi Hapus 1 Siswa */}
       {deletingStudent && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-4">
             <div className="flex items-center gap-3 text-rose-600">
               <div className="w-11 h-11 rounded-2xl bg-rose-100 flex items-center justify-center shrink-0">
@@ -1847,7 +1886,7 @@ export const SiswaTab: React.FC<Props> = ({
 
       {/* Modal Kelulusan Siswa Kelas 6 */}
       {isGraduateModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/65 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+        <div className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-white rounded-3xl max-w-2xl w-full p-6 shadow-2xl border-2 border-emerald-200 space-y-4 my-6">
             <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
               <div className="flex items-center gap-3">
@@ -2074,7 +2113,7 @@ export const SiswaTab: React.FC<Props> = ({
 
       {/* Modal Konfirmasi Hapus Massal Siswa */}
       {isBulkDeleteOpen && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-4">
             <div className="flex items-center gap-3 text-rose-600">
               <div className="w-11 h-11 rounded-2xl bg-rose-100 flex items-center justify-center shrink-0">
@@ -2129,7 +2168,7 @@ export const SiswaTab: React.FC<Props> = ({
 
       {/* Modal Edit / Detail Siswa */}
       {editingStudent && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+        <div className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-white rounded-3xl max-w-2xl w-full p-6 shadow-2xl space-y-4 my-8">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
               <h3 className="font-display font-black text-lg text-slate-800 flex items-center gap-2">

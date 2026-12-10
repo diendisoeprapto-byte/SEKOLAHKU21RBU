@@ -1600,7 +1600,7 @@ export const KurikulumTabs: React.FC<Props> = ({
 
       {/* Modal Tambah CP Baru */}
       {isAddCpModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-4 border border-slate-100 animate-in fade-in zoom-in-95">
             <div className="flex items-center justify-between border-b pb-3">
               <h3 className="font-display font-black text-base text-slate-900 flex items-center gap-2">
@@ -1706,7 +1706,7 @@ export const KurikulumTabs: React.FC<Props> = ({
 
       {/* Modal Tambah TP Baru */}
       {isAddTpModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-4 border border-slate-100 animate-in fade-in zoom-in-95">
             <div className="flex items-center justify-between border-b pb-3">
               <h3 className="font-display font-black text-base text-slate-900 flex items-center gap-2">
@@ -2044,7 +2044,7 @@ export const KurikulumTabs: React.FC<Props> = ({
             });
 
             return (
-              <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+              <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
                 <div className="bg-white rounded-3xl max-w-3xl w-full p-6 shadow-2xl border border-slate-200 space-y-4 max-h-[90vh] flex flex-col">
                   {/* Modal Header */}
                   <div className="flex items-start justify-between border-b border-slate-100 pb-3">
@@ -2192,7 +2192,7 @@ export const KurikulumTabs: React.FC<Props> = ({
 
           {/* Modal Edit Pembina Ekstrakurikuler */}
           {editingPembinaEkskul && (
-            <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
               <div className="bg-white rounded-3xl shadow-2xl max-w-md w-full p-6 space-y-4 border border-slate-200 animate-in fade-in zoom-in-95 duration-200">
                 <div className="flex items-center justify-between border-b border-slate-100 pb-3">
                   <div className="flex items-center gap-2.5">
@@ -2270,7 +2270,7 @@ export const KurikulumTabs: React.FC<Props> = ({
       )}
 
       {/* ============================================================== */}
-      {/* 3.5 MENU KOKURIKULER (MAKSIMAL 3 DIMENSI PROFIL LULUSAN)        */}
+      {/* 3.5 MENU KOKURIKULER (MAKSIMAL 3 DIMENSI PROFIL LULUSAN) */}
       {/* ============================================================== */}
       {subType === 'kokurikuler' && (
         <div className="space-y-6">
@@ -2648,7 +2648,7 @@ export const KurikulumTabs: React.FC<Props> = ({
 
       {/* Modal Import CP & TP dari Excel */}
       {isImportCpTpModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl space-y-5 border border-slate-100 animate-in fade-in zoom-in-95">
             <div className="flex items-center justify-between border-b pb-3">
               <div className="flex items-center gap-2.5">

@@ -2661,7 +2661,7 @@ export const AbsensiTab: React.FC<Props> = ({
                   <div className="pointer-events-none absolute inset-0 z-20 flex flex-col justify-between p-3">
                     <div className="flex items-center justify-between gap-2 flex-wrap">
                       <div
-                        className={`flex items-center text-[10px] font-black uppercase tracking-wider bg-black/55 backdrop-blur-xs px-2.5 py-1 rounded-full ${
+                        className={`flex items-center text-[10px] font-black uppercase tracking-wider bg-black/55 px-2.5 py-1 rounded-full ${
                           scanMode === 'dual' ? 'text-purple-200' : 'text-emerald-400'
                         }`}
                       >
@@ -2681,7 +2681,7 @@ export const AbsensiTab: React.FC<Props> = ({
                       )}
                     </div>
                     <div className="laser-line" />
-                    <div className="text-center text-[11px] font-bold text-white/95 bg-black/65 backdrop-blur-xs py-1.5 px-3 rounded-xl mx-auto max-w-full leading-snug line-clamp-2">
+                    <div className="text-center text-[11px] font-bold text-white/95 bg-black/65 py-1.5 px-3 rounded-xl mx-auto max-w-full leading-snug line-clamp-2">
                       {scanMode === 'dual'
                         ? faceStatusText
                         : 'Arahkan garis barcode (CODE-128) atau QR ke kotak pemindai'}
@@ -2825,7 +2825,7 @@ export const AbsensiTab: React.FC<Props> = ({
                     {faceCameraActive && (
                       <div className="pointer-events-none absolute inset-0 z-20 flex flex-col justify-between p-3">
                         <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center text-[10px] font-black uppercase text-indigo-200 tracking-wider bg-black/55 backdrop-blur-xs px-2.5 py-1 rounded-full">
+                          <div className="flex items-center text-[10px] font-black uppercase text-indigo-200 tracking-wider bg-black/55 px-2.5 py-1 rounded-full">
                             <span className="w-2 h-2 rounded-full bg-indigo-400 animate-ping mr-1.5" />
                             Kamera Wajah • {faceCandidates.length} Profil
                           </div>
@@ -2835,7 +2835,7 @@ export const AbsensiTab: React.FC<Props> = ({
                             </span>
                           )}
                         </div>
-                        <div className="text-center text-[11px] font-bold text-white/95 bg-black/65 backdrop-blur-xs py-1.5 px-3 rounded-xl mx-auto max-w-full leading-snug line-clamp-2">
+                        <div className="text-center text-[11px] font-bold text-white/95 bg-black/65 py-1.5 px-3 rounded-xl mx-auto max-w-full leading-snug line-clamp-2">
                           {faceStatusText}
                         </div>
                       </div>
@@ -3945,7 +3945,7 @@ export const AbsensiTab: React.FC<Props> = ({
         );
 
         return (
-          <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
             <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-3xl max-h-[90vh] overflow-hidden flex flex-col">
               <div className="p-5 border-b border-slate-100 flex items-center justify-between gap-3 bg-indigo-50/60">
                 <div className="flex items-center gap-3">
@@ -4014,7 +4014,7 @@ export const AbsensiTab: React.FC<Props> = ({
                         type="button"
                         onClick={handleFlipEnrollCamera}
                         disabled={isInitializingEnrollCam}
-                        className="px-2.5 py-1 rounded-lg bg-black/65 hover:bg-black/80 text-white text-[10px] font-extrabold border border-white/20 flex items-center gap-1 cursor-pointer backdrop-blur-xs"
+                        className="px-2.5 py-1 rounded-lg bg-black/65 hover:bg-black/80 text-white text-[10px] font-extrabold border border-white/20 flex items-center gap-1 cursor-pointer"
                         title="Balik kamera depan/belakang (iPhone/iPad/HP)"
                       >
                         <SwitchCamera className="w-3 h-3" />
@@ -4024,7 +4024,7 @@ export const AbsensiTab: React.FC<Props> = ({
                         type="button"
                         onClick={() => startEnrollCamera()}
                         disabled={isInitializingEnrollCam}
-                        className="px-2.5 py-1 rounded-lg bg-indigo-600/90 hover:bg-indigo-600 text-white text-[10px] font-extrabold border border-indigo-300/40 flex items-center gap-1 cursor-pointer backdrop-blur-xs"
+                        className="px-2.5 py-1 rounded-lg bg-indigo-600/90 hover:bg-indigo-600 text-white text-[10px] font-extrabold border border-indigo-300/40 flex items-center gap-1 cursor-pointer"
                         title="Hubungkan ulang kamera (iOS / Desktop)"
                       >
                         <RefreshCw className={`w-3 h-3 ${isInitializingEnrollCam ? 'animate-spin' : ''}`} />
@@ -4278,7 +4278,7 @@ export const AbsensiTab: React.FC<Props> = ({
       })()}
       {/* Modal Pengaturan Notifikasi Otomatis Telegram & WhatsApp */}
       {isNotifSettingsOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-2xl max-h-[90vh] overflow-hidden flex flex-col">
             <div className="p-5 border-b border-slate-100 flex items-center justify-between gap-3 bg-sky-50/70">
               <div className="flex items-center gap-3">

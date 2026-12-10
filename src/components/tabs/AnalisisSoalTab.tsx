@@ -1926,7 +1926,7 @@ export const AnalisisSoalTab: React.FC<Props> = ({
                         if (!active || !payload || !payload.length) return null;
                         const d = payload[0].payload as (typeof rechartsQuestionData)[number];
                         return (
-                          <div className="bg-white/95 backdrop-blur-xs p-3 rounded-xl border border-slate-200 shadow-lg text-xs max-w-[260px] space-y-1.5">
+                          <div className="bg-white/95 p-3 rounded-xl border border-slate-200 shadow-lg text-xs max-w-[260px] space-y-1.5">
                             <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-1">
                               <span className="font-display font-black text-slate-900">
                                 Soal No. {d.no} ({d.tipe})
@@ -2448,7 +2448,7 @@ export const AnalisisSoalTab: React.FC<Props> = ({
           clearMapelOptions.length > 0 && selectedClearCbtMapels.length === 0;
 
         return (
-          <div className="no-print fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="no-print fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
             <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-slate-100 space-y-4 max-h-[90vh] overflow-y-auto">
               <div className="flex items-start justify-between gap-3">
                 <div>

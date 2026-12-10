@@ -2378,7 +2378,7 @@ export const StudentDashboard: React.FC<Props> = ({
               </div>
             </div>
 
-            <div className="bg-white/15 backdrop-blur-md p-4 rounded-3xl border border-white/20 text-center sm:text-right shrink-0">
+            <div className="bg-white/15 p-4 rounded-3xl border border-white/20 text-center sm:text-right shrink-0">
               <span className="text-[11px] font-extrabold uppercase text-yellow-200 block">Status Siswa</span>
               <span className="text-base font-black text-white block mt-0.5">
                 {currentStudent.kebutuhanKhusus && currentStudent.kebutuhanKhusus !== 'Tidak Ada (Reguler)'
@@ -2725,7 +2725,7 @@ export const StudentDashboard: React.FC<Props> = ({
         <div className="relative overflow-hidden rounded-[2rem] bg-gradient-to-r from-amber-500 via-orange-500 to-rose-600 p-6 md:p-8 text-white shadow-lg">
           <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-6">
             <div className="space-y-2 max-w-xl">
-              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-black uppercase bg-white/20 backdrop-blur-md text-amber-100 border border-white/30">
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-black uppercase bg-white/20 text-amber-100 border border-white/30">
                 <HeartHandshake className="w-3.5 h-3.5" /> Pembiasaan Karakter Positif Harian
               </span>
               <h1 className="text-2xl md:text-3xl font-display font-black tracking-tight text-white drop-shadow-xs">
@@ -2737,7 +2737,7 @@ export const StudentDashboard: React.FC<Props> = ({
               </p>
             </div>
 
-            <div className="bg-white/15 backdrop-blur-md p-4 rounded-3xl border border-white/25 text-center shrink-0 min-w-[200px]">
+            <div className="bg-white/15 p-4 rounded-3xl border border-white/25 text-center shrink-0 min-w-[200px]">
               <span className="text-[11px] font-extrabold uppercase text-amber-200 block">Kepatuhan Hari Ini</span>
               <div className="flex items-baseline justify-center gap-1 mt-1">
                 <span className="text-3xl font-black text-white">{currentCompletedCount}</span>
@@ -3164,7 +3164,7 @@ export const StudentDashboard: React.FC<Props> = ({
 
         {/* MODAL SUKSES PENGIRIMAN */}
         {kebiasaanSuccessModal && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200">
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 animate-in fade-in duration-200">
             <div className="bg-white w-full max-w-md rounded-3xl p-6 shadow-2xl border-2 border-emerald-400 text-center space-y-4">
               <div className="w-16 h-16 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto">
                 <CheckCircle2 className="w-10 h-10" />
@@ -4119,7 +4119,7 @@ export const StudentDashboard: React.FC<Props> = ({
 
       {/* MODAL SEDERHANA: NOTIFIKASI WAKTU UJIAN BERAKHIR & AUTO-SUBMIT KE DATABASE */}
       {timeUpModal?.isOpen && (
-        <div className="fixed inset-0 z-[1050] bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[1050] bg-slate-900/70 flex items-center justify-center p-4">
           <div className="bg-white max-w-md w-full rounded-[2rem] p-6 sm:p-7 shadow-2xl border-2 border-rose-200 text-center space-y-4 animate-in zoom-in-95 duration-200">
             <div
               className={`w-16 h-16 rounded-2xl mx-auto flex items-center justify-center shadow-lg ${
@@ -4200,7 +4200,7 @@ export const StudentDashboard: React.FC<Props> = ({
       )}
 
       {submittingModalState.isOpen && (
-        <div className="fixed inset-0 z-[9999] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[9999] bg-slate-950/85 flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl max-w-md w-full p-6 text-center space-y-4 shadow-2xl border-2 border-rose-200">
             {submittingModalState.status === 'success' ? (
               <div className="w-16 h-16 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto">

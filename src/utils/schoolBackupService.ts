@@ -58,6 +58,23 @@ export const SCHOOL_FIRESTORE_COLLECTIONS = [
 ] as const;
 
 export const TENANT_SUBCOLLECTIONS = [
+  'teachers',
+  'users',
+  'students',
+  'media_ajar',
+  'perpustakaan',
+  'pinjaman',
+  'peminjaman_perpustakaan',
+  'log_literasi',
+  'grades',
+  'final_grades',
+  'assessments',
+  'kokurikuler',
+  'kktp_settings',
+  'attendance',
+  'school_data',
+  'backups',
+  'settings',
   'learning_docs',
   'learning_journals',
   'learning_remedials',

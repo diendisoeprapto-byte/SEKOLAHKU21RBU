@@ -1172,7 +1172,7 @@ export const LaporanAbsensiTab: React.FC<Props> = ({
 
         {/* MODAL PIAGAM PENGHARGAAN KEHADIRAN */}
         {selectedPiagam && (
-          <div className="fixed inset-0 z-[950] bg-slate-900/75 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+          <div className="fixed inset-0 z-[950] bg-slate-900/75 flex items-center justify-center p-4 overflow-y-auto">
             <div className="bg-white max-w-2xl w-full rounded-3xl p-6 shadow-2xl border-4 border-amber-300 space-y-5 relative my-8">
               {/* Close Button */}
               <button

@@ -42,6 +42,7 @@ import {
   getAssessmentCount,
   getActiveFilters,
 } from '../../utils/storage';
+import { formatNipLabel } from '../../utils/teacherSync';
 
 interface Props {
   activeUser: ActiveUser;
@@ -2949,7 +2950,7 @@ export const ManajemenASAJTab: React.FC<Props> = ({
 
       {/* Modal Detail Nilai Per Mapel */}
       {editingMapelStudentId && (
-        <div className="no-print fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="no-print fixed inset-0 z-50 bg-slate-900/70 flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl max-w-xl w-full p-6 shadow-2xl border-2 border-rose-100 space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div>
@@ -3080,7 +3081,7 @@ const PrintASAJTemplate: React.FC<{
             <div>Kepala Sekolah,</div>
             <div className="h-12" />
             <div className="font-bold underline">{profile.kepalaSekolah.nama}</div>
-            <div>NIP. {profile.kepalaSekolah.nip}</div>
+            <div>{formatNipLabel(profile.kepalaSekolah.status, profile.kepalaSekolah.nip)}</div>
           </div>
         </div>
       </div>
@@ -3218,7 +3219,7 @@ const PrintASAJTemplate: React.FC<{
             <div>Kepala {profile.name},</div>
             <div className="h-16" />
             <div className="font-bold underline">{profile.kepalaSekolah.nama}</div>
-            <div>NIP. {profile.kepalaSekolah.nip}</div>
+            <div>{formatNipLabel(profile.kepalaSekolah.status, profile.kepalaSekolah.nip)}</div>
           </div>
         </div>
       </div>
@@ -3277,7 +3278,7 @@ const PrintASAJTemplate: React.FC<{
             <div>Kepala Sekolah,</div>
             <div className="h-16" />
             <div className="font-bold underline">{profile.kepalaSekolah.nama}</div>
-            <div>NIP. {profile.kepalaSekolah.nip}</div>
+            <div>{formatNipLabel(profile.kepalaSekolah.status, profile.kepalaSekolah.nip)}</div>
           </div>
         </div>
       </div>
@@ -3334,7 +3335,7 @@ const PrintASAJTemplate: React.FC<{
             <div>Kepala Sekolah,</div>
             <div className="h-16" />
             <div className="font-bold underline">{profile.kepalaSekolah.nama}</div>
-            <div>NIP. {profile.kepalaSekolah.nip}</div>
+            <div>{formatNipLabel(profile.kepalaSekolah.status, profile.kepalaSekolah.nip)}</div>
           </div>
         </div>
       </div>

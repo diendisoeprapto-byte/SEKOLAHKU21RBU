@@ -47,6 +47,11 @@ import {
 } from '../../utils/inklusiCurriculumFirestore';
 import { syncRaporSemesterToBukuInduk } from '../../utils/bukuIndukFirestore';
 import { classifyKktpScore } from '../../utils/kktpInterval';
+import {
+  extractSubjectReligion,
+  isReligionSubject,
+  matchesStudentReligion,
+} from '../../utils/religionUtils';
 
 interface Props {
   profile: SchoolProfile;
@@ -85,11 +90,6 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
     setSelectedSemester(activeSemester);
   }, [activeSemester]);
 
-  const filteredStudents = useMemo(
-    () => students.filter((s) => s.kelas === selectedClass),
-    [students, selectedClass]
-  );
-
   const availableSubjects = useMemo(() => {
     const classList = getStoredSubjectsForClass(selectedClass);
     if (classList.length > 0) return classList;
@@ -103,6 +103,21 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
   );
 
   const [selectedSubjectId, setSelectedSubjectId] = useState<string>(availableSubjects[0]?.id || 'pancasila');
+  const selectedSubject = availableSubjects.find((s) => s.id === selectedSubjectId) || availableSubjects[0];
+  const activeSubjectReligion = extractSubjectReligion(selectedSubject);
+
+  const filteredStudents = useMemo(
+    () =>
+      students.filter((s) => {
+        if (s.kelas !== selectedClass) return false;
+        if (isReligionSubject(selectedSubject)) {
+          return matchesStudentReligion(s.agama, selectedSubject);
+        }
+        return true;
+      }),
+    [students, selectedClass, selectedSubject]
+  );
+
   const [gradesMap, setGradesMap] = useState<Record<string, FinalGradeItem>>({});
   const [lockDoc, setLockDoc] = useState<FinalGradeLockDoc>({ isLocked: false, updatedBy: '', updatedAt: '' });
   const [isLoading, setIsLoading] = useState<boolean>(false);
@@ -149,8 +164,6 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
       userUsernameLower.includes('endi'));
 
   const isFormDisabled = isReadOnlyUser || (lockDoc.isLocked && !canLockUnlock);
-
-  const selectedSubject = availableSubjects.find((s) => s.id === selectedSubjectId) || availableSubjects[0];
 
   // Load final grades & lock status
   useEffect(() => {
@@ -742,12 +755,25 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
             >
               {availableSubjects.map((s) => (
                 <option key={s.id} value={s.id}>
-                  {s.name} ({s.code})
+                  {s.name} ({s.code}){s.agamaKhusus ? ` • Khusus ${s.agamaKhusus}` : ''}
                 </option>
               ))}
             </select>
           </div>
         </div>
+
+        {isReligionSubject(selectedSubject) && (
+          <div className="p-3 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900 font-semibold flex items-center justify-between gap-2 flex-wrap">
+            <span>
+              Filter Agama Aktif: Menampilkan peserta didik beragama{' '}
+              <strong>{activeSubjectReligion || selectedSubject?.agamaKhusus || 'tertentu'}</strong> di{' '}
+              <strong>{selectedClass}</strong> agar nilai agama tidak tertukar.
+            </span>
+            <span className="px-2.5 py-0.5 rounded-full bg-amber-200/80 text-amber-950 font-black text-[11px]">
+              {filteredStudents.length} Siswa
+            </span>
+          </div>
+        )}
       </div>
 
       {/* Lock Banner */}
@@ -806,7 +832,11 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
         {isLoading ? (
           <div className="p-12 text-center text-slate-500 text-sm font-bold">Memuat data nilai akhir...</div>
         ) : studentRows.length === 0 ? (
-          <div className="p-12 text-center text-slate-500 text-sm font-bold">Tidak ada siswa terdaftar di kelas {selectedClass}.</div>
+          <div className="p-12 text-center text-slate-500 text-sm font-bold">
+            {isReligionSubject(selectedSubject)
+              ? `Tidak ada peserta didik beragama ${activeSubjectReligion || selectedSubject?.agamaKhusus || 'tersebut'} di ${selectedClass}.`
+              : `Tidak ada siswa terdaftar di kelas ${selectedClass}.`}
+          </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
@@ -1030,7 +1060,7 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
 
       {/* Inline Confirmation Modal for Resetting Final Grades */}
       {isResetConfirmOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-100 space-y-4">
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-3">
@@ -1079,7 +1109,7 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
 
       {/* MODAL IMPORT NILAI AKHIR EXCEL */}
       {isImportModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-slate-100 space-y-5">
             <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
               <div className="flex items-center gap-3">

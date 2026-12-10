@@ -6,7 +6,14 @@ import {
   serverTimestamp,
 } from 'firebase/firestore';
 import { AssessmentData } from '../types';
-import { db, guardReadOnlyFirestore, isCurrentSessionReadOnly } from './firebase';
+import {
+  db,
+  guardReadOnlyFirestore,
+  isCurrentSessionReadOnly,
+  tenantDoc,
+  resolveTenantNpsn,
+  enqueueOutboxWrite,
+} from './firebase';
 import {
   getStoredAssessments,
   runWithoutStorageSync,
@@ -125,15 +132,20 @@ export async function saveAssessmentToFirestore(
   };
   enqueuePendingAssessment(entry);
 
+  const npsn = resolveTenantNpsn();
   const docId = makeAssessmentDocId(assessKey);
+  const payload = {
+    assessKey,
+    data,
+    updatedAt: nowIso,
+    updatedBy,
+  };
+
   const ok = await withAssessmentTimeout(
     setDoc(
-      doc(db, ASSESSMENTS_COLLECTION, docId),
+      tenantDoc(ASSESSMENTS_COLLECTION, docId, npsn),
       {
-        assessKey,
-        data,
-        updatedAt: nowIso,
-        updatedBy,
+        ...payload,
         serverTime: serverTimestamp(),
       },
       { merge: true }
@@ -149,6 +161,8 @@ export async function saveAssessmentToFirestore(
 
   if (ok) {
     removePendingAssessment(assessKey);
+  } else {
+    enqueueOutboxWrite(['schools', npsn, ASSESSMENTS_COLLECTION, docId], 'set', payload, true);
   }
   return ok;
 }
@@ -157,15 +171,29 @@ export async function fetchAssessmentFromFirestore(
   assessKey: string
 ): Promise<AssessmentData | null> {
   if (!assessKey) return null;
+  const npsn = resolveTenantNpsn();
+  const docId = makeAssessmentDocId(assessKey);
   try {
-    const docId = makeAssessmentDocId(assessKey);
     const snap = await withAssessmentTimeout(
-      getDoc(doc(db, ASSESSMENTS_COLLECTION, docId)),
+      getDoc(tenantDoc(ASSESSMENTS_COLLECTION, docId, npsn)),
       3500,
       null as any
     );
     if (snap && snap.exists()) {
       const payload = snap.data() as { data?: AssessmentData };
+      if (payload?.data && typeof payload.data === 'object') {
+        return payload.data;
+      }
+    }
+
+    // Fallback read from legacy root collection if tenant doc doesn't exist yet
+    const legacySnap = await withAssessmentTimeout(
+      getDoc(doc(db, ASSESSMENTS_COLLECTION, docId)),
+      3500,
+      null as any
+    );
+    if (legacySnap && legacySnap.exists()) {
+      const payload = legacySnap.data() as { data?: AssessmentData };
       if (payload?.data && typeof payload.data === 'object') {
         return payload.data;
       }
@@ -181,12 +209,34 @@ export function subscribeToAssessmentDoc(
   onUpdate: (data: AssessmentData) => void
 ): () => void {
   if (!assessKey) return () => {};
+  const npsn = resolveTenantNpsn();
+  let checkedLegacy = false;
   try {
     const docId = makeAssessmentDocId(assessKey);
     return onSnapshot(
-      doc(db, ASSESSMENTS_COLLECTION, docId),
+      tenantDoc(ASSESSMENTS_COLLECTION, docId, npsn),
       (snap) => {
-        if (!snap.exists()) return;
+        if (!snap.exists()) {
+          if (!checkedLegacy && !snap.metadata?.fromCache) {
+            checkedLegacy = true;
+            void getDoc(doc(db, ASSESSMENTS_COLLECTION, docId))
+              .then((legacySnap) => {
+                if (legacySnap.exists()) {
+                  const payload = legacySnap.data() as { data?: AssessmentData };
+                  if (payload?.data && typeof payload.data === 'object') {
+                    const localCurrent = getStoredAssessments(assessKey);
+                    const merged = mergeAssessmentData(localCurrent, payload.data);
+                    runWithoutStorageSync(() => {
+                      saveStoredAssessments(assessKey, merged);
+                    });
+                    onUpdate(merged);
+                  }
+                }
+              })
+              .catch(() => {});
+          }
+          return;
+        }
         const payload = snap.data() as { data?: AssessmentData };
         if (!payload?.data || typeof payload.data !== 'object') return;
         const pending = getPendingAssessmentsMap()[assessKey];

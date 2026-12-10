@@ -11,7 +11,7 @@ export const LOGO_JAYA_RAYA_DEFAULT = `data:image/svg+xml;utf8,<svg xmlns="http:
 
 export const DEFAULT_SCHOOL_PROFILE: SchoolProfile = {
   name: "SDN Rawa Badak Utara 21",
-  npsn: "20100789",
+  npsn: "20100673",
   kecamatan: "Kecamatan Koja",
   kota: "Kota Administrasi Jakarta Utara",
   provinsi: "DKI Jakarta",

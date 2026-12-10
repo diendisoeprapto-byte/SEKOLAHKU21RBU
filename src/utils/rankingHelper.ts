@@ -2,6 +2,7 @@ import { Student, Subject } from '../types';
 import { getStoredAssessments, getAssessmentCount } from './storage';
 import { getGradeNumberFromClass } from '../data/classCurriculumData';
 import { getStoredFinalGradesMap, getFinalGradeDocId } from './finalGradeFirestore';
+import { isReligionSubject, matchesStudentReligion } from './religionUtils';
 
 export interface StudentRankResult {
   student: Student;
@@ -71,15 +72,17 @@ export function calculateClassStudentRankings(
         const sc = sj.code.toUpperCase();
         const sn = sj.name.toLowerCase();
         const dc = sub.code.toUpperCase();
+        if (dc === 'PABP') {
+          return isReligionSubject(sj) && matchesStudentReligion(s.agama, sj);
+        }
+        if (isReligionSubject(sj)) return false;
         return (
           sc === dc ||
           sc.startsWith(`${dc}-`) ||
           sn.includes(sub.name.toLowerCase()) ||
           (dc === 'SENI' && sn.includes('seni')) ||
           (dc === 'PLBJ' && (sn.includes('plbj') || sn.includes('jakarta'))) ||
-          (dc === 'KKA' && (sn.includes('koding') || sn.includes('kecerdasan artifisial') || sc.startsWith('KKA'))) ||
-          (dc === 'PABP' &&
-            (sc.startsWith('PAI') || sc.startsWith('PAK') || sc.startsWith('PAB') || sc.startsWith('PAH') || sc.includes('AGAMA') || sn.includes('agama')))
+          (dc === 'KKA' && (sn.includes('koding') || sn.includes('kecerdasan artifisial') || sc.startsWith('KKA')))
         );
       });
 

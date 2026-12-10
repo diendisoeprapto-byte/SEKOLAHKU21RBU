@@ -214,7 +214,7 @@ export const Header: React.FC<Props> = ({
         {/* Center: Tahun Ajaran, Semester, & Kelas Filters */}
         <div className="flex flex-wrap items-center justify-center gap-2.5 my-1 sm:my-0">
           {activeUser.role !== 'siswa' && (
-            <div className="flex flex-wrap items-center gap-2 bg-white/15 backdrop-blur-md px-3 py-1.5 rounded-2xl border border-white/25 shadow-inner">
+            <div className="flex flex-wrap items-center gap-2 bg-white/15 px-3 py-1.5 rounded-2xl border border-white/25 shadow-inner">
               <div className="flex items-center gap-1.5">
                 <Calendar className="w-3.5 h-3.5 text-yellow-300" />
                 <select

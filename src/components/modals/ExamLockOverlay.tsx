@@ -47,7 +47,7 @@ export const ExamLockOverlay: React.FC<Props> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-[99999] bg-slate-950/92 backdrop-blur-md flex items-center justify-center p-4 select-none">
+    <div className="fixed inset-0 z-[99999] bg-slate-950/92 flex items-center justify-center p-4 select-none">
       <div className="bg-white rounded-3xl border-2 border-rose-500 shadow-2xl max-w-md w-full p-6 sm:p-8 text-center space-y-5 animate-in zoom-in-95 duration-200">
         <div className="w-16 h-16 rounded-3xl bg-rose-100 border-2 border-rose-300 text-rose-600 flex items-center justify-center mx-auto shadow-inner">
           <ShieldAlert className="w-8 h-8 animate-bounce" />

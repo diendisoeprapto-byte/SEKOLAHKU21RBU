@@ -338,7 +338,7 @@ export const KkgLibraryTab: React.FC<Props> = ({
 
       {/* Publish Modal */}
       {isPublishModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-950/70 flex items-center justify-center p-4">
           <div className="bg-white rounded-[2.5rem] w-full max-w-lg shadow-2xl p-6 sm:p-8 space-y-6">
             <div className="flex items-center justify-between border-b border-slate-100 pb-4">
               <h3 className="text-xl font-display font-black text-slate-900">Bagikan ke Pustaka KKG</h3>

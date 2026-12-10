@@ -1,9 +1,9 @@
 /**
  * ============================================================================
- * Aplikasi                     : SERBU 21 (SDN Rawa Badak Utara 21)
+ * Aplikasi : SERBU 21 (SDN Rawa Badak Utara 21)
  * Original Creator & Architect : Endi Soeprapto, S.Pd., Gr.
- * Dedikasi                     : "For my beloved daughter, Assyuwaifah Dilanesa"
- * Tahun                        : 2026
+ * Dedikasi : "For my beloved daughter, Assyuwaifah Dilanesa"
+ * Tahun : 2026
  * ============================================================================
  * @license
  * SPDX-License-Identifier: Apache-2.0
@@ -1953,7 +1953,7 @@ export default function App() {
 
       {/* Google Sites Guide Modal */}
       {isGoogleSitesModalOpen && (
-        <div className="fixed inset-0 z-[900] bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[900] bg-slate-900/70 flex items-center justify-center p-4">
           <div className="bg-white max-w-lg w-full rounded-3xl p-6 shadow-2xl border-2 border-rose-200 space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <h3 className="font-display font-black text-lg text-slate-800 flex items-center gap-2">
@@ -2654,7 +2654,7 @@ export default function App() {
           )}
 
           {/* Minimalist App Credit Footer with Interactive Version Button */}
-          <footer className="mt-auto border-t border-slate-200/80 bg-white/85 backdrop-blur-xs py-3 px-4 no-print">
+          <footer className="mt-auto border-t border-slate-200/80 bg-white/85 py-3 px-4 no-print">
             <div className="max-w-[1600px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-2.5">
               <p className="text-[11px] font-semibold text-slate-500 tracking-wide text-center sm:text-left">
                 {SYSTEM_CREDIT_TEXT}

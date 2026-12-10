@@ -146,7 +146,7 @@ export const ProfilSekolahTab: React.FC<Props> = ({ profile, onSaveProfile, show
             <span className="text-[11px] font-extrabold uppercase text-rose-700 block mb-2">
               <School className="w-3.5 h-3.5 inline mr-1" />
               Identitas Kepala Sekolah (Terkoneksi Otomatis ke e-Rapor &amp; Laporan: Nama, Status
-              Pegawai &amp; NIP/NIPPPK/NIKKI)
+              Pegawai &amp; NIP / NI PPPK / NIKKI)
             </span>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div>
@@ -182,16 +182,16 @@ export const ProfilSekolahTab: React.FC<Props> = ({ profile, onSaveProfile, show
                   }
                   className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-xs font-extrabold text-slate-800"
                 >
-                  <option value="PNS">1. PNS (Memakai NIP.)</option>
-                  <option value="PPPK">2. PPPK (Memakai NIPPPK.)</option>
-                  <option value="KKI">3. KKI (Memakai NIKKI.)</option>
+                  <option value="PNS">1. PNS (Memakai NIP)</option>
+                  <option value="PPPK">2. PPPK (Memakai NI PPPK)</option>
+                  <option value="KKI">3. KKI (Memakai NIKKI)</option>
                   <option value="Honor">4. Honor (Tanda "-")</option>
                 </select>
               </div>
 
               <div>
                 <label className="block text-xs font-extrabold text-slate-700 mb-1">
-                  Nomor Identitas (NIP / NIPPPK / NIKKI)
+                  Nomor Identitas (NIP / NI PPPK / NIKKI)
                 </label>
                 <input
                   type="text"

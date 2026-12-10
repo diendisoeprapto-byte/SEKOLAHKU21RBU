@@ -22,21 +22,35 @@ import {
   ChevronRight,
   Loader2,
   Share2,
+  RefreshCw,
 } from 'lucide-react';
 import {
   addDoc,
   collection,
   deleteDoc,
   doc,
+  getDocs,
+  limit,
   onSnapshot,
   query,
   serverTimestamp,
   updateDoc,
-  where,
   Timestamp,
 } from 'firebase/firestore';
 import { ActiveUser, SchoolProfile, Student, isReadOnlyRole } from '../../types';
-import { auth, db, guardReadOnlyFirestore, handleFirestoreError, OperationType } from '../../utils/firebase';
+import {
+  auth,
+  db,
+  formatFirestoreErrorSummary,
+  guardReadOnlyFirestore,
+  handleFirestoreError,
+  logFirestoreError,
+  OperationType,
+  resolveTenantNpsn,
+  tenantCollection,
+  tenantDoc,
+} from '../../utils/firebase';
+import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import { loadPresentationSlides, ParsedSlide } from '../../utils/slideDeckLoader';
 import { publishItemToKkgLibrary } from '../../utils/kkgFirestore';
 import { sanitizeInput } from '../../utils/sanitize';
@@ -303,7 +317,7 @@ interface MediaSlidePreviewProps {
   guruNama: string;
 }
 
-const MediaSlidePreview: React.FC<MediaSlidePreviewProps> = ({
+const MediaSlidePreview: React.FC<MediaSlidePreviewProps> = React.memo(({
   driveUrl,
   embedUrl,
   judul,
@@ -363,7 +377,143 @@ const MediaSlidePreview: React.FC<MediaSlidePreviewProps> = ({
       </div>
     </div>
   );
-};
+});
+
+interface MediaAjarCardProps {
+  item: MediaAjarItem;
+  canManage: boolean;
+  isSharingKkg: boolean;
+  onOpenPreview: (item: MediaAjarItem) => void;
+  onShareToKkg: (item: MediaAjarItem) => void;
+  onOpenEdit: (item: MediaAjarItem) => void;
+  onOpenDelete: (item: MediaAjarItem) => void;
+}
+
+const MediaAjarCard = React.memo<MediaAjarCardProps>(
+  ({
+    item,
+    canManage,
+    isSharingKkg,
+    onOpenPreview,
+    onShareToKkg,
+    onOpenEdit,
+    onOpenDelete,
+  }) => {
+    const safeDriveHref = getSafeExternalUrl(item.drive_url);
+    return (
+      <article className="group bg-white rounded-2xl border border-slate-200/80 hover:border-slate-300 shadow-2xs hover:shadow-md transition-all overflow-hidden flex flex-col justify-between">
+        <div>
+          <div
+            onClick={() => onOpenPreview(item)}
+            className="relative aspect-[16/9] bg-slate-100 border-b border-slate-100 overflow-hidden cursor-pointer"
+            title="Klik untuk membuka presentasi slide"
+          >
+            <MediaSlidePreview
+              driveUrl={item.drive_url}
+              embedUrl={item.embed_url}
+              judul={item.judul}
+              mapel={item.mapel}
+              bab={item.bab}
+              pertemuan={item.pertemuan}
+              guruNama={item.guru_nama}
+            />
+
+            <div className="absolute inset-0 bg-slate-950/0 group-hover:bg-slate-950/20 transition-colors flex items-center justify-center">
+              <span className="opacity-0 group-hover:opacity-100 transition-opacity px-3 py-1.5 rounded-lg bg-white/95 text-slate-900 text-[11px] font-bold shadow-sm inline-flex items-center gap-1.5">
+                <Eye className="w-3.5 h-3.5 text-rose-600" />
+                <span>Mulai Presentasi</span>
+              </span>
+            </div>
+
+            {canManage && (
+              <div
+                className="absolute top-2.5 right-2.5 flex items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <button
+                  type="button"
+                  disabled={isSharingKkg}
+                  onClick={() => onShareToKkg(item)}
+                  className="w-7 h-7 rounded-lg bg-white/95 hover:bg-emerald-600 text-emerald-700 hover:text-white flex items-center justify-center shadow-xs transition cursor-pointer disabled:opacity-50"
+                  title="Bagikan ke Pustaka KKG (Lintas Sekolah)"
+                >
+                  <Share2 className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenEdit(item)}
+                  className="w-7 h-7 rounded-lg bg-white/95 hover:bg-sky-600 text-slate-600 hover:text-white flex items-center justify-center shadow-xs transition cursor-pointer"
+                  title="Edit Media Ajar"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenDelete(item)}
+                  className="w-7 h-7 rounded-lg bg-white/95 hover:bg-rose-600 text-slate-600 hover:text-white flex items-center justify-center shadow-xs transition cursor-pointer"
+                  title="Hapus Media Ajar"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="p-4 space-y-1.5">
+            <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-500 truncate">
+              <span className="font-semibold text-rose-700 truncate">{item.mapel || 'Umum'}</span>
+              <span aria-hidden="true">·</span>
+              <span className="shrink-0">Kelas {item.kelas}</span>
+              <span aria-hidden="true">·</span>
+              <span className="truncate">
+                {item.bab} · {item.pertemuan}
+              </span>
+            </div>
+
+            <h3
+              onClick={() => onOpenPreview(item)}
+              className="font-display font-bold text-sm sm:text-[15px] text-slate-900 leading-snug line-clamp-2 cursor-pointer group-hover:text-rose-700 transition-colors"
+            >
+              {item.judul}
+            </h3>
+          </div>
+        </div>
+
+        <div className="px-4 py-3 border-t border-slate-100 flex items-center justify-between gap-3">
+          <div className="min-w-0 text-[11px] text-slate-500 flex items-center gap-1.5 truncate">
+            <span className="truncate font-medium text-slate-600">{item.guru_nama}</span>
+            <span aria-hidden="true">·</span>
+            <span className="shrink-0">{formatUploadDate(item.created_at)}</span>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => onOpenPreview(item)}
+              title="Mulai Presentasi / Layar Penuh"
+              className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-rose-600 text-white font-display font-bold text-xs inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+            >
+              <Eye className="w-3.5 h-3.5" />
+              <span>Mulai Presentasi</span>
+            </button>
+
+            {safeDriveHref && (
+              <a
+                href={safeDriveHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                title="Buka atau unduh di Google Drive"
+                className="w-8 h-8 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 hover:text-slate-900 flex items-center justify-center transition shrink-0"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+            )}
+          </div>
+        </div>
+      </article>
+    );
+  }
+);
 
 export const MediaAjarTab: React.FC<Props> = ({
   activeUser,
@@ -440,10 +590,12 @@ export const MediaAjarTab: React.FC<Props> = ({
   const [selectedBabFilter, setSelectedBabFilter] = useState<string>('all');
   const [selectedPertemuanFilter, setSelectedPertemuanFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const debouncedSearchQuery = useDebouncedValue(searchQuery, 300);
 
   const [items, setItems] = useState<MediaAjarItem[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [retryNonce, setRetryNonce] = useState<number>(0);
 
   // State Modal Tambah / Edit
   const [isFormOpen, setIsFormOpen] = useState<boolean>(false);
@@ -800,71 +952,86 @@ export const MediaAjarTab: React.FC<Props> = ({
     setIsLoading(true);
     setLoadError(null);
 
-    const mediaCol = collection(db, 'media_ajar');
-    const q = mediaCol;
+    const npsn = resolveTenantNpsn(profile?.npsn);
+    const mediaCol = tenantCollection('media_ajar', npsn);
+    const q = query(mediaCol, limit(100));
+    let checkedLegacy = false;
+
+    const mapAndFilterDocs = (docs: Array<{ id: string; data: () => any }>): MediaAjarItem[] => {
+      const rows: MediaAjarItem[] = [];
+      docs.forEach((docSnap) => {
+        const data = docSnap.data();
+        const parsed = parseBabAndPertemuan(data.bab, data.pertemuan);
+        rows.push({
+          id: docSnap.id,
+          judul: String(data.judul || ''),
+          kelas: String(data.kelas || '1'),
+          mapel: String(data.mapel || ''),
+          bab: parsed.bab,
+          pertemuan: parsed.pertemuan,
+          drive_url: String(data.drive_url || ''),
+          embed_url: String(data.embed_url || ''),
+          guru_nama: String(data.guru_nama || 'Guru'),
+          guru_uid: String(data.guru_uid || ''),
+          created_at: data.created_at ?? null,
+        });
+      });
+
+      let processedRows = rows;
+      if (accessProfile.mode === 'siswa') {
+        processedRows = rows.filter((item) =>
+          doesMediaMatchStudentClass(item.kelas, accessProfile.rawClassLabel, accessProfile.userKelas)
+        );
+      } else if (accessProfile.mode === 'guru_kelas' && accessProfile.userKelas) {
+        processedRows = rows.filter((item) =>
+          doesMediaMatchStudentClass(item.kelas, accessProfile.rawClassLabel, accessProfile.userKelas)
+        );
+      } else if (accessProfile.mode === 'admin_all' && selectedAdminKelasFilter !== 'all') {
+        processedRows = rows.filter((item) => {
+          const itemK = String(item.kelas || '').trim().toLowerCase();
+          const filterK = String(selectedAdminKelasFilter).trim().toLowerCase();
+          return (
+            itemK === filterK ||
+            extractGradeDigit(itemK) === filterK ||
+            itemK === 'semua' ||
+            itemK === 'all'
+          );
+        });
+      }
+
+      processedRows.sort((a, b) => getTimestampMs(b.created_at) - getTimestampMs(a.created_at));
+      return processedRows;
+    };
 
     const unsubscribe = onSnapshot(
       q,
       (snapshot) => {
-        const rows: MediaAjarItem[] = [];
-        snapshot.forEach((docSnap) => {
-          const data = docSnap.data();
-          const parsed = parseBabAndPertemuan(data.bab, data.pertemuan);
-          rows.push({
-            id: docSnap.id,
-            judul: String(data.judul || ''),
-            kelas: String(data.kelas || '1'),
-            mapel: String(data.mapel || ''),
-            bab: parsed.bab,
-            pertemuan: parsed.pertemuan,
-            drive_url: String(data.drive_url || ''),
-            embed_url: String(data.embed_url || ''),
-            guru_nama: String(data.guru_nama || 'Guru'),
-            guru_uid: String(data.guru_uid || ''),
-            created_at: data.created_at ?? null,
-          });
-        });
-
-        let processedRows = rows;
-        if (accessProfile.mode === 'siswa') {
-          processedRows = rows.filter((item) =>
-            doesMediaMatchStudentClass(item.kelas, accessProfile.rawClassLabel, accessProfile.userKelas)
-          );
-        } else if (accessProfile.mode === 'guru_kelas' && accessProfile.userKelas) {
-          processedRows = rows.filter((item) =>
-            doesMediaMatchStudentClass(item.kelas, accessProfile.rawClassLabel, accessProfile.userKelas)
-          );
-        } else if (accessProfile.mode === 'admin_all' && selectedAdminKelasFilter !== 'all') {
-          processedRows = rows.filter((item) => {
-            const itemK = String(item.kelas || '').trim().toLowerCase();
-            const filterK = String(selectedAdminKelasFilter).trim().toLowerCase();
-            return (
-              itemK === filterK ||
-              extractGradeDigit(itemK) === filterK ||
-              itemK === 'semua' ||
-              itemK === 'all'
-            );
-          });
+        if (snapshot.empty && !checkedLegacy && !snapshot.metadata?.fromCache) {
+          checkedLegacy = true;
+          void getDocs(query(collection(db, 'media_ajar'), limit(100)))
+            .then((legacySnap) => {
+              setItems(mapAndFilterDocs(legacySnap.docs));
+              setIsLoading(false);
+            })
+            .catch(() => {
+              setItems([]);
+              setIsLoading(false);
+            });
+          return;
         }
-
-        // Pengurutan descending berdasarkan waktu unggah di sisi klien (menghindari composite index Firestore)
-        processedRows.sort((a, b) => getTimestampMs(b.created_at) - getTimestampMs(a.created_at));
-        setItems(processedRows);
+        setItems(mapAndFilterDocs(snapshot.docs));
         setIsLoading(false);
       },
       (err) => {
         setIsLoading(false);
-        setLoadError('Gagal memuat daftar media ajar dari Firestore.');
-        try {
-          handleFirestoreError(err, OperationType.GET, 'media_ajar');
-        } catch {
-          // Sudah tercatat melalui handleFirestoreError
-        }
+        const summary = formatFirestoreErrorSummary(err);
+        setLoadError(`Gagal memuat daftar media ajar dari Firestore (${summary}).`);
+        logFirestoreError(err, OperationType.GET, `schools/${npsn}/media_ajar`);
       }
     );
 
     return () => unsubscribe();
-  }, [accessProfile, selectedAdminKelasFilter]);
+  }, [accessProfile, selectedAdminKelasFilter, profile?.npsn, retryNonce]);
 
   const mapelFilterOptions = useMemo(() => {
     const set = new Set<string>(DEFAULT_MAPEL_OPTIONS);
@@ -891,7 +1058,7 @@ export const MediaAjarTab: React.FC<Props> = ({
   }, [items]);
 
   const filteredItems = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = debouncedSearchQuery.trim().toLowerCase();
     return items.filter((item) => {
       if (selectedMapelFilter !== 'all' && item.mapel !== selectedMapelFilter) {
         return false;
@@ -911,7 +1078,7 @@ export const MediaAjarTab: React.FC<Props> = ({
         item.guru_nama.toLowerCase().includes(q)
       );
     });
-  }, [items, selectedMapelFilter, selectedBabFilter, selectedPertemuanFilter, searchQuery]);
+  }, [items, selectedMapelFilter, selectedBabFilter, selectedPertemuanFilter, debouncedSearchQuery]);
 
   const previewEmbedUrl = useMemo(() => convertDriveUrlToEmbedUrl(formDriveUrl), [formDriveUrl]);
 
@@ -1007,8 +1174,9 @@ export const MediaAjarTab: React.FC<Props> = ({
     setIsSaving(true);
     try {
       const uid = auth.currentUser?.uid || activeUser.username || 'guru_serbu21';
+      const npsn = resolveTenantNpsn(profile?.npsn);
       if (editingItem) {
-        await updateDoc(doc(db, 'media_ajar', editingItem.id), {
+        await updateDoc(tenantDoc('media_ajar', editingItem.id, npsn), {
           judul: judulClean,
           kelas: targetKelas,
           mapel: formMapel,
@@ -1018,7 +1186,7 @@ export const MediaAjarTab: React.FC<Props> = ({
           embed_url: generatedEmbed,
         });
       } else {
-        await addDoc(collection(db, 'media_ajar'), {
+        await addDoc(tenantCollection('media_ajar', npsn), {
           judul: judulClean,
           kelas: targetKelas,
           mapel: formMapel,
@@ -1085,7 +1253,8 @@ export const MediaAjarTab: React.FC<Props> = ({
     guardReadOnlyFirestore('Hapus Media Ajar');
     setIsDeleting(true);
     try {
-      await deleteDoc(doc(db, 'media_ajar', deletingItem.id));
+      const npsn = resolveTenantNpsn(profile?.npsn);
+      await deleteDoc(tenantDoc('media_ajar', deletingItem.id, npsn));
       showToast(`Media ajar "${deletingItem.judul}" berhasil dihapus.`, 'success');
       setDeletingItem(null);
     } catch (err) {
@@ -1277,9 +1446,17 @@ export const MediaAjarTab: React.FC<Props> = ({
 
       {/* Konten Daftar Media Ajar */}
       {loadError ? (
-        <div className="bg-rose-50 border border-rose-200 rounded-3xl p-6 text-center space-y-2">
+        <div className="bg-rose-50 border border-rose-200 rounded-3xl p-6 text-center space-y-3">
           <AlertTriangle className="w-8 h-8 text-rose-500 mx-auto" />
           <p className="text-sm font-bold text-rose-900">{loadError}</p>
+          <button
+            type="button"
+            onClick={() => setRetryNonce((n) => n + 1)}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold shadow-xs cursor-pointer transition"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>Coba Muat Ulang Firestore</span>
+          </button>
         </div>
       ) : isLoading ? (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
@@ -1318,135 +1495,24 @@ export const MediaAjarTab: React.FC<Props> = ({
         </div>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-          {filteredItems.map((item) => {
-            const safeDriveHref = getSafeExternalUrl(item.drive_url);
-            return (
-              <article
-                key={item.id}
-                className="group bg-white rounded-2xl border border-slate-200/80 hover:border-slate-300 shadow-2xs hover:shadow-md transition-all overflow-hidden flex flex-col justify-between"
-              >
-                <div>
-                  {/* Preview Slide PPT 16:9 */}
-                  <div
-                    onClick={() => openMediaPreview(item)}
-                    className="relative aspect-[16/9] bg-slate-100 border-b border-slate-100 overflow-hidden cursor-pointer"
-                    title="Klik untuk membuka presentasi slide"
-                  >
-                    <MediaSlidePreview
-                      driveUrl={item.drive_url}
-                      embedUrl={item.embed_url}
-                      judul={item.judul}
-                      mapel={item.mapel}
-                      bab={item.bab}
-                      pertemuan={item.pertemuan}
-                      guruNama={item.guru_nama}
-                    />
-
-                    {/* Subtle hover scrim */}
-                    <div className="absolute inset-0 bg-slate-950/0 group-hover:bg-slate-950/20 transition-colors flex items-center justify-center">
-                      <span className="opacity-0 group-hover:opacity-100 transition-opacity px-3 py-1.5 rounded-lg bg-white/95 text-slate-900 text-[11px] font-bold shadow-sm inline-flex items-center gap-1.5">
-                        <Eye className="w-3.5 h-3.5 text-rose-600" />
-                        <span>Mulai Presentasi</span>
-                      </span>
-                    </div>
-
-                    {/* Staff Share KKG / Edit / Delete quick actions */}
-                    {accessProfile.canManage && (
-                      <div
-                        className="absolute top-2.5 right-2.5 flex items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <button
-                          type="button"
-                          disabled={sharingKkgId === item.id}
-                          onClick={() => void handleShareMediaToKkg(item)}
-                          className="w-7 h-7 rounded-lg bg-white/95 hover:bg-emerald-600 text-emerald-700 hover:text-white flex items-center justify-center shadow-xs transition cursor-pointer disabled:opacity-50"
-                          title="Bagikan ke Pustaka KKG (Lintas Sekolah)"
-                        >
-                          <Share2 className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => openEditModal(item)}
-                          className="w-7 h-7 rounded-lg bg-white/95 hover:bg-sky-600 text-slate-600 hover:text-white flex items-center justify-center shadow-xs transition cursor-pointer"
-                          title="Edit Media Ajar"
-                        >
-                          <Pencil className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setDeletingItem(item)}
-                          className="w-7 h-7 rounded-lg bg-white/95 hover:bg-rose-600 text-slate-600 hover:text-white flex items-center justify-center shadow-xs transition cursor-pointer"
-                          title="Hapus Media Ajar"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Minimalist Content Body */}
-                  <div className="p-4 space-y-1.5">
-                    <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-500 truncate">
-                      <span className="font-semibold text-rose-700 truncate">{item.mapel || 'Umum'}</span>
-                      <span aria-hidden="true">·</span>
-                      <span className="shrink-0">Kelas {item.kelas}</span>
-                      <span aria-hidden="true">·</span>
-                      <span className="truncate">
-                        {item.bab} · {item.pertemuan}
-                      </span>
-                    </div>
-
-                    <h3
-                      onClick={() => openMediaPreview(item)}
-                      className="font-display font-bold text-sm sm:text-[15px] text-slate-900 leading-snug line-clamp-2 cursor-pointer group-hover:text-rose-700 transition-colors"
-                    >
-                      {item.judul}
-                    </h3>
-                  </div>
-                </div>
-
-                {/* Minimal Footer Actions */}
-                <div className="px-4 py-3 border-t border-slate-100 flex items-center justify-between gap-3">
-                  <div className="min-w-0 text-[11px] text-slate-500 flex items-center gap-1.5 truncate">
-                    <span className="truncate font-medium text-slate-600">{item.guru_nama}</span>
-                    <span aria-hidden="true">·</span>
-                    <span className="shrink-0">{formatUploadDate(item.created_at)}</span>
-                  </div>
-
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => openMediaPreview(item)}
-                      title="Mulai Presentasi / Layar Penuh"
-                      className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-rose-600 text-white font-display font-bold text-xs inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
-                    >
-                      <Eye className="w-3.5 h-3.5" />
-                      <span>Mulai Presentasi</span>
-                    </button>
-
-                    {safeDriveHref && (
-                      <a
-                        href={safeDriveHref}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        title="Buka atau unduh di Google Drive"
-                        className="w-8 h-8 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 hover:text-slate-900 flex items-center justify-center transition shrink-0"
-                      >
-                        <ExternalLink className="w-3.5 h-3.5" />
-                      </a>
-                    )}
-                  </div>
-                </div>
-              </article>
-            );
-          })}
+          {filteredItems.map((item) => (
+            <MediaAjarCard
+              key={item.id}
+              item={item}
+              canManage={accessProfile.canManage}
+              isSharingKkg={sharingKkgId === item.id}
+              onOpenPreview={openMediaPreview}
+              onShareToKkg={(it) => void handleShareMediaToKkg(it)}
+              onOpenEdit={openEditModal}
+              onOpenDelete={setDeletingItem}
+            />
+          ))}
         </div>
       )}
 
       {/* MODAL TAMBAH / EDIT MEDIA AJAR */}
       {isFormOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+        <div className="fixed inset-0 z-50 bg-slate-900/75 flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl space-y-5 my-8">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div className="flex items-center gap-2.5">
@@ -1680,7 +1746,7 @@ export const MediaAjarTab: React.FC<Props> = ({
 
       {/* MODAL KONFIRMASI HAPUS */}
       {deletingItem && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-900/75 flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-4">
             <div className="flex items-center gap-3 text-rose-600">
               <div className="w-10 h-10 rounded-2xl bg-rose-100 flex items-center justify-center shrink-0">
@@ -1848,7 +1914,7 @@ export const MediaAjarTab: React.FC<Props> = ({
                     }}
                     disabled={safeIndex <= 0}
                     aria-label="Slide Sebelumnya"
-                    className={`hidden sm:flex absolute left-4 md:left-6 top-1/2 -translate-y-1/2 w-11 h-11 rounded-full bg-slate-900/65 hover:bg-slate-800/90 border border-white/15 text-white items-center justify-center backdrop-blur-md transition-all cursor-pointer disabled:opacity-20 disabled:cursor-not-allowed ${
+                    className={`hidden sm:flex absolute left-4 md:left-6 top-1/2 -translate-y-1/2 w-11 h-11 rounded-full bg-slate-900/85 hover:bg-slate-800 border border-white/15 text-white items-center justify-center transition-all cursor-pointer disabled:opacity-20 disabled:cursor-not-allowed ${
                       isDockVisible ? 'opacity-90' : 'opacity-0'
                     }`}
                   >
@@ -1862,7 +1928,7 @@ export const MediaAjarTab: React.FC<Props> = ({
                     }}
                     disabled={safeIndex >= slides.length - 1}
                     aria-label="Slide Berikutnya"
-                    className={`hidden sm:flex absolute right-4 md:right-6 top-1/2 -translate-y-1/2 w-11 h-11 rounded-full bg-slate-900/65 hover:bg-slate-800/90 border border-white/15 text-white items-center justify-center backdrop-blur-md transition-all cursor-pointer disabled:opacity-20 disabled:cursor-not-allowed ${
+                    className={`hidden sm:flex absolute right-4 md:right-6 top-1/2 -translate-y-1/2 w-11 h-11 rounded-full bg-slate-900/85 hover:bg-slate-800 border border-white/15 text-white items-center justify-center transition-all cursor-pointer disabled:opacity-20 disabled:cursor-not-allowed ${
                       isDockVisible ? 'opacity-90' : 'opacity-0'
                     }`}
                   >
@@ -1900,7 +1966,7 @@ export const MediaAjarTab: React.FC<Props> = ({
                       : 'max-h-0 opacity-0 translate-y-2 pointer-events-none'
                   }`}
                 >
-                  <div className="bg-slate-950/90 backdrop-blur-md border border-white/15 rounded-2xl px-3 py-2.5 shadow-2xl">
+                  <div className="bg-slate-950/95 border border-white/15 rounded-2xl px-3 py-2.5 shadow-2xl">
                     <div className="slide-thumb-strip flex items-center gap-2.5 overflow-x-auto pb-1">
                       {slides.map((slideItem, idx) => {
                         const isThumbActive = idx === safeIndex;
@@ -1950,7 +2016,7 @@ export const MediaAjarTab: React.FC<Props> = ({
               )}
 
               {/* Kapsul Kontrol Minimalis Bawah */}
-              <div className="bg-slate-950/85 backdrop-blur-md border border-white/15 rounded-full shadow-2xl px-3 sm:px-4 py-2 flex items-center gap-1.5 sm:gap-2.5 text-white">
+              <div className="bg-slate-950/95 border border-white/15 rounded-full shadow-2xl px-3 sm:px-4 py-2 flex items-center gap-1.5 sm:gap-2.5 text-white">
                 <div className="hidden lg:flex items-center gap-2 max-w-[220px] pr-1">
                   <span className="w-6 h-6 rounded-full bg-rose-600/90 flex items-center justify-center shrink-0">
                     <Presentation className="w-3.5 h-3.5 text-white" />

@@ -677,7 +677,7 @@ export const StudentIncidentsTab: React.FC<Props> = ({
       if (isWali) {
         const child = activeUser.studentData;
         docPdf.text(
-          `Nama Siswa: ${child?.nama || activeUser.name}  |  Kelas: ${child?.kelas || '-'}  |  NISN: ${child?.nisn || '-'}`,
+          `Nama Siswa: ${child?.nama || activeUser.name} | Kelas: ${child?.kelas || '-'} | NISN: ${child?.nisn || '-'}`,
           14,
           33
         );
@@ -722,7 +722,7 @@ export const StudentIncidentsTab: React.FC<Props> = ({
       } else {
         const scopeClass = isGuruKelas && lockedClass ? lockedClass : filterClass;
         docPdf.text(
-          `Tahun Ajaran: ${filterYear || 'Semua Tahun'}  |  Semester: ${filterSemester || 'Semua Semester'}  |  Kelas: ${scopeClass}  |  Total: ${visibleRecords.length} Catatan`,
+          `Tahun Ajaran: ${filterYear || 'Semua Tahun'} | Semester: ${filterSemester || 'Semua Semester'} | Kelas: ${scopeClass} | Total: ${visibleRecords.length} Catatan`,
           centerX,
           32,
           { align: 'center' }
@@ -2027,7 +2027,7 @@ export const StudentIncidentsTab: React.FC<Props> = ({
 
       {/* Modal Konfirmasi Hapus Inline (Tanpa window.confirm) */}
       {deleteTarget && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4 no-print">
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 no-print">
           <div className="bg-white rounded-3xl border-2 border-rose-200 max-w-md w-full p-6 shadow-2xl space-y-4">
             <div className="flex items-start gap-3">
               <div className="w-11 h-11 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center shrink-0">

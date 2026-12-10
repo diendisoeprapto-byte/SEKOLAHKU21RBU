@@ -111,6 +111,7 @@ import {
   WorkPerformanceRoleType,
   matchActivityToRoleIndicator,
 } from '../../utils/workPerformance';
+import { formatNipLabel } from '../../utils/teacherSync';
 
 export type WorkPerformanceSubTabKey =
   | 'aktivitas'
@@ -2803,7 +2804,7 @@ export const InputAktivitasKinerjaTab: React.FC<Props> = ({
       )}
 
       {/* =================================================================== */}
-      {/* SUB-TAB 2: RENCANA KINERJA & REALISASI INDIKATOR (GABUNGAN)         */}
+      {/* SUB-TAB 2: RENCANA KINERJA & REALISASI INDIKATOR (GABUNGAN) */}
       {/* =================================================================== */}
       {subTab === 'rencana_kinerja' && (
         <div className="space-y-4">
@@ -3991,12 +3992,33 @@ export const InputAktivitasKinerjaTab: React.FC<Props> = ({
                     pdf.text('Pejabat Penilai / Kepala Sekolah,', 20, sigY);
                     pdf.text(`Jakarta, ${monthLabel} ${selectedYear}`, 132, sigY - 5);
                     pdf.text('Pegawai Yang Dinilai,', 132, sigY);
+                    const penilaiTeacher = teachers.find(
+                      (t) =>
+                        (t.penugasan || '').trim().toLowerCase() === 'kepala sekolah' ||
+                        (profileSettings.penilaiNama &&
+                          t.nama.toLowerCase() === profileSettings.penilaiNama.toLowerCase())
+                    );
+                    const pegawaiTeacher = teachers.find(
+                      (t) =>
+                        (profileSettings.pegawaiNip &&
+                          t.nip.replace(/\D/g, '') === profileSettings.pegawaiNip.replace(/\D/g, '')) ||
+                        (profileSettings.pegawaiNama &&
+                          t.nama.toLowerCase() === profileSettings.pegawaiNama.toLowerCase())
+                    );
+                    const penilaiNipText = formatNipLabel(
+                      penilaiTeacher?.statusPegawai || profile?.kepalaSekolah?.status || 'PNS',
+                      profileSettings.penilaiNip || '197710102017082001'
+                    );
+                    const pegawaiNipText = formatNipLabel(
+                      pegawaiTeacher?.statusPegawai || profileSettings.pegawaiStatus || 'PPPK',
+                      profileSettings.pegawaiNip
+                    );
                     pdf.setFont('helvetica', 'bold');
                     pdf.text(profileSettings.penilaiNama || 'Darti Isyanti, M.Pd', 20, sigY + 18);
                     pdf.text(profileSettings.pegawaiNama || '-', 132, sigY + 18);
                     pdf.setFont('helvetica', 'normal');
-                    pdf.text(`NIP. ${profileSettings.penilaiNip || '197710102017082001'}`, 20, sigY + 23);
-                    pdf.text(`NIP. ${profileSettings.pegawaiNip || '-'}`, 132, sigY + 23);
+                    pdf.text(penilaiNipText, 20, sigY + 23);
+                    pdf.text(pegawaiNipText, 132, sigY + 23);
 
                     pdf.save(`Laporan_Kinerja_Bulanan_${monthLabel}_${selectedYear}.pdf`);
                     showToast(`Laporan Kinerja Bulanan (${monthLabel} ${selectedYear}) PDF berhasil diunduh!`, 'success');
@@ -4280,8 +4302,22 @@ export const InputAktivitasKinerjaTab: React.FC<Props> = ({
                   <td className="border border-black px-2 py-1">{profileSettings.penilaiNama || 'Darti Isyanti, M.Pd'}</td>
                 </tr>
                 <tr>
-                  <td className="border border-black px-2 py-1 font-bold">NIP / Jabatan</td>
-                  <td className="border border-black px-2 py-1">{profileSettings.pegawaiNip || '-'} / {profileSettings.pegawaiJabatan || 'Guru Kelas'}</td>
+                  <td className="border border-black px-2 py-1 font-bold">NIP / NI PPPK / Jabatan</td>
+                  <td className="border border-black px-2 py-1">
+                    {formatNipLabel(
+                      teachers.find(
+                        (t) =>
+                          (profileSettings.pegawaiNip &&
+                            t.nip.replace(/\D/g, '') === profileSettings.pegawaiNip.replace(/\D/g, '')) ||
+                          (profileSettings.pegawaiNama &&
+                            t.nama.toLowerCase() === profileSettings.pegawaiNama.toLowerCase())
+                      )?.statusPegawai ||
+                        profileSettings.pegawaiStatus ||
+                        'PPPK',
+                      profileSettings.pegawaiNip
+                    )}{' '}
+                    / {profileSettings.pegawaiJabatan || 'Guru Kelas'}
+                  </td>
                   <td className="border border-black px-2 py-1 font-bold">Predikat Periodik</td>
                   <td className="border border-black px-2 py-1 font-bold">{currentMonthTrendRow?.periodicPredicate || 'Menunggu Nilai Perilaku'}</td>
                 </tr>
@@ -4340,14 +4376,39 @@ export const InputAktivitasKinerjaTab: React.FC<Props> = ({
                 <div>Pejabat Penilai / Kepala Sekolah,</div>
                 <div className="h-14" />
                 <div className="font-bold underline">{profileSettings.penilaiNama || 'Darti Isyanti, M.Pd'}</div>
-                <div>NIP. {profileSettings.penilaiNip || '197710102017082001'}</div>
+                <div>
+                  {formatNipLabel(
+                    teachers.find(
+                      (t) =>
+                        (t.penugasan || '').trim().toLowerCase() === 'kepala sekolah' ||
+                        (profileSettings.penilaiNama &&
+                          t.nama.toLowerCase() === profileSettings.penilaiNama.toLowerCase())
+                    )?.statusPegawai ||
+                      profile?.kepalaSekolah?.status ||
+                      'PNS',
+                    profileSettings.penilaiNip || '197710102017082001'
+                  )}
+                </div>
               </div>
               <div>
                 <div>Jakarta, {INDONESIAN_MONTH_NAMES[selectedMonth - 1]} {selectedYear}</div>
                 <div>Pegawai Yang Dinilai,</div>
                 <div className="h-14" />
                 <div className="font-bold underline">{profileSettings.pegawaiNama || '-'}</div>
-                <div>NIP. {profileSettings.pegawaiNip || '-'}</div>
+                <div>
+                  {formatNipLabel(
+                    teachers.find(
+                      (t) =>
+                        (profileSettings.pegawaiNip &&
+                          t.nip.replace(/\D/g, '') === profileSettings.pegawaiNip.replace(/\D/g, '')) ||
+                        (profileSettings.pegawaiNama &&
+                          t.nama.toLowerCase() === profileSettings.pegawaiNama.toLowerCase())
+                    )?.statusPegawai ||
+                      profileSettings.pegawaiStatus ||
+                      'PPPK',
+                    profileSettings.pegawaiNip
+                  )}
+                </div>
               </div>
             </div>
           </div>
@@ -4536,7 +4597,7 @@ export const InputAktivitasKinerjaTab: React.FC<Props> = ({
       )}
 
       {/* =================================================================== */}
-      {/* SUB-TAB 3A-0: VALIDASI REALISASI RENCANA KINERJA (KEPALA SEKOLAH)   */}
+      {/* SUB-TAB 3A-0: VALIDASI REALISASI RENCANA KINERJA (KEPALA SEKOLAH) */}
       {/* =================================================================== */}
       {subTab === 'validasi_realisasi_renkin' && (
         <div className="space-y-4">
@@ -6455,7 +6516,7 @@ export const InputAktivitasKinerjaTab: React.FC<Props> = ({
       {/* =================================================================== */}
       {dailyModalDate && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5"
+          className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-3 sm:p-5"
           onClick={() => setDailyModalDate(null)}
         >
           <div
@@ -6593,7 +6654,7 @@ export const InputAktivitasKinerjaTab: React.FC<Props> = ({
       {/* =================================================================== */}
       {isDrawerOpen && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex justify-end"
+          className="fixed inset-0 z-50 bg-slate-950/50 flex justify-end"
           onClick={() => setIsDrawerOpen(false)}
         >
           <div
@@ -6868,7 +6929,7 @@ export const InputAktivitasKinerjaTab: React.FC<Props> = ({
       {/* =================================================================== */}
       {isSettingsModalOpen && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5"
+          className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-3 sm:p-5"
           onClick={() => setIsSettingsModalOpen(false)}
         >
           <div
@@ -6917,7 +6978,7 @@ export const InputAktivitasKinerjaTab: React.FC<Props> = ({
                     onChange={(e) =>
                       setSettingsDraft({ ...settingsDraft, pegawaiNip: e.target.value })
                     }
-                    placeholder="Isi NI PPPK / NIP..."
+                    placeholder="Isi nomor NI PPPK / NIP"
                     className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono font-bold"
                   />
                 </div>
@@ -7092,7 +7153,7 @@ export const InputAktivitasKinerjaTab: React.FC<Props> = ({
       {/* =================================================================== */}
       {behaviorModalTeacher && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5"
+          className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-3 sm:p-5"
           onClick={() => setBehaviorModalTeacher(null)}
         >
           <div
@@ -7288,11 +7349,11 @@ export const InputAktivitasKinerjaTab: React.FC<Props> = ({
       )}
 
       {/* =================================================================== */}
-      {/* MODAL INPUT REALISASI RENCANA KINERJA                               */}
+      {/* MODAL INPUT REALISASI RENCANA KINERJA */}
       {/* =================================================================== */}
       {realModalIndicator && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4"
           onClick={() => setRealModalIndicator(null)}
         >
           <div
@@ -7517,11 +7578,11 @@ export const InputAktivitasKinerjaTab: React.FC<Props> = ({
       )}
 
       {/* =================================================================== */}
-      {/* MODAL DETAIL REALISASI INDIKATOR (JANUARI - DESEMBER)               */}
+      {/* MODAL DETAIL REALISASI INDIKATOR (JANUARI - DESEMBER) */}
       {/* =================================================================== */}
       {detailModalIndicator && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4"
           onClick={() => setDetailModalIndicator(null)}
         >
           <div
@@ -7721,11 +7782,11 @@ export const InputAktivitasKinerjaTab: React.FC<Props> = ({
       )}
 
       {/* =================================================================== */}
-      {/* MODAL FORM INPUT VALIDASI (KEPALA SEKOLAH)                           */}
+      {/* MODAL FORM INPUT VALIDASI (KEPALA SEKOLAH) */}
       {/* =================================================================== */}
       {validasiFormTarget && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4"
           onClick={() => setValidasiFormTarget(null)}
         >
           <div
@@ -7825,11 +7886,11 @@ export const InputAktivitasKinerjaTab: React.FC<Props> = ({
       )}
 
       {/* =================================================================== */}
-      {/* MODAL LIHAT PROSES CAPAIAN INDIKATOR (KEPALA SEKOLAH)               */}
+      {/* MODAL LIHAT PROSES CAPAIAN INDIKATOR (KEPALA SEKOLAH) */}
       {/* =================================================================== */}
       {lihatProsesTarget && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4"
           onClick={() => setLihatProsesTarget(null)}
         >
           <div

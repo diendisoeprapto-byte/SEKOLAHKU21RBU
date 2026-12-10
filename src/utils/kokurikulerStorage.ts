@@ -1,5 +1,5 @@
 import { doc, getDoc, setDoc } from 'firebase/firestore';
-import { db, guardReadOnlyFirestore } from './firebase';
+import { db, guardReadOnlyFirestore, safeFirestoreWrite } from './firebase';
 import { getActiveSchoolNpsn } from './examAnswerKeyFirestore';
 
 export interface KokurikulerDimensionDef {
@@ -183,7 +183,10 @@ export async function loadKokurikulerConfigFromCloud(
   const tenant = getActiveSchoolNpsn(npsn);
   const docId = buildKokurikulerDocId(academicYear, semester, className);
   try {
-    const snap = await getDoc(doc(db, 'schools', tenant, 'settings', docId));
+    let snap = await getDoc(doc(db, 'schools', tenant, 'kokurikuler', docId));
+    if (!snap.exists()) {
+      snap = await getDoc(doc(db, 'schools', tenant, 'settings', docId));
+    }
     if (snap.exists()) {
       const remote = snap.data() as Partial<KokurikulerTermConfig>;
       const clampedIds = clampSelectedDimensions(
@@ -232,7 +235,16 @@ export async function saveKokurikulerConfig(
   try {
     guardReadOnlyFirestore('Simpan Pengaturan Kokurikuler');
     const tenant = getActiveSchoolNpsn(npsn);
-    await setDoc(doc(db, 'schools', tenant, 'settings', docId), normalized, { merge: true });
+    const res = await safeFirestoreWrite(
+      ['schools', tenant, 'kokurikuler', docId],
+      normalized,
+      true
+    );
+    if (res.ok) {
+      void setDoc(doc(db, 'schools', tenant, 'settings', docId), normalized, { merge: true }).catch(
+        () => {}
+      );
+    }
   } catch (err) {
     console.warn('Simpan kokurikuler tersimpan lokal (cloud sync tertunda):', err);
   }

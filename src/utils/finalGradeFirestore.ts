@@ -1,5 +1,5 @@
 import { doc, getDoc, setDoc, onSnapshot, serverTimestamp, collection, getDocs, deleteDoc } from 'firebase/firestore';
-import { db, guardReadOnlyFirestore } from './firebase';
+import { db, guardReadOnlyFirestore, enqueueOutboxWrite } from './firebase';
 import { getActiveSchoolNpsn } from './examAnswerKeyFirestore';
 import { Subject } from '../types';
 import { getStoredAssessments, getAssessmentCount } from './storage';
@@ -81,8 +81,10 @@ export async function loadFinalGradesFromCloud(
   }
 
   try {
-    const colRef = collection(db, 'schools', tenant, 'final_grades');
-    const snap = await getDocs(colRef);
+    const [snapFinal, snapGrades] = await Promise.all([
+      getDocs(collection(db, 'schools', tenant, 'final_grades')),
+      getDocs(collection(db, 'schools', tenant, 'grades')).catch(() => null),
+    ]);
     let localAll: Record<string, FinalGradeItem> = {};
     try {
       const raw = localStorage.getItem(FINAL_GRADES_LOCAL_KEY);
@@ -91,20 +93,25 @@ export async function loadFinalGradesFromCloud(
       localAll = {};
     }
     let changed = false;
-    snap.forEach((d) => {
-      const data = d.data() as FinalGradeItem;
-      if (
-        data &&
-        data.academicYear === academicYear &&
-        data.semester === semester &&
-        data.className === className &&
-        data.subjectId === subjectId
-      ) {
-        result[d.id] = data;
-        localAll[d.id] = data;
-        changed = true;
-      }
-    });
+    const processSnap = (snap: any) => {
+      if (!snap) return;
+      snap.forEach((d: any) => {
+        const data = d.data() as FinalGradeItem;
+        if (
+          data &&
+          data.academicYear === academicYear &&
+          data.semester === semester &&
+          data.className === className &&
+          data.subjectId === subjectId
+        ) {
+          result[d.id] = data;
+          localAll[d.id] = data;
+          changed = true;
+        }
+      });
+    };
+    processSnap(snapGrades);
+    processSnap(snapFinal);
     if (changed) {
       try {
         localStorage.setItem(FINAL_GRADES_LOCAL_KEY, JSON.stringify(localAll));
@@ -152,22 +159,29 @@ export async function loadAllFinalGradesForClassFromCloud(
   }
 
   try {
-    const colRef = collection(db, 'schools', tenant, 'final_grades');
-    const snap = await getDocs(colRef);
+    const [snapFinal, snapGrades] = await Promise.all([
+      getDocs(collection(db, 'schools', tenant, 'final_grades')),
+      getDocs(collection(db, 'schools', tenant, 'grades')).catch(() => null),
+    ]);
     let changed = false;
-    snap.forEach((d) => {
-      const data = d.data() as FinalGradeItem;
-      if (
-        data &&
-        data.academicYear === academicYear &&
-        data.semester === semester &&
-        data.className === className
-      ) {
-        result[d.id] = data;
-        localAll[d.id] = data;
-        changed = true;
-      }
-    });
+    const processSnap = (snap: any) => {
+      if (!snap) return;
+      snap.forEach((d: any) => {
+        const data = d.data() as FinalGradeItem;
+        if (
+          data &&
+          data.academicYear === academicYear &&
+          data.semester === semester &&
+          data.className === className
+        ) {
+          result[d.id] = data;
+          localAll[d.id] = data;
+          changed = true;
+        }
+      });
+    };
+    processSnap(snapGrades);
+    processSnap(snapFinal);
     if (changed) {
       try {
         localStorage.setItem(FINAL_GRADES_LOCAL_KEY, JSON.stringify(localAll));
@@ -205,20 +219,36 @@ export async function saveFinalGradeItem(
     console.warn('Gagal simpan lokal final grade:', e);
   }
 
+  const payload = {
+    ...item,
+    updatedAt: item.updatedAt || new Date().toISOString(),
+  };
+
   try {
-    await Promise.race([
-      setDoc(
-        doc(db, 'schools', tenant, 'final_grades', docId),
-        {
-          ...item,
-          updatedAt: item.updatedAt || new Date().toISOString(),
-          serverTime: serverTimestamp(),
-        },
-        { merge: true }
-      ),
-      new Promise<void>((resolve) => setTimeout(resolve, 5000)),
+    const ok = await Promise.race([
+      Promise.all([
+        setDoc(
+          doc(db, 'schools', tenant, 'final_grades', docId),
+          { ...payload, serverTime: serverTimestamp() },
+          { merge: true }
+        ),
+        setDoc(
+          doc(db, 'schools', tenant, 'grades', docId),
+          { ...payload, serverTime: serverTimestamp() },
+          { merge: true }
+        ),
+      ])
+        .then(() => true)
+        .catch(() => false),
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 5000)),
     ]);
+    if (!ok) {
+      enqueueOutboxWrite(['schools', tenant, 'final_grades', docId], 'set', payload, true);
+      enqueueOutboxWrite(['schools', tenant, 'grades', docId], 'set', payload, true);
+    }
   } catch (err) {
+    enqueueOutboxWrite(['schools', tenant, 'final_grades', docId], 'set', payload, true);
+    enqueueOutboxWrite(['schools', tenant, 'grades', docId], 'set', payload, true);
     console.warn('Simpan final grade ke cloud tertunda:', err);
   }
 }
@@ -255,10 +285,12 @@ export async function clearFinalGradesForSubjectClass(
   }
 
   try {
-    const colRef = collection(db, 'schools', tenant, 'final_grades');
-    const snap = await getDocs(colRef);
+    const [snapFinal, snapGrades] = await Promise.all([
+      getDocs(collection(db, 'schools', tenant, 'final_grades')),
+      getDocs(collection(db, 'schools', tenant, 'grades')).catch(() => null),
+    ]);
     const batchDeletes: Array<Promise<void>> = [];
-    snap.forEach((d) => {
+    snapFinal.forEach((d) => {
       const data = d.data() as FinalGradeItem;
       if (
         data &&
@@ -270,6 +302,20 @@ export async function clearFinalGradesForSubjectClass(
         batchDeletes.push(deleteDoc(doc(db, 'schools', tenant, 'final_grades', d.id)));
       }
     });
+    if (snapGrades) {
+      snapGrades.forEach((d) => {
+        const data = d.data() as FinalGradeItem;
+        if (
+          data &&
+          data.academicYear === academicYear &&
+          data.semester === semester &&
+          data.className === className &&
+          data.subjectId === subjectId
+        ) {
+          batchDeletes.push(deleteDoc(doc(db, 'schools', tenant, 'grades', d.id)));
+        }
+      });
+    }
     await Promise.all(batchDeletes);
   } catch (err) {
     console.warn('Gagal menghapus nilai akhir rapor di cloud:', err);

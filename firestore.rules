@@ -706,6 +706,113 @@ service cloud.firestore {
         allow get, create, update, delete: if isValidTenantId(npsn) && isValidTenantId(itemId);
         allow list: if isValidTenantId(npsn);
       }
+
+      // Koleksi Terpusat Multi-Tenant (schools/{npsn}/...)
+      // PENTING: `allow list` dipisah agar tidak mengevaluasi variabel docId saat query koleksi (onSnapshot/getDocs)
+      function isValidDocKey(id, maxLen) {
+        return id is string && id.size() > 0 && id.size() <= maxLen;
+      }
+
+      match /teachers/{docId} {
+        allow list: if isValidTenantId(npsn);
+        allow get, create, update, delete: if isValidTenantId(npsn) && isValidDocKey(docId, 200);
+      }
+      match /users/{userId} {
+        allow list: if isValidTenantId(npsn);
+        allow get, create, update, delete: if isValidTenantId(npsn) && isValidDocKey(userId, 200);
+      }
+      match /students/{docId} {
+        allow list: if isValidTenantId(npsn);
+        allow get, create, update, delete: if isValidTenantId(npsn) && isValidDocKey(docId, 200);
+      }
+      match /media_ajar/{mediaId} {
+        allow list: if isValidTenantId(npsn);
+        allow get, create, update, delete: if isValidTenantId(npsn) && isValidDocKey(mediaId, 200);
+      }
+      match /perpustakaan/{bookId} {
+        allow list: if isValidTenantId(npsn);
+        allow get, create, update, delete: if isValidTenantId(npsn) && isValidDocKey(bookId, 200);
+      }
+      match /pinjaman/{pinjamanId} {
+        allow list: if isValidTenantId(npsn);
+        allow get, create, update, delete: if isValidTenantId(npsn) && isValidDocKey(pinjamanId, 200);
+      }
+      match /peminjaman_perpustakaan/{loanId} {
+        allow list: if isValidTenantId(npsn);
+        allow get, create, update, delete: if isValidTenantId(npsn) && isValidDocKey(loanId, 200);
+      }
+      match /log_literasi/{logId} {
+        allow list: if isValidTenantId(npsn);
+        allow get, create, update, delete: if isValidTenantId(npsn) && isValidDocKey(logId, 240);
+      }
+      match /grades/{gradeId} {
+        allow list: if isValidTenantId(npsn);
+        allow get, create, update, delete: if isValidTenantId(npsn) && isValidDocKey(gradeId, 240);
+      }
+      match /assessments/{assessmentId} {
+        allow list: if isValidTenantId(npsn);
+        allow get, create, update, delete: if isValidTenantId(npsn) && isValidDocKey(assessmentId, 240);
+      }
+      match /kokurikuler/{docId} {
+        allow list: if isValidTenantId(npsn);
+        allow get, create, update, delete: if isValidTenantId(npsn) && isValidDocKey(docId, 240);
+      }
+      match /kktp_settings/{docId} {
+        allow list: if isValidTenantId(npsn);
+        allow get, create, update, delete: if isValidTenantId(npsn) && isValidDocKey(docId, 240);
+      }
+      match /attendance/{attendanceId} {
+        allow list: if isValidTenantId(npsn);
+        allow get, create, update, delete: if isValidTenantId(npsn) && isValidDocKey(attendanceId, 240);
+      }
+      match /school_data/{docId} {
+        allow list: if isValidTenantId(npsn);
+        allow get, create, update, delete: if isValidTenantId(npsn) && isValidDocKey(docId, 200);
+      }
+      match /backups/{backupId} {
+        allow list: if isValidTenantId(npsn);
+        allow get, create, update, delete: if isValidTenantId(npsn) && isValidDocKey(backupId, 200);
+      }
+      match /cbt_exams/{examId} {
+        allow list: if isValidTenantId(npsn);
+        allow get, create, update, delete: if isValidTenantId(npsn) && isValidDocKey(examId, 200);
+      }
+      match /cbt_results/{resultId} {
+        allow list: if isValidTenantId(npsn);
+        allow get, create, update, delete: if isValidTenantId(npsn) && isValidDocKey(resultId, 240);
+      }
+      match /tka_submissions/{submissionId} {
+        allow list: if isValidTenantId(npsn);
+        allow get, create, update, delete: if isValidTenantId(npsn) && isValidDocKey(submissionId, 240);
+      }
+      match /ekskul/{ekskulId} {
+        allow list: if isValidTenantId(npsn);
+        allow get, create, update, delete: if isValidTenantId(npsn) && isValidDocKey(ekskulId, 200);
+      }
+      match /penilaian_ekskul/{docId} {
+        allow list: if isValidTenantId(npsn);
+        allow get, create, update, delete: if isValidTenantId(npsn) && isValidDocKey(docId, 200);
+      }
+      match /laporan_kebiasaan/{laporanId} {
+        allow list: if isValidTenantId(npsn);
+        allow get, create, update, delete: if isValidTenantId(npsn) && isValidDocKey(laporanId, 240);
+      }
+      match /settings_asaj/{settingId} {
+        allow list: if isValidTenantId(npsn);
+        allow get, create, update, delete: if isValidTenantId(npsn) && isValidDocKey(settingId, 200);
+      }
+      match /nilai_asaj/{nilaiId} {
+        allow list: if isValidTenantId(npsn);
+        allow get, create, update, delete: if isValidTenantId(npsn) && isValidDocKey(nilaiId, 200);
+      }
+      match /alumni/{alumniId} {
+        allow list: if isValidTenantId(npsn);
+        allow get, create, update, delete: if isValidTenantId(npsn) && isValidDocKey(alumniId, 200);
+      }
+      match /school_profiles/{profileId} {
+        allow list: if isValidTenantId(npsn);
+        allow get, create, update, delete: if isValidTenantId(npsn) && isValidDocKey(profileId, 200);
+      }
     }
 
     // Pustaka Berbagi Perangkat Ajar Lintas Sekolah (Ekosistem KKG)

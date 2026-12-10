@@ -142,7 +142,7 @@ export const AdminProfilePhotoModal: React.FC<Props> = ({
   const activePreviewLoginBg = loginBackgroundUrl || '/assets/image_13.png';
 
   return (
-    <div className="fixed inset-0 z-[950] bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+    <div className="fixed inset-0 z-[950] bg-slate-900/70 flex items-center justify-center p-4 overflow-y-auto">
       <div className="bg-white max-w-2xl w-full rounded-3xl p-6 sm:p-7 shadow-2xl border-2 border-rose-200 space-y-5 my-6">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-100 pb-3">

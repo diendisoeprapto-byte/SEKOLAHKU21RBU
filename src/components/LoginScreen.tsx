@@ -547,7 +547,7 @@ export const LoginScreen: React.FC<Props> = ({
             </div>
           </div>
 
-          <span className="px-3 py-1 rounded-lg bg-black/35 backdrop-blur-xs border border-white/20 text-[11px] font-bold text-white/95">
+          <span className="px-3 py-1 rounded-lg bg-black/35 border border-white/20 text-[11px] font-bold text-white/95">
             NPSN {profile.npsn || '20100759'}
           </span>
         </div>

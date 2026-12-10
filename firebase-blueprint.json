@@ -890,6 +890,66 @@
       "schema": "TkaSessionsDateDoc",
       "description": "Daftar pembagian sesi TKA otomatis dari absensi hadir harian per NPSN sekolah"
     },
+    "/schools/{npsn}/teachers/{teacherId}": {
+      "schema": "Teacher",
+      "description": "Data GTK guru dan tenaga kependidikan terpusat per NPSN sekolah"
+    },
+    "/schools/{npsn}/users/{userId}": {
+      "schema": "UserAccount",
+      "description": "Profil akun sesi aktif pengguna terpusat per NPSN sekolah"
+    },
+    "/schools/{npsn}/students/{studentId}": {
+      "schema": "Student",
+      "description": "Data peserta didik terpusat per NPSN sekolah"
+    },
+    "/schools/{npsn}/media_ajar/{mediaId}": {
+      "schema": "MediaAjar",
+      "description": "Bank Media Ajar (PPT/PDF Drive) terpusat per NPSN sekolah"
+    },
+    "/schools/{npsn}/perpustakaan/{bookId}": {
+      "schema": "PerpustakaanBook",
+      "description": "Katalog Perpustakaan Digital terpusat per NPSN sekolah"
+    },
+    "/schools/{npsn}/pinjaman/{pinjamanId}": {
+      "schema": "PeminjamanPerpustakaan",
+      "description": "Data peminjaman perpustakaan barcode terpusat per NPSN sekolah"
+    },
+    "/schools/{npsn}/peminjaman_perpustakaan/{loanId}": {
+      "schema": "PeminjamanPerpustakaan",
+      "description": "Data peminjaman perpustakaan legacy terpusat per NPSN sekolah"
+    },
+    "/schools/{npsn}/log_literasi/{logId}": {
+      "schema": "LogLiterasi",
+      "description": "Log aktivitas membaca siswa terpusat per NPSN sekolah"
+    },
+    "/schools/{npsn}/grades/{gradeId}": {
+      "schema": "AppSetting",
+      "description": "Nilai akhir rapor & capaian kompetensi terpusat per NPSN sekolah"
+    },
+    "/schools/{npsn}/assessments/{assessmentId}": {
+      "schema": "AppSetting",
+      "description": "Nilai formatif & sumatif per kelas/mapel terpusat per NPSN sekolah"
+    },
+    "/schools/{npsn}/kokurikuler/{docId}": {
+      "schema": "AppSetting",
+      "description": "Konfigurasi & nilai projek kokurikuler P5/7 Kebiasaan terpusat per NPSN sekolah"
+    },
+    "/schools/{npsn}/kktp_settings/{docId}": {
+      "schema": "AppSetting",
+      "description": "Pengaturan KKTP reguler & PDBK terpusat per NPSN sekolah"
+    },
+    "/schools/{npsn}/attendance/{attendanceId}": {
+      "schema": "Attendance",
+      "description": "Presensi harian siswa terpusat per NPSN sekolah"
+    },
+    "/schools/{npsn}/school_data/{docId}": {
+      "schema": "AppSetting",
+      "description": "Dokumen sinkronisasi utama lintas perangkat per NPSN sekolah"
+    },
+    "/schools/{npsn}/backups/{backupId}": {
+      "schema": "Backup",
+      "description": "Cadangan cloud otomatis per NPSN sekolah"
+    },
     "/shared_kkg_items/{itemId}": {
       "schema": "SharedKkgItem",
       "description": "Pustaka kolaborasi berbagi Modul Ajar & Media Ajar lintas sekolah (Ekosistem KKG)"

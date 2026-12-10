@@ -246,3 +246,55 @@ export const loadImageDataUrlForPdf = async (url?: string): Promise<string | nul
     return null;
   }
 };
+
+/**
+ * Mengonversi pas foto siswa menjadi JPEG 3:4 bersih (center-crop proporsional)
+ * tanpa menghapus warna gelap rambut/pakaian siswa.
+ */
+export const loadStudentPhotoDataUrlForPdf = async (url?: string): Promise<string | null> => {
+  const resolved = resolveAbsoluteAssetUrl(url);
+  if (!resolved) return null;
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return null;
+  }
+
+  const img = await loadHtmlImage(resolved);
+  if (!img) return null;
+
+  try {
+    const natW = img.naturalWidth || img.width;
+    const natH = img.naturalHeight || img.height;
+    if (!natW || !natH) return null;
+
+    const targetRatio = 3 / 4;
+    const srcRatio = natW / natH;
+    let sx = 0;
+    let sy = 0;
+    let sWidth = natW;
+    let sHeight = natH;
+
+    if (srcRatio > targetRatio) {
+      sWidth = Math.round(natH * targetRatio);
+      sx = Math.round((natW - sWidth) / 2);
+    } else if (srcRatio < targetRatio) {
+      sHeight = Math.round(natW / targetRatio);
+      sy = Math.round((natH - sHeight) * 0.25);
+    }
+
+    const outW = 300;
+    const outH = 400;
+    const canvas = document.createElement('canvas');
+    canvas.width = outW;
+    canvas.height = outH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, outW, outH);
+    ctx.drawImage(img, sx, sy, sWidth, sHeight, 0, 0, outW, outH);
+    return canvas.toDataURL('image/jpeg', 0.92);
+  } catch {
+    return null;
+  }
+};
+

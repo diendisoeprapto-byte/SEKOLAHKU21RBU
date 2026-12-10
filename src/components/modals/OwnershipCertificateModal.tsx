@@ -20,7 +20,7 @@ export const OwnershipCertificateModal: React.FC<Props> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[1000] bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
+      className="fixed inset-0 z-[1000] bg-slate-950/75 flex items-center justify-center p-4 overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-labelledby="ownership-cert-title"

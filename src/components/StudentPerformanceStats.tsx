@@ -41,6 +41,7 @@ import {
 } from '../utils/storage';
 import { getLocalTodayStr } from '../utils/dateUtils';
 import { TKA_MAPEL_LIST } from '../data/defaultData';
+import { formatNipLabel } from '../utils/teacherSync';
 
 interface ExamCatalogMeta {
   id: string;
@@ -1772,7 +1773,7 @@ export const StudentPerformanceStats: React.FC<Props> = ({
             <div className="font-bold sig-name-line">
               {profile?.kepalaSekolah?.nama || 'Kepala Sekolah'}
             </div>
-            <div>NIP. {profile?.kepalaSekolah?.nip || '-'}</div>
+            <div>{formatNipLabel(profile?.kepalaSekolah?.status, profile?.kepalaSekolah?.nip)}</div>
           </div>
         </div>
       </div>

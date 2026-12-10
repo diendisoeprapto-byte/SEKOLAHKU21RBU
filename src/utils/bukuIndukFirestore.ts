@@ -18,6 +18,8 @@ import { db, guardReadOnlyFirestore, notifyCloudSyncState } from './firebase';
 import { getActiveSchoolNpsn } from './examAnswerKeyFirestore';
 import { getEffectiveSubjectGrade } from './finalGradeFirestore';
 import { isDateInSemester } from './semesterUtils';
+import { formatNipLabel } from './teacherSync';
+import { isReligionSubject, matchesStudentReligion } from './religionUtils';
 
 export interface BukuIndukMutationInfo {
   sekolahAsal: string;
@@ -318,7 +320,11 @@ export async function syncRaporSemesterToBukuInduk(params: {
       // gunakan cache lokal jika offline
     }
 
-    const subjectScores: BukuIndukSemesterSubjectGrade[] = params.subjects.map((sub) => {
+    const applicableSubjects = params.subjects.filter(
+      (sub) => !isReligionSubject(sub) || matchesStudentReligion(params.student.agama, sub)
+    );
+
+    const subjectScores: BukuIndukSemesterSubjectGrade[] = applicableSubjects.map((sub) => {
       const eff = getEffectiveSubjectGrade(
         params.student.id,
         sub.id,
@@ -595,7 +601,7 @@ export function downloadBukuIndukPdf(params: {
     docPdf.setFont('helvetica', 'bold');
     docPdf.text(kepsekName, pageW - 68, sigY + 26);
     docPdf.setFont('helvetica', 'normal');
-    docPdf.text(`NIP. ${kepsekNip}`, pageW - 68, sigY + 30.5);
+    docPdf.text(formatNipLabel(profile.kepalaSekolah?.status || 'PNS', kepsekNip), pageW - 68, sigY + 30.5);
   });
 
   const safeTitle = records.length === 1 ? `Buku_Induk_${records[0].nama.replace(/\s+/g, '_')}` : `Buku_Induk_Rombel`;

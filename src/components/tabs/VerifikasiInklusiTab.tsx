@@ -65,7 +65,7 @@ export const VerifikasiInklusiTab: React.FC<Props> = ({ students, activeYear }) 
       {/* Header Banner */}
       <div className="bg-gradient-to-r from-amber-500 via-orange-500 to-rose-600 rounded-3xl p-6 sm:p-8 text-white shadow-lg flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="flex items-start gap-4">
-          <div className="w-12 h-12 rounded-2xl bg-white/20 backdrop-blur-md flex items-center justify-center shrink-0 border border-white/30">
+          <div className="w-12 h-12 rounded-2xl bg-white/20 flex items-center justify-center shrink-0 border border-white/30">
             <Heart className="w-6 h-6 text-white" />
           </div>
           <div>

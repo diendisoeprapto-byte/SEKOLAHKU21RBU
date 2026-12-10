@@ -39,6 +39,8 @@ import { formatNipLabel, resolveKepalaSekolah, resolveWaliKelas } from '../../ut
 import { isDateInSemester, isSemesterOneLabel } from '../../utils/semesterUtils';
 import { getEffectiveSubjectGrade, loadAllFinalGradesForClassFromCloud } from '../../utils/finalGradeFirestore';
 import { isEndiSoepraptoUser } from '../../utils/sarahAttachments';
+import { isUsableRealPhotoUrl } from '../../utils/faceRecognition';
+import { isReligionSubject, matchesStudentReligion, normalizeAgama } from '../../utils/religionUtils';
 import {
   InklusiCpTpItem,
   resolveAdaptiveCurriculumForStudent,
@@ -118,6 +120,7 @@ export const ERaporTab: React.FC<Props> = ({
   );
   const [isSyncingBukuInduk, setIsSyncingBukuInduk] = useState(false);
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
+  const [failedCoverPhotoIds, setFailedCoverPhotoIds] = useState<Record<string, boolean>>({});
 
   // Otoritas Pengaturan Tanggal Rapor: Administrator & Endi Soeprapto
   const isSemester1 = isSemesterOneLabel(activeSemester);
@@ -229,16 +232,17 @@ export const ERaporTab: React.FC<Props> = ({
 
   const getSubjectRowsForStudent = (targetStudent?: Student): StudentRaporSubjectRow[] => {
     if (!targetStudent) return [];
+    const normalizedRel = normalizeAgama(targetStudent.agama) || 'Islam';
     const agamaLabel =
-      targetStudent.agama === 'Kristen'
+      normalizedRel === 'Kristen'
         ? 'Pendidikan Agama Kristen dan Budi Pekerti'
-        : targetStudent.agama === 'Katolik'
+        : normalizedRel === 'Katolik'
         ? 'Pendidikan Agama Katolik dan Budi Pekerti'
-        : targetStudent.agama === 'Buddha'
+        : normalizedRel === 'Buddha'
         ? 'Pendidikan Agama Buddha dan Budi Pekerti'
-        : targetStudent.agama === 'Hindu'
+        : normalizedRel === 'Hindu'
         ? 'Pendidikan Agama Hindu dan Budi Pekerti'
-        : targetStudent.agama === 'Konghucu'
+        : normalizedRel === 'Konghucu'
         ? 'Pendidikan Agama Konghucu dan Budi Pekerti'
         : 'Pendidikan Agama Islam dan Budi Pekerti';
 
@@ -338,8 +342,12 @@ export const ERaporTab: React.FC<Props> = ({
       let isAdaptiveInklusi = false;
       let ambangKktp = 75;
 
-      const matched = effectiveSubjects.find(
-        (s) =>
+      const matched = effectiveSubjects.find((s) => {
+        if (item.name === agamaLabel) {
+          return isReligionSubject(s) && matchesStudentReligion(targetStudent.agama, s);
+        }
+        if (isReligionSubject(s)) return false;
+        return (
           s.name.toLowerCase().includes(item.name.toLowerCase()) ||
           item.name.toLowerCase().includes(s.name.toLowerCase()) ||
           (item.name.toLowerCase().includes('seni') &&
@@ -347,12 +355,9 @@ export const ERaporTab: React.FC<Props> = ({
               s.name.toLowerCase().includes('seni'))) ||
           (item.name.includes('PLBJ') && s.name.toLowerCase().includes('plbj')) ||
           (item.name.includes('KKA') &&
-            (s.code.toUpperCase().startsWith('KKA') || s.name.toLowerCase().includes('koding'))) ||
-          (item.name.includes('Agama') &&
-            (s.code.startsWith('PAI') ||
-              s.code.startsWith('PAK') ||
-              s.name.toLowerCase().includes('agama')))
-      );
+            (s.code.toUpperCase().startsWith('KKA') || s.name.toLowerCase().includes('koding')))
+        );
+      });
 
       const adaptive = resolveAdaptiveCurriculumForStudent({
         student: targetStudent,
@@ -1070,9 +1075,19 @@ export const ERaporTab: React.FC<Props> = ({
 
                 {/* Pas Foto 3x4 + TTD Kepala Sekolah */}
                 <div className="flex items-end justify-between px-6 pt-8 pb-2 text-xs">
-                  <div className="w-[28mm] h-[36mm] border-2 border-slate-900 flex flex-col items-center justify-center text-[10px] font-bold text-slate-600 ml-12">
-                    <span>Pas Foto</span>
-                    <span>3 × 4</span>
+                  <div className="w-[28mm] h-[36mm] border-2 border-slate-900 overflow-hidden bg-white ml-12 shrink-0">
+                    {isUsableRealPhotoUrl(st.fotoUrl) && !failedCoverPhotoIds[st.id] && (
+                      <img
+                        src={st.fotoUrl}
+                        alt={st.nama}
+                        onError={() =>
+                          setFailedCoverPhotoIds((prev) =>
+                            prev[st.id] ? prev : { ...prev, [st.id]: true }
+                          )
+                        }
+                        className="w-full h-full object-cover"
+                      />
+                    )}
                   </div>
 
                   <div className="w-64 text-left">
@@ -1492,7 +1507,7 @@ export const ERaporTab: React.FC<Props> = ({
 
       {/* MODAL EKSPOR / ISI OTOMATIS DAPODIK (.XLSX) */}
       {isDapodikModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4 no-print">
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4 no-print">
           <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-4xl w-full p-6 shadow-2xl border border-slate-100 dark:border-slate-800 space-y-4 max-h-[90vh] flex flex-col">
             <div className="flex items-start justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-3">
               <div>
@@ -1628,7 +1643,7 @@ export const ERaporTab: React.FC<Props> = ({
 
       {/* MODAL PENGATURAN TANGGAL PEMBAGIAN RAPOR (ADMIN & ENDI SOEPRAPTO) */}
       {isDateModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4 no-print">
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4 no-print">
           <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-slate-100 dark:border-slate-800 space-y-5">
             <div className="flex items-start justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-3">
               <div className="flex items-center gap-3">

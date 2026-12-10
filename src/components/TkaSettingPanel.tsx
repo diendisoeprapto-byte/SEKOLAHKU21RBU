@@ -691,7 +691,7 @@ export const TkaSettingPanel: React.FC<TkaSettingPanelProps> = ({
       docPdf.text('DAFTAR HADIR PESERTA TES KEMAMPUAN AKADEMIK (TKA)', 105, 35, { align: 'center' });
       docPdf.setFont('helvetica', 'normal');
       docPdf.setFontSize(9);
-      docPdf.text(`Tanggal: ${formatTanggalIndo(selectedDate)}   |   ${group.title}`, 105, 41, { align: 'center' });
+      docPdf.text(`Tanggal: ${formatTanggalIndo(selectedDate)} | ${group.title}`, 105, 41, { align: 'center' });
 
       autoTable(docPdf, {
         startY: 46,
@@ -729,7 +729,7 @@ export const TkaSettingPanel: React.FC<TkaSettingPanelProps> = ({
       docPdf.setFont('helvetica', 'bold');
       docPdf.text('Darti Isyanti, M.Pd', 132, finalY + 23);
       docPdf.setFont('helvetica', 'normal');
-      docPdf.text('NIP. 197710102017082001', 132, finalY + 28);
+      docPdf.text('NIP 197710102017082001', 132, finalY + 28);
     });
 
     docPdf.save(`Daftar_Hadir_TKA_${selectedDate}.pdf`);
@@ -791,11 +791,11 @@ export const TkaSettingPanel: React.FC<TkaSettingPanelProps> = ({
 
       docPdf.setFont('helvetica', 'normal');
       docPdf.setFontSize(8);
-      docPdf.text(`Nama   : ${item.nama.slice(0, 28)}`, x + 4, y + 18);
-      docPdf.text(`NISN   : ${item.nisn}`, x + 4, y + 23);
-      docPdf.text(`Kelas  : ${item.kelas}  |  No. Absen: ${item.absen}`, x + 4, y + 28);
+      docPdf.text(`Nama : ${item.nama.slice(0, 28)}`, x + 4, y + 18);
+      docPdf.text(`NISN : ${item.nisn}`, x + 4, y + 23);
+      docPdf.text(`Kelas : ${item.kelas} | No. Absen: ${item.absen}`, x + 4, y + 28);
       docPdf.setFont('helvetica', 'bold');
-      docPdf.text(`Sesi   : ${item.sesi}`, x + 4, y + 34);
+      docPdf.text(`Sesi : ${item.sesi}`, x + 4, y + 34);
       docPdf.setFont('helvetica', 'normal');
       docPdf.text(`Jadwal : ${formatTanggalIndo(selectedDate)} (${item.waktu})`, x + 4, y + 39);
 
@@ -804,7 +804,7 @@ export const TkaSettingPanel: React.FC<TkaSettingPanelProps> = ({
       docPdf.setFont('helvetica', 'bold');
       docPdf.text('Darti Isyanti, M.Pd', x + cardW - 36, y + 54);
       docPdf.setFont('helvetica', 'normal');
-      docPdf.text('NIP. 197710102017082001', x + cardW - 36, y + 57.5);
+      docPdf.text('NIP 197710102017082001', x + cardW - 36, y + 57.5);
     });
 
     docPdf.save(`Kartu_Sesi_TKA_${selectedDate}.pdf`);
@@ -819,7 +819,7 @@ export const TkaSettingPanel: React.FC<TkaSettingPanelProps> = ({
       <div className="bg-gradient-to-r from-indigo-700 via-blue-700 to-cyan-700 rounded-2xl p-6 text-white shadow-lg">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
           <div className="space-y-1.5">
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/15 text-xs font-semibold backdrop-blur-sm">
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/15 text-xs font-semibold">
               <ShieldCheck className="w-3.5 h-3.5" />
               Khusus Admin &amp; Guru Kelas 6 • NPSN {activeNpsn}
             </div>
@@ -834,7 +834,7 @@ export const TkaSettingPanel: React.FC<TkaSettingPanelProps> = ({
           </div>
 
           {/* Toggle ON/OFF Utama */}
-          <div className="bg-white/10 border border-white/20 rounded-xl p-4 backdrop-blur-sm min-w-[280px]">
+          <div className="bg-white/10 border border-white/20 rounded-xl p-4 min-w-[280px]">
             <div className="flex items-center justify-between gap-4">
               <div>
                 <div className="text-xs font-semibold uppercase tracking-wider text-blue-100">
@@ -1598,7 +1598,7 @@ export const TkaSettingPanel: React.FC<TkaSettingPanelProps> = ({
             <div>Kepala SDN Rawa Badak Utara 21</div>
             <div className="h-14" />
             <div className="font-bold underline">Darti Isyanti, M.Pd</div>
-            <div>NIP. 197710102017082001</div>
+            <div>NIP 197710102017082001</div>
           </div>
         </div>
       </div>

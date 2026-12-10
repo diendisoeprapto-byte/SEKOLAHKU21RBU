@@ -1824,7 +1824,7 @@ export const CBTTab: React.FC<Props> = ({
         </div>
 
         {/* ============================================================== */}
-        {/* SUBTAB 1: BANK SOAL VIEW (EXACT MATCH WITH USER'S IMAGE 1)      */}
+        {/* SUBTAB 1: BANK SOAL VIEW (EXACT MATCH WITH USER'S IMAGE 1) */}
         {/* ============================================================== */}
         {subTab === 'bank-soal' && activeUser.role !== 'siswa' && !isExamRunning && (
           <div className="space-y-6">
@@ -2759,7 +2759,7 @@ export const CBTTab: React.FC<Props> = ({
             </form>
 
             {/* ============================================================== */}
-            {/* DAFTAR SOAL YANG SUDAH DIBUAT (UNDERNEATH THE FORM)             */}
+            {/* DAFTAR SOAL YANG SUDAH DIBUAT (UNDERNEATH THE FORM) */}
             {/* ============================================================== */}
             <div className="mt-8 pt-6 border-t-2 border-slate-200 space-y-4">
               {savedExamBuckets.length > 0 && (
@@ -3516,7 +3516,7 @@ export const CBTTab: React.FC<Props> = ({
         )}
 
         {/* ============================================================== */}
-        {/* SUBTAB 2: UJIAN CBT SISWA & SIMULASI INTERAKTIF                 */}
+        {/* SUBTAB 2: UJIAN CBT SISWA & SIMULASI INTERAKTIF */}
         {/* ============================================================== */}
         {subTab === 'ujian' && (
           <div className="space-y-6">
@@ -3828,7 +3828,7 @@ export const CBTTab: React.FC<Props> = ({
         )}
 
         {/* ============================================================== */}
-        {/* SUBTAB 3: REPORT & REKAPITULASI HASIL UJIAN CBT                */}
+        {/* SUBTAB 3: REPORT & REKAPITULASI HASIL UJIAN CBT */}
         {/* ============================================================== */}
         {subTab === 'laporan-cbt' && activeUser.role !== 'siswa' && !isExamRunning && (() => {
           const examLookup = new Map<string, CBTExam>();
@@ -5016,7 +5016,7 @@ export const CBTTab: React.FC<Props> = ({
           year: 'numeric',
         });
         return (
-          <div className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto print:static print:inset-auto print:z-auto print:bg-white print:p-0 print:overflow-visible print:block">
+          <div className="fixed inset-0 z-50 bg-slate-900/70 flex items-center justify-center p-4 overflow-y-auto print:static print:inset-auto print:z-auto print:bg-white print:p-0 print:overflow-visible print:block">
             <div className="bg-white rounded-3xl max-w-2xl w-full p-6 sm:p-8 shadow-2xl space-y-5 border border-slate-200 my-8 print:shadow-none print:border-0 print:rounded-none print:max-w-none print:w-full print:my-0 print:p-1">
               {/* Kop Surat Resmi */}
               <div className="flex items-center justify-between gap-4 border-b-4 border-double border-slate-900 pb-3">
@@ -5260,7 +5260,7 @@ export const CBTTab: React.FC<Props> = ({
 
       {/* MODAL: TAMBAH PAKET SUMATIF */}
       {isAddUHOpen && (
-        <div className="fixed inset-0 z-[950] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[950] bg-slate-900/60 flex items-center justify-center p-4">
           <div className="bg-white max-w-sm w-full rounded-3xl p-5 shadow-2xl border space-y-4">
             <div className="flex items-center justify-between border-b pb-2">
               <h4 className="font-display font-black text-sm text-slate-900">Tambah Paket Sumatif</h4>
@@ -5305,7 +5305,7 @@ export const CBTTab: React.FC<Props> = ({
 
       {/* MODAL: TAMBAH CP */}
       {isAddCpOpen && (
-        <div className="fixed inset-0 z-[950] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[950] bg-slate-900/60 flex items-center justify-center p-4">
           <div className="bg-white max-w-md w-full rounded-3xl p-5 shadow-2xl border space-y-4">
             <div className="flex items-center justify-between border-b pb-2">
               <h4 className="font-display font-black text-sm text-slate-900">
@@ -5377,7 +5377,7 @@ export const CBTTab: React.FC<Props> = ({
 
       {/* MODAL: TAMBAH TP */}
       {isAddTpOpen && (
-        <div className="fixed inset-0 z-[950] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[950] bg-slate-900/60 flex items-center justify-center p-4">
           <div className="bg-white max-w-md w-full rounded-3xl p-5 shadow-2xl border space-y-4">
             <div className="flex items-center justify-between border-b pb-2">
               <h4 className="font-display font-black text-sm text-slate-900">
@@ -5449,7 +5449,7 @@ export const CBTTab: React.FC<Props> = ({
 
       {/* MODAL SEDERHANA: NOTIFIKASI WAKTU UJIAN CBT BERAKHIR */}
       {timeUpModal?.isOpen && (
-        <div className="fixed inset-0 z-[1050] bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[1050] bg-slate-900/70 flex items-center justify-center p-4">
           <div className="bg-white max-w-md w-full rounded-[2rem] p-6 sm:p-7 shadow-2xl border-2 border-rose-200 text-center space-y-4 animate-in zoom-in-95 duration-200">
             <div
               className={`w-16 h-16 rounded-2xl mx-auto flex items-center justify-center shadow-lg ${

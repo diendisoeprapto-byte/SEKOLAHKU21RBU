@@ -2219,7 +2219,7 @@ export const SarahAssistantTab: React.FC<Props> = ({
       )}
 
       {/* ===================================================================== */}
-      {/* TAB 0: OBROLAN BEBAS (RUANG TANYA JAWAB INTERAKTIF + AUTO-SAVE)      */}
+      {/* TAB 0: OBROLAN BEBAS (RUANG TANYA JAWAB INTERAKTIF + AUTO-SAVE) */}
       {/* ===================================================================== */}
       {subTab === 'chat' && (
         <div className="bg-white rounded-3xl border border-slate-200 shadow-xs overflow-hidden flex h-[680px] max-h-[80vh] relative">
@@ -2404,7 +2404,7 @@ export const SarahAssistantTab: React.FC<Props> = ({
             }}
           >
             {canUploadChatFiles && isDraggingOverChat && (
-              <div className="absolute inset-0 z-30 bg-rose-600/10 backdrop-blur-[2px] border-2 border-dashed border-rose-500 rounded-3xl flex items-center justify-center pointer-events-none">
+              <div className="absolute inset-0 z-30 bg-rose-600/10-[2px] border-2 border-dashed border-rose-500 rounded-3xl flex items-center justify-center pointer-events-none">
                 <div className="bg-white px-5 py-4 rounded-2xl shadow-xl border border-rose-200 text-center space-y-1">
                   <Paperclip className="w-7 h-7 text-rose-600 mx-auto" />
                   <p className="font-display font-black text-sm text-rose-900">
@@ -2892,7 +2892,7 @@ export const SarahAssistantTab: React.FC<Props> = ({
       )}
 
       {/* ===================================================================== */}
-      {/* TAB LKPD: GENERATOR LKPD MENARIK SIAP CETAK                           */}
+      {/* TAB LKPD: GENERATOR LKPD MENARIK SIAP CETAK */}
       {/* ===================================================================== */}
       {subTab === 'lkpd' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -3167,7 +3167,7 @@ export const SarahAssistantTab: React.FC<Props> = ({
       )}
 
       {/* ===================================================================== */}
-      {/* TAB 1: GENERATOR MODUL AJAR & RPP BERDIFERENSIASI                     */}
+      {/* TAB 1: GENERATOR MODUL AJAR & RPP BERDIFERENSIASI */}
       {/* ===================================================================== */}
       {subTab === 'modul' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -3472,7 +3472,7 @@ export const SarahAssistantTab: React.FC<Props> = ({
       )}
 
       {/* ===================================================================== */}
-      {/* TAB STUDIO GAMBAR: BUAT GAMBAR EDUKATIF 3D & 2D BERSAMA SARAH         */}
+      {/* TAB STUDIO GAMBAR: BUAT GAMBAR EDUKATIF 3D & 2D BERSAMA SARAH */}
       {/* ===================================================================== */}
       {subTab === 'gambar' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 no-print">
@@ -3738,7 +3738,7 @@ export const SarahAssistantTab: React.FC<Props> = ({
       )}
 
       {/* ===================================================================== */}
-      {/* TAB 2: GENERATOR SOAL CBT OTOMATIS                                    */}
+      {/* TAB 2: GENERATOR SOAL CBT OTOMATIS */}
       {/* ===================================================================== */}
       {subTab === 'cbt' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -4074,7 +4074,7 @@ export const SarahAssistantTab: React.FC<Props> = ({
       )}
 
       {/* ===================================================================== */}
-      {/* TAB 3: RISET & PENGAYAAN MATERI (7 KEBIASAAN ANAK INDONESIA HEBAT)    */}
+      {/* TAB 3: RISET & PENGAYAAN MATERI (7 KEBIASAAN ANAK INDONESIA HEBAT) */}
       {/* ===================================================================== */}
       {subTab === 'riset' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -4238,7 +4238,7 @@ export const SarahAssistantTab: React.FC<Props> = ({
       )}
 
       {/* ===================================================================== */}
-      {/* TAB 4: MEMORI PENGETAHUAN & AJARKAN SARAH (FIRESTORE KB)              */}
+      {/* TAB 4: MEMORI PENGETAHUAN & AJARKAN SARAH (FIRESTORE KB) */}
       {/* ===================================================================== */}
       {subTab === 'memori' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -4463,7 +4463,7 @@ export const SarahAssistantTab: React.FC<Props> = ({
       )}
 
       {/* ===================================================================== */}
-      {/* TAB 5: LOG PEMANTAUAN PERTANYAAN SISWA                                */}
+      {/* TAB 5: LOG PEMANTAUAN PERTANYAAN SISWA */}
       {/* ===================================================================== */}
       {subTab === 'logs' && (
         <div className="space-y-6">
@@ -4584,7 +4584,7 @@ export const SarahAssistantTab: React.FC<Props> = ({
       )}
 
       {/* ===================================================================== */}
-      {/* TAB KHUSUS ADMIN & ENDI: SUMBER PENGETAHUAN SARAH (LINK RUJUKAN)       */}
+      {/* TAB KHUSUS ADMIN & ENDI: SUMBER PENGETAHUAN SARAH (LINK RUJUKAN) */}
       {/* ===================================================================== */}
       {canManageKnowledgeLinks && subTab === 'links' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -4809,7 +4809,7 @@ export const SarahAssistantTab: React.FC<Props> = ({
 
       {/* Modal Konfirmasi Hapus Link Sumber Pengetahuan */}
       {linkToDeleteConfirm && (
-        <div className="fixed inset-0 z-[1050] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 no-print">
+        <div className="fixed inset-0 z-[1050] bg-slate-900/60 flex items-center justify-center p-4 no-print">
           <div className="bg-white max-w-md w-full rounded-3xl p-6 shadow-2xl border-2 border-rose-200 space-y-4">
             <div className="flex items-start gap-3">
               <div className="w-10 h-10 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center shrink-0">
@@ -4871,7 +4871,7 @@ export const SarahAssistantTab: React.FC<Props> = ({
 
       {/* Modal Info Dedikasi SARAH */}
       {isInfoModalOpen && (
-        <div className="fixed inset-0 z-[1000] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 no-print">
+        <div className="fixed inset-0 z-[1000] bg-slate-900/60 flex items-center justify-center p-4 no-print">
           <div className="bg-white max-w-md w-full rounded-3xl p-6 shadow-2xl border-2 border-rose-200 text-center space-y-4 animate-in zoom-in-95 duration-200 relative">
             <button
               type="button"

@@ -7,8 +7,18 @@ import {
   deleteDoc,
   setDoc,
   serverTimestamp,
+  query,
+  limit,
 } from 'firebase/firestore';
-import { db, guardReadOnlyFirestore } from './firebase';
+import {
+  db,
+  guardReadOnlyFirestore,
+  tenantCollection,
+  tenantDoc,
+  resolveTenantNpsn,
+  enqueueOutboxWrite,
+  isCurrentSessionReadOnly,
+} from './firebase';
 import { Teacher } from '../types';
 import { saveStoredTeachers } from './storage';
 
@@ -27,20 +37,30 @@ export async function saveSingleTeacherToFirestore(
 ): Promise<void> {
   guardReadOnlyFirestore('Simpan Data Guru');
   const teacherId = teacher.id || `t_${Date.now()}`;
-  await setDoc(
-    doc(db, TEACHERS_COLLECTION, teacherId),
-    {
-      ...teacher,
-      id: teacherId,
-      updatedAt: new Date().toISOString(),
-      serverTime: serverTimestamp(),
-    },
-    { merge: true }
-  );
+  const npsn = resolveTenantNpsn();
+  const payload = {
+    ...teacher,
+    id: teacherId,
+    updatedAt: new Date().toISOString(),
+  };
 
   if (updatedAllTeachers) {
     localStorage.setItem('sekolahku_teachers_seeded', 'true');
     saveStoredTeachers(updatedAllTeachers);
+  }
+
+  try {
+    await setDoc(
+      tenantDoc(TEACHERS_COLLECTION, teacherId, npsn),
+      {
+        ...payload,
+        serverTime: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  } catch (err) {
+    enqueueOutboxWrite(['schools', npsn, TEACHERS_COLLECTION, teacherId], 'set', payload, true);
+    console.warn('Simpan guru tertunda di antrean offline:', err);
   }
 }
 
@@ -50,16 +70,24 @@ export async function deleteTeacherFromFirestore(
 ): Promise<void> {
   guardReadOnlyFirestore('Hapus Data Guru');
   if (!teacherId) return;
-  await deleteDoc(doc(db, TEACHERS_COLLECTION, teacherId));
+  const npsn = resolveTenantNpsn();
 
   if (remainingTeachers) {
     localStorage.setItem('sekolahku_teachers_seeded', 'true');
     saveStoredTeachers(remainingTeachers);
   }
+
+  try {
+    await deleteDoc(tenantDoc(TEACHERS_COLLECTION, teacherId, npsn));
+  } catch (err) {
+    enqueueOutboxWrite(['schools', npsn, TEACHERS_COLLECTION, teacherId], 'delete');
+    console.warn('Hapus guru tertunda di antrean offline:', err);
+  }
 }
 
 export async function saveTeachersToFirestoreBatch(teachers: Teacher[]): Promise<boolean> {
   guardReadOnlyFirestore('Simpan Batch Data Guru');
+  const npsn = resolveTenantNpsn();
   try {
     const capped = (teachers || []).slice(0, MAX_TEACHERS);
     if (capped.length > 0) {
@@ -67,7 +95,7 @@ export async function saveTeachersToFirestoreBatch(teachers: Teacher[]): Promise
       capped.forEach((teacher, idx) => {
         const teacherId = teacher.id || `t_${Date.now()}_${idx}`;
         batch.set(
-          doc(db, TEACHERS_COLLECTION, teacherId),
+          tenantDoc(TEACHERS_COLLECTION, teacherId, npsn),
           {
             ...teacher,
             id: teacherId,
@@ -91,8 +119,9 @@ export async function saveTeachersToFirestoreBatch(teachers: Teacher[]): Promise
 
 export async function replaceTeachersInFirestore(teachers: Teacher[]): Promise<boolean> {
   guardReadOnlyFirestore('Sinkronisasi Koleksi Guru');
+  const npsn = resolveTenantNpsn();
   try {
-    const colRef = collection(db, TEACHERS_COLLECTION);
+    const colRef = tenantCollection(TEACHERS_COLLECTION, npsn);
     const normalized = (teachers || []).slice(0, MAX_TEACHERS).map((t, idx) => ({
       ...t,
       id: t.id || `t_${Date.now()}_${idx}`,
@@ -109,7 +138,7 @@ export async function replaceTeachersInFirestore(teachers: Teacher[]): Promise<b
 
     if (staleIds.length > 0) {
       const batch = writeBatch(db);
-      staleIds.forEach((id) => batch.delete(doc(db, TEACHERS_COLLECTION, id)));
+      staleIds.forEach((id) => batch.delete(tenantDoc(TEACHERS_COLLECTION, id, npsn)));
       await batch.commit();
     }
 
@@ -117,7 +146,7 @@ export async function replaceTeachersInFirestore(teachers: Teacher[]): Promise<b
       const batch = writeBatch(db);
       normalized.forEach((teacher) => {
         batch.set(
-          doc(db, TEACHERS_COLLECTION, teacher.id),
+          tenantDoc(TEACHERS_COLLECTION, teacher.id, npsn),
           {
             ...teacher,
             updatedAt: new Date().toISOString(),
@@ -139,10 +168,23 @@ export async function replaceTeachersInFirestore(teachers: Teacher[]): Promise<b
 }
 
 export async function fetchTeachersFromFirestore(): Promise<Teacher[]> {
+  const npsn = resolveTenantNpsn();
   try {
-    const snap = await getDocs(collection(db, TEACHERS_COLLECTION));
+    const snap = await getDocs(query(tenantCollection(TEACHERS_COLLECTION, npsn), limit(100)));
     const list: Teacher[] = [];
     snap.forEach((docSnap) => {
+      const data = docSnap.data() as Teacher;
+      if (data && data.nama) {
+        list.push({ ...data, id: docSnap.id });
+      }
+    });
+    if (list.length > 0) {
+      return sortTeachersAlphabetically(list);
+    }
+
+    // Fallback read from legacy root collection once if tenant collection is still empty
+    const legacySnap = await getDocs(query(collection(db, TEACHERS_COLLECTION), limit(100)));
+    legacySnap.forEach((docSnap) => {
       const data = docSnap.data() as Teacher;
       if (data && data.nama) {
         list.push({ ...data, id: docSnap.id });
@@ -159,9 +201,12 @@ export function subscribeToTeachersCollection(
   onUpdate: (teachers: Teacher[]) => void,
   onError?: (err: any) => void
 ): () => void {
+  const npsn = resolveTenantNpsn();
+  let migratedLegacy = false;
+
   try {
     return onSnapshot(
-      collection(db, TEACHERS_COLLECTION),
+      query(tenantCollection(TEACHERS_COLLECTION, npsn), limit(100)),
       (snapshot) => {
         const list: Teacher[] = [];
         snapshot.forEach((docSnap) => {
@@ -170,6 +215,29 @@ export function subscribeToTeachersCollection(
             list.push({ ...data, id: docSnap.id });
           }
         });
+
+        if (list.length === 0 && !migratedLegacy && !snapshot.metadata?.fromCache) {
+          migratedLegacy = true;
+          void getDocs(query(collection(db, TEACHERS_COLLECTION), limit(100)))
+            .then((legacySnap) => {
+              const legacyList: Teacher[] = [];
+              legacySnap.forEach((d) => {
+                const data = d.data() as Teacher;
+                if (data && data.nama) legacyList.push({ ...data, id: d.id });
+              });
+              if (legacyList.length > 0) {
+                onUpdate(sortTeachersAlphabetically(legacyList));
+                if (!isCurrentSessionReadOnly()) {
+                  void saveTeachersToFirestoreBatch(legacyList).catch(() => {});
+                }
+              } else {
+                onUpdate([]);
+              }
+            })
+            .catch(() => onUpdate([]));
+          return;
+        }
+
         onUpdate(sortTeachersAlphabetically(list));
       },
       (error) => {

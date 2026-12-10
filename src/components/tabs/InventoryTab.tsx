@@ -42,6 +42,7 @@ import {
   startHtml5QrScanner,
   stopHtml5QrScanner,
 } from '../../utils/cameraScanner';
+import { formatNipLabel } from '../../utils/teacherSync';
 
 interface Props {
   activeUser: ActiveUser;
@@ -699,7 +700,10 @@ export const InventoryTab: React.FC<Props> = ({
     try {
       const docPdf = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
       const kepsekName = profile.kepalaSekolah?.nama || 'Darti Isyanti, M.Pd';
-      const kepsekNip = profile.kepalaSekolah?.nip || '197710102017082001';
+      const kepsekNipLabel = formatNipLabel(
+        profile.kepalaSekolah?.status || 'PNS',
+        profile.kepalaSekolah?.nip || '197710102017082001'
+      );
 
       docPdf.setFont('helvetica', 'bold');
       docPdf.setFontSize(14);
@@ -711,9 +715,9 @@ export const InventoryTab: React.FC<Props> = ({
       docPdf.setFont('helvetica', 'normal');
       docPdf.setFontSize(9);
       docPdf.text(
-        `NPSN: ${profile.npsn}  |  Ruangan: ${kirRoom}  |  Standar: ${
+        `NPSN: ${profile.npsn} | Ruangan: ${kirRoom} | Standar: ${
           isNegeri ? 'Permendagri No. 47 Tahun 2021 (BMD)' : 'Inventaris Yayasan'
-        }  |  Tahun: ${profile.activeAcademicYear || '2026/2027'}`,
+        } | Tahun: ${profile.activeAcademicYear || '2026/2027'}`,
         148.5,
         28,
         { align: 'center' }
@@ -768,7 +772,7 @@ export const InventoryTab: React.FC<Props> = ({
       docPdf.setFont('helvetica', 'bold');
       docPdf.text(kepsekName, 48, signY + 24, { align: 'center' });
       docPdf.setFont('helvetica', 'normal');
-      docPdf.text(`NIP. ${kepsekNip}`, 48, signY + 29, { align: 'center' });
+      docPdf.text(kepsekNipLabel, 48, signY + 29, { align: 'center' });
 
       // QR Validation in center
       try {
@@ -792,7 +796,7 @@ export const InventoryTab: React.FC<Props> = ({
       docPdf.setFont('helvetica', 'bold');
       docPdf.text('Endi Soeprapto, S.Pd., Gr.', 245, signY + 24, { align: 'center' });
       docPdf.setFont('helvetica', 'normal');
-      docPdf.text('NIP. 198501012010011001', 245, signY + 29, { align: 'center' });
+      docPdf.text('NIP 198501012010011001', 245, signY + 29, { align: 'center' });
 
       const safeRoom = kirRoom.replace(/[^a-zA-Z0-9_-]/g, '_');
       docPdf.save(`KIR_${profile.npsn}_${safeRoom}.pdf`);
@@ -1252,7 +1256,7 @@ export const InventoryTab: React.FC<Props> = ({
 
       {/* Add / Edit Modal */}
       {isModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4 no-print">
+        <div className="fixed inset-0 z-50 bg-slate-950/70 flex items-center justify-center p-4 no-print">
           <div className="bg-white rounded-[2.5rem] w-full max-w-2xl max-h-[90vh] overflow-y-auto shadow-2xl p-6 sm:p-8 space-y-6">
             <div className="flex items-center justify-between border-b border-slate-100 pb-4">
               <div>
@@ -1471,7 +1475,7 @@ export const InventoryTab: React.FC<Props> = ({
 
       {/* Bulk Excel/CSV Import Modal */}
       {isImportModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4 no-print">
+        <div className="fixed inset-0 z-50 bg-slate-950/70 flex items-center justify-center p-4 no-print">
           <div className="bg-white rounded-[2.5rem] w-full max-w-4xl max-h-[90vh] overflow-y-auto shadow-2xl p-6 sm:p-8 space-y-6">
             <div className="flex items-center justify-between border-b border-slate-100 pb-4">
               <div>
@@ -1624,7 +1628,7 @@ export const InventoryTab: React.FC<Props> = ({
 
       {/* Camera QR Scanner Modal */}
       {isScannerOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4 no-print">
+        <div className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-4 no-print">
           <div className="bg-white rounded-[2.5rem] w-full max-w-2xl max-h-[92vh] overflow-y-auto shadow-2xl p-6 sm:p-8 space-y-5">
             <div className="flex items-center justify-between border-b border-slate-100 pb-4">
               <div>
@@ -1814,7 +1818,7 @@ export const InventoryTab: React.FC<Props> = ({
 
       {/* QR Code Sticker Modal */}
       {isQrModalOpen && qrTargetItem && (
-        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-950/70 flex items-center justify-center p-4">
           <div className="bg-white rounded-[2.5rem] w-full max-w-md shadow-2xl p-6 sm:p-8 space-y-6 text-center">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3 no-print">
               <h3 className="text-base font-display font-black text-slate-900">
@@ -1898,7 +1902,7 @@ export const InventoryTab: React.FC<Props> = ({
 
       {/* Kartu Inventaris Ruangan (KIR) PDF Modal */}
       {isKirModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-950/70 flex items-center justify-center p-4">
           <div className="bg-white rounded-[2.5rem] w-full max-w-5xl max-h-[92vh] overflow-y-auto shadow-2xl p-6 sm:p-10 space-y-6">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4 no-print">
               <div>
@@ -2034,7 +2038,7 @@ export const InventoryTab: React.FC<Props> = ({
                     <p className="font-display font-black underline">
                       {profile.kepalaSekolah?.nama || 'Darti Isyanti, M.Pd'}
                     </p>
-                    <p>NIP. {profile.kepalaSekolah?.nip || '197710102017082001'}</p>
+                    <p>{formatNipLabel(profile.kepalaSekolah?.status || 'PNS', profile.kepalaSekolah?.nip || '197710102017082001')}</p>
                   </div>
                 </div>
 
@@ -2060,7 +2064,7 @@ export const InventoryTab: React.FC<Props> = ({
                   </p>
                   <div>
                     <p className="font-display font-black underline">Endi Soeprapto, S.Pd., Gr.</p>
-                    <p>NIP. 198501012010011001</p>
+                    <p>NIP 198501012010011001</p>
                   </div>
                 </div>
               </div>
@@ -2071,7 +2075,7 @@ export const InventoryTab: React.FC<Props> = ({
 
       {/* MODAL FORMAT EDIT JUMLAH & DAFTAR RUANGAN */}
       {isRoomModalOpen && (
-        <div className="no-print fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="no-print fixed inset-0 z-50 bg-slate-950/70 flex items-center justify-center p-4">
           <div className="bg-white rounded-[2.5rem] w-full max-w-3xl max-h-[90vh] overflow-y-auto shadow-2xl p-6 sm:p-8 space-y-6">
             <div className="flex items-center justify-between border-b border-slate-100 pb-4">
               <div className="flex items-center gap-3">

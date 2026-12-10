@@ -113,7 +113,7 @@ export const ChangePasswordModal: React.FC<Props> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-[950] bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-[950] bg-slate-900/70 flex items-center justify-center p-4">
       <div className="bg-white max-w-md w-full rounded-3xl p-6 sm:p-7 shadow-2xl border-2 border-rose-200 space-y-5 animate-in fade-in zoom-in-95 duration-200">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-100 pb-3">
