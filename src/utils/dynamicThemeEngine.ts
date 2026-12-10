@@ -4,7 +4,13 @@ import {
   DynamicThemeMode,
   DynamicThemeScheme,
 } from '../types';
-import { db, guardReadOnlyFirestore } from './firebase';
+import {
+  db,
+  guardReadOnlyFirestore,
+  isFirestoreQuotaPaused,
+  isQuotaExhaustedError,
+  markFirestoreQuotaPaused,
+} from './firebase';
 import { getActiveSchoolNpsn, SCHOOLS_COLLECTION } from './examAnswerKeyFirestore';
 import { idbGet, idbSet } from './idbStorage';
 import { APP_VERSION, getMajorVersionNumber } from './appVersion';
@@ -1689,7 +1695,7 @@ export function subscribeToVersionWallpapersIndex(
 export async function syncThemeWithAppReleaseVersion(
   npsn: string | undefined,
   currentConfig?: DynamicThemeConfig | null,
-  options?: { force?: boolean; currentUserName?: string; allowDarkMode?: boolean }
+  options?: { force?: boolean; allowCloudWrite?: boolean; currentUserName?: string; allowDarkMode?: boolean }
 ): Promise<DynamicThemeConfig | null> {
   const tenant = getActiveSchoolNpsn(npsn);
   const currentMajor = Math.min(26, Math.max(1, getMajorVersionNumber(APP_VERSION)));
@@ -1770,10 +1776,16 @@ export async function syncThemeWithAppReleaseVersion(
     setCachedLoginAppearanceUrl(targetImage);
   }
 
-  try {
-    await saveDynamicThemeToSchoolFirestore(nextConfig, tenant);
-  } catch (err) {
-    console.warn('Auto-sync tema versi aktif ke cloud tertunda:', err);
+  if ((options?.allowCloudWrite || options?.force) && !isFirestoreQuotaPaused()) {
+    try {
+      await saveDynamicThemeToSchoolFirestore(nextConfig, tenant);
+    } catch (err) {
+      if (isQuotaExhaustedError(err)) {
+        markFirestoreQuotaPaused(err);
+      } else {
+        console.warn('Auto-sync tema versi aktif ke cloud tertunda:', err);
+      }
+    }
   }
 
   return nextConfig;

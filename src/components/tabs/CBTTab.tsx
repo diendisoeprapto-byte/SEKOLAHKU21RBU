@@ -92,20 +92,21 @@ import {
   isTkaResultEntry,
   getStoredExamResultsResetMeta,
   notifyStorageMutation,
+  runWithoutStorageSync,
   MAX_QUESTIONS_PER_PACKAGE,
 } from '../../utils/storage';
 import { getGradeNumberFromClass } from '../../data/classCurriculumData';
 import { getLocalTodayStr } from '../../utils/dateUtils';
 import { formatNipLabel, resolveKepalaSekolah, resolveWaliKelas } from '../../utils/teacherSync';
-import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
-import { db, isCurrentSessionReadOnly } from '../../utils/firebase';
-import { pushAllDataToCloud, syncAllLocalToCloud } from '../../utils/cloudSync';
+import { isCurrentSessionReadOnly } from '../../utils/firebase';
+import { pushAllDataToCloud } from '../../utils/cloudSync';
 import { saveCbtExamToFirestore, saveCbtExamsBatchToFirestore } from '../../utils/cbtFirestore';
 import {
   saveCbtResultToFirestore,
   savePeriodicCbtDraftToFirestore,
   deleteSingleCbtResultFromFirestore,
 } from '../../utils/cbtResultFirestore';
+import { saveAssessmentToFirestore } from '../../utils/assessmentFirestore';
 import {
   computeExamHotsStats,
   computeTieBreakerBadges,
@@ -1658,40 +1659,24 @@ export const CBTTab: React.FC<Props> = ({
         }
       });
 
-      saveStoredAssessments(assessKey, existingAssessments);
+      runWithoutStorageSync(() => saveStoredAssessments(assessKey, existingAssessments));
       assessKeyWritten = assessKey;
       assessPayloadWritten = existingAssessments;
     } catch (err) {
       console.warn('Sync to assessment error:', err);
     }
 
-    // Kirim langsung ke dokumen terisolasi `cbt_results` (4x exponential backoff + antrean offline)
+    // Kirim langsung ke dokumen terisolasi `cbt_results` & `assessments` (tenant-scoped + aman kuota)
     let cloudSaved = false;
     try {
       const isolatedOk = await saveCbtResultToFirestore(newCbtEntry);
-      const dbTasks: Promise<any>[] = [];
       if (assessKeyWritten && assessPayloadWritten && !isCurrentSessionReadOnly()) {
-        dbTasks.push(
-          setDoc(
-            doc(db, 'assessments', assessKeyWritten.replace(/\//g, '_')),
-            {
-              assessKey: assessKeyWritten,
-              data: assessPayloadWritten,
-              updatedAt: new Date().toISOString(),
-              updatedBy: activeUser.name || 'siswa',
-              serverTime: serverTimestamp(),
-            },
-            { merge: true }
-          )
+        await saveAssessmentToFirestore(
+          assessKeyWritten,
+          assessPayloadWritten,
+          activeUser.name || 'siswa'
         );
       }
-      if (dbTasks.length > 0) {
-        await Promise.race([
-          Promise.allSettled(dbTasks),
-          new Promise<null>((resolve) => setTimeout(() => resolve(null), 5000)),
-        ]);
-      }
-      syncAllLocalToCloud(activeUser.name || 'siswa').catch(() => {});
       cloudSaved = isolatedOk;
     } catch (dbErr) {
       console.warn('Immediate CBT database flush warning:', dbErr);

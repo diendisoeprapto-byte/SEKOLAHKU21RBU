@@ -9,7 +9,13 @@ import {
   setDoc,
   serverTimestamp,
 } from 'firebase/firestore';
-import { db, guardReadOnlyFirestore } from './firebase';
+import {
+  db,
+  guardReadOnlyFirestore,
+  isFirestoreQuotaPaused,
+  isQuotaExhaustedError,
+  markFirestoreQuotaPaused,
+} from './firebase';
 import { CBTExamResult, ExamResultsResetMeta, Student, TKAQuestion } from '../types';
 import { DEFAULT_STUDENTS } from '../data/defaultData';
 import {
@@ -1215,6 +1221,7 @@ export async function savePeriodicTkaDraftToFirestore(params: {
   questionAnswers: Record<string, any>;
 }): Promise<void> {
   guardReadOnlyFirestore('Simpan Draf TKA');
+  if (isFirestoreQuotaPaused()) return;
   if (!params.student?.id && !params.student?.nisn) return;
   const basePaket = extractBaseTkaPaket(params.paketName);
   const stableStudentId = params.student.id || params.student.nisn || 'siswa_anon';
@@ -1278,22 +1285,28 @@ export async function savePeriodicTkaDraftToFirestore(params: {
       checkpointPayload.statusPengerjaan = 'sedang_mengerjakan';
     }
     await withTkaFirestoreTimeout(
-      setDoc(docRef, checkpointPayload, { merge: true }).catch(() => undefined),
+      setDoc(docRef, checkpointPayload, { merge: true }).catch((err) => {
+        if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
+        return undefined;
+      }),
       4000,
       undefined
     );
-  } catch {
+  } catch (err) {
+    if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
     // Checkpoint bersifat best-effort agar tidak mengganggu pengerjaan siswa
   }
 }
 
 export async function flushPendingTkaSubmissionsToFirestore(): Promise<number> {
   guardReadOnlyFirestore('Sinkronisasi Antrean TKA');
+  if (isFirestoreQuotaPaused()) return 0;
   const pending = getPendingTkaSubmissions();
   if (pending.length === 0) return 0;
 
   let uploaded = 0;
   for (const item of pending) {
+    if (isFirestoreQuotaPaused()) break;
     try {
       const basePaket = item.paketDasar || extractBaseTkaPaket(item.paket);
       const docId = makeSubmissionDocId(item.studentId, basePaket, item.id);
@@ -1323,7 +1336,11 @@ export async function flushPendingTkaSubmissionsToFirestore(): Promise<number> {
           saveStoredTKASubmissions(mergeTkaSubmissionLists(getStoredTKASubmissions(), [finalItem]));
         });
       }
-    } catch {
+    } catch (err) {
+      if (isQuotaExhaustedError(err)) {
+        markFirestoreQuotaPaused(err);
+        break;
+      }
       // Keep remaining items in queue for next retry
     }
   }
@@ -1334,6 +1351,7 @@ export async function saveTkaSubmissionsBatchToFirestore(
   submissions: TKASubmissionItem[]
 ): Promise<boolean> {
   guardReadOnlyFirestore('Simpan Batch Hasil TKA');
+  if (isFirestoreQuotaPaused()) return false;
   try {
     if (!submissions || submissions.length === 0) return true;
     const MAX_DOCS_PER_BATCH = 40;

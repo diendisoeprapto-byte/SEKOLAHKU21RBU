@@ -62,7 +62,6 @@ import {
   saveStoredCBTExams,
 } from '../../utils/storage';
 import { saveCbtExamToFirestore } from '../../utils/cbtFirestore';
-import { syncAllLocalToCloud } from '../../utils/cloudSync';
 import {
   DEFAULT_SARAH_CONFIG,
   SARAH_ATTRIBUTION_TEXT,
@@ -102,7 +101,6 @@ import {
   subscribeToSarahKnowledgeBase,
   subscribeToSarahStudentLogs,
   svgToDataUrl,
-  syncSarahConfigToFirestore,
   SarahKnowledgeLink,
   SarahKnowledgeLinkTarget,
   deleteSarahKnowledgeLink,
@@ -395,7 +393,6 @@ export const SarahAssistantTab: React.FC<Props> = ({
   const [studentLogs, setStudentLogs] = useState<SarahStudentLogItem[]>([]);
 
   useEffect(() => {
-    syncSarahConfigToFirestore(undefined, activeUser.name).catch(() => {});
     const unsubCfg = subscribeToSarahConfig(setSarahConfig);
     const unsubKb = subscribeToSarahKnowledgeBase(setKnowledgeDocs);
     const unsubMedia = subscribeToMediaAjarForSarah(setMediaAjarDocs);
@@ -1903,7 +1900,6 @@ export const SarahAssistantTab: React.FC<Props> = ({
 
       saveStoredCBTExams(nextExamsList);
       const firestoreOk = await saveCbtExamToFirestore(updatedExam);
-      syncAllLocalToCloud(activeUser.name || 'guru').catch(() => {});
 
       showToast(
         firestoreOk

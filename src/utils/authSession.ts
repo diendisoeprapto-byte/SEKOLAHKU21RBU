@@ -1,11 +1,20 @@
 import { signInAnonymously } from 'firebase/auth';
 import { doc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
 import { ActiveUser } from '../types';
-import { auth, db, tenantDoc } from './firebase';
+import {
+  auth,
+  db,
+  isFirestoreQuotaPaused,
+  isQuotaExhaustedError,
+  markFirestoreQuotaPaused,
+  tenantDoc,
+} from './firebase';
 
 export const LOGIN_BG_CACHE_KEY = 'serbu21_login_bg_cache';
 export const ADMIN_LOCKOUT_CACHE_KEY = 'serbu21_admin_lockout';
 export const ADMIN_CREDENTIAL_CACHE_KEY = 'serbu21_admin_credentials_cache';
+const SESSION_USER_SIG_KEY = 'serbu21_synced_session_sig_v1';
+let lastSyncedSessionSig = '';
 
 export interface LoginAppearanceDoc {
   imageDataUrl?: string;
@@ -30,7 +39,8 @@ export interface AdminLockoutState {
 
 /**
  * Mengaktifkan Firebase Anonymous Auth di latar belakang agar Firestore Rules
- * mengenali sesi pengguna aktif, lalu menyinkronkan profil peran ke `/schools/{npsn}/users/{uid}` dan `/users/{uid}`.
+ * mengenali sesi pengguna aktif, lalu menyinkronkan profil peran ke `/schools/{npsn}/users/{uid}` dan `/users/{uid}`
+ * hanya apabila identitas sesi berubah (deduplikasi per sesi).
  */
 export async function ensureFirebaseSessionUser(user: ActiveUser): Promise<string | null> {
   try {
@@ -41,24 +51,65 @@ export async function ensureFirebaseSessionUser(user: ActiveUser): Promise<strin
     }
     if (!fbUser?.uid) return null;
 
+    const username = String(user.username || '').trim().slice(0, 100);
+    const nama = String(user.name || '').trim().slice(0, 160);
+    const kelas = String(user.studentData?.kelas || user.kelasDiampu || '').trim().slice(0, 40);
+    const nisn = String(user.studentData?.nisn || '').trim().slice(0, 40);
+    const sig = `${fbUser.uid}|${user.role}|${username}|${nama}|${kelas}|${nisn}`;
+
+    let cachedSig = lastSyncedSessionSig;
+    if (!cachedSig) {
+      try {
+        cachedSig = window.sessionStorage?.getItem(SESSION_USER_SIG_KEY) || '';
+      } catch {
+        cachedSig = '';
+      }
+    }
+
+    if (cachedSig === sig || isFirestoreQuotaPaused()) {
+      lastSyncedSessionSig = sig;
+      return fbUser.uid;
+    }
+
     const payload = {
       uid: fbUser.uid,
       role: user.role,
-      username: String(user.username || '').trim().slice(0, 100),
-      nama: String(user.name || '').trim().slice(0, 160),
-      kelas: String(user.studentData?.kelas || user.kelasDiampu || '').trim().slice(0, 40),
-      nisn: String(user.studentData?.nisn || '').trim().slice(0, 40),
+      username,
+      nama,
+      kelas,
+      nisn,
       detail: String(user.detail || '').trim().slice(0, 160),
       updatedAt: new Date().toISOString(),
       serverTime: serverTimestamp(),
     };
 
-    await Promise.allSettled([
+    const results = await Promise.allSettled([
       setDoc(tenantDoc('users', fbUser.uid), payload, { merge: true }),
       setDoc(doc(db, 'users', fbUser.uid), payload, { merge: true }),
     ]);
+
+    const quotaErr = results.find(
+      (r): r is PromiseRejectedResult => r.status === 'rejected' && isQuotaExhaustedError(r.reason)
+    );
+    if (quotaErr) {
+      markFirestoreQuotaPaused(quotaErr.reason);
+      return fbUser.uid;
+    }
+
+    if (results.some((r) => r.status === 'fulfilled')) {
+      lastSyncedSessionSig = sig;
+      try {
+        window.sessionStorage?.setItem(SESSION_USER_SIG_KEY, sig);
+      } catch {
+        // ignore sessionStorage errors
+      }
+    }
+
     return fbUser.uid;
   } catch (err) {
+    if (isQuotaExhaustedError(err)) {
+      markFirestoreQuotaPaused(err);
+    }
     console.warn('Sinkronisasi Firebase Anonymous Auth info:', err);
     return null;
   }

@@ -2712,18 +2712,6 @@ export function subscribeRenkinIndicators(
       } catch {
         // Ignore storage error
       }
-      if (needsMigration && !isCurrentSessionReadOnly()) {
-        setDoc(
-          docRef,
-          {
-            ...normalized,
-            serverUpdatedAt: serverTimestamp(),
-          },
-          { merge: true }
-        ).catch((err) => {
-          console.warn('[workPerformance] Migrasi otomatis indikator Renkin final:', err);
-        });
-      }
       onData(normalized);
     },
     (err) => {

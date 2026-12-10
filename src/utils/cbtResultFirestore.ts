@@ -9,7 +9,14 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { CBTExamResult, ExamResultsResetMeta } from '../types';
-import { db, guardReadOnlyFirestore } from './firebase';
+import {
+  db,
+  guardReadOnlyFirestore,
+  isFirestoreQuotaPaused,
+  isPermissionDeniedError,
+  isQuotaExhaustedError,
+  markFirestoreQuotaPaused,
+} from './firebase';
 import {
   filterExamResultsByResetMeta,
   getStoredCBTResults,
@@ -32,8 +39,10 @@ export async function writeDocWithRetry(
   writeFn: () => Promise<void>,
   timeoutMs: number = 5500
 ): Promise<boolean> {
+  if (isFirestoreQuotaPaused()) return false;
   const maxAttempts = RETRY_DELAYS_MS.length + 1;
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    if (isFirestoreQuotaPaused()) return false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     try {
       await Promise.race([
@@ -44,6 +53,13 @@ export async function writeDocWithRetry(
       ]);
       return true;
     } catch (err) {
+      if (isQuotaExhaustedError(err)) {
+        markFirestoreQuotaPaused(err);
+        return false;
+      }
+      if (isPermissionDeniedError(err)) {
+        return false;
+      }
       if (attempt >= RETRY_DELAYS_MS.length) {
         console.warn('Firestore write failed after exponential backoff retries:', err);
         return false;
@@ -206,6 +222,7 @@ export async function savePeriodicCbtDraftToFirestore(params: {
   examStartTimestamp?: number;
 }): Promise<void> {
   guardReadOnlyFirestore('Simpan Draf CBT');
+  if (isFirestoreQuotaPaused()) return;
   if (!params.examId || (!params.studentId && !params.nisn)) return;
   const docId = buildCbtResultDocId(params.examId, params.nisn || params.studentId);
   try {
@@ -230,18 +247,21 @@ export async function savePeriodicCbtDraftToFirestore(params: {
       }).filter(([, v]) => v !== undefined)
     );
     await setDoc(doc(db, CBT_RESULTS_COLLECTION, docId), payload, { merge: true });
-  } catch {
+  } catch (err) {
+    if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
     // Checkpoint bersifat best-effort agar tidak mengganggu pengerjaan siswa
   }
 }
 
 export async function flushPendingCbtResultsToFirestore(): Promise<number> {
   guardReadOnlyFirestore('Sinkronisasi Antrean Hasil CBT');
+  if (isFirestoreQuotaPaused()) return 0;
   const pending = getPendingCbtResults();
   if (pending.length === 0) return 0;
 
   let uploaded = 0;
   for (const item of pending) {
+    if (isFirestoreQuotaPaused()) break;
     const ok = await saveCbtResultToFirestore(item);
     if (ok) uploaded += 1;
   }

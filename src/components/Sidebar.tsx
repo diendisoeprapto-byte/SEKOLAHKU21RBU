@@ -122,6 +122,7 @@ export type TabId =
   | 'penilaian-perilaku'
   | 'rekap-capaian-tahunan'
   | 'tema-dinamis'
+  | 'input-ketidakhadiran-manual'
   | 'super-access-endi';
 
 interface Props {
@@ -771,6 +772,19 @@ export const Sidebar: React.FC<Props> = ({
                     >
                       <PieChart className="w-4 h-4" />
                       <span>Laporan Kehadiran</span>
+                    </button>
+                  )}
+                  {(!searchQuery || 'input ketidakhadiran manual rekap sakit izin alpa e-rapor'.includes(searchQuery)) && (
+                    <button
+                      onClick={() => onSelectTab('input-ketidakhadiran-manual')}
+                      className={`w-full px-3 py-2 rounded-xl font-display font-extrabold text-xs flex items-center gap-2.5 text-left transition ${
+                        activeTab === 'input-ketidakhadiran-manual'
+                          ? 'bg-sky-600 text-white shadow-xs'
+                          : 'text-slate-700 hover:bg-sky-50'
+                      }`}
+                    >
+                      <Edit3 className="w-4 h-4 text-amber-300" />
+                      <span>Input Ketidakhadiran Manual</span>
                     </button>
                   )}
                   {(!searchQuery || 'laporan 7 kebiasaan siswa dashboard realtime onsnapshot'.includes(searchQuery)) && (

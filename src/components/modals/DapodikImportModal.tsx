@@ -16,7 +16,7 @@ import {
   Student,
   Teacher,
 } from '../../types';
-import { saveStudentsToFirestoreBatch } from '../../utils/studentFirestore';
+import { upsertStudentsToFirestore } from '../../utils/studentFirestore';
 import { saveTeachersToFirestoreBatch } from '../../utils/teacherFirestore';
 import { saveStoredProfile } from '../../utils/storage';
 import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
@@ -275,12 +275,15 @@ export const DapodikImportModal: React.FC<Props> = ({
           const idxTelp = findColIdx(['no hp', 'hp', 'telp', 'telepon', 'whatsapp']);
 
           const existingByNisn = new Map<string, Student>();
-          const existingByNipd = new Map<string, Student>();
+          const existingByNis = new Map<string, Student>();
+          const existingByNameClass = new Map<string, Student>();
           const existingByNameDob = new Map<string, Student>();
           students.forEach((st) => {
             if (st.nisn) existingByNisn.set(st.nisn.trim(), st);
-            if (st.nipd) existingByNipd.set(st.nipd.trim(), st);
+            if (st.nis) existingByNis.set(st.nis.trim(), st);
+            if (st.nipd) existingByNis.set(st.nipd.trim(), st);
             if (st.nama) {
+              existingByNameClass.set(`${st.nama.trim().toLowerCase()}|${normalizeKelas(st.kelas).toLowerCase()}`, st);
               existingByNameDob.set(`${st.nama.trim().toLowerCase()}|${st.tanggalLahir || ''}`, st);
             }
           });
@@ -298,10 +301,13 @@ export const DapodikImportModal: React.FC<Props> = ({
             const rawNisn = idxNisn >= 0 ? String(r[idxNisn] || '').trim() : '';
             const rawNipd = idxNipd >= 0 ? String(r[idxNipd] || '').trim() : '';
             const tanggalLahir = parseDapodikDate(idxTglLahir >= 0 ? r[idxTglLahir] : '', '2015-01-01');
+            const parsedKelasTemp =
+              idxRombel >= 0 && r[idxRombel] ? normalizeKelas(r[idxRombel]) : 'Kelas 6A';
 
             const matchedExisting =
               (rawNisn && existingByNisn.get(rawNisn)) ||
-              (rawNipd && existingByNipd.get(rawNipd)) ||
+              (rawNipd && existingByNis.get(rawNipd)) ||
+              existingByNameClass.get(`${nama.toLowerCase()}|${parsedKelasTemp.toLowerCase()}`) ||
               existingByNameDob.get(`${nama.toLowerCase()}|${tanggalLahir}`);
 
             if (matchedExisting) {
@@ -354,6 +360,7 @@ export const DapodikImportModal: React.FC<Props> = ({
                 (idxNik >= 0 && String(r[idxNik] || '').trim()) ||
                 matchedExisting?.nik ||
                 '317',
+              nis: rawNipd || matchedExisting?.nis || '',
               nisn,
               nipd: rawNipd || matchedExisting?.nipd || '',
               kebutuhanKhusus: isInklusi
@@ -593,10 +600,11 @@ export const DapodikImportModal: React.FC<Props> = ({
     setIsLoading(true);
     try {
       if (previewSummary.type === 'siswa') {
+        const affectedToSave = previewSummary.parsedData as Student[];
         const listToSave = (previewSummary.mergedPreviewList || previewSummary.parsedData) as Student[];
-        await saveStudentsToFirestoreBatch(listToSave, activeUser.name);
+        await upsertStudentsToFirestore(affectedToSave, listToSave, activeUser.name);
         showToast(
-          `Sinkronisasi Dapodik selesai: ${previewSummary.newCount} siswa baru & ${previewSummary.updatedCount} siswa diperbarui!`,
+          `Sinkronisasi Dapodik selesai: ${previewSummary.updatedCount} murid diperbarui/ditimpa, ${previewSummary.newCount} murid baru ditambahkan, 0 duplikat.`,
           'success'
         );
       } else if (previewSummary.type === 'guru') {

@@ -92,18 +92,10 @@ export const Header: React.FC<Props> = ({
   }, [isUserMenuOpen]);
 
   // Deteksi peran user: Kepsek, Administrator, Guru Mata Pelajaran, Tata Usaha, atau Guru Kelas murni
-  const isGuruMapelWithHomeroom = useMemo(() => {
+  // Deteksi peran user: Kepsek, Wakil, Administrator, Guru Mapel, Tendik, atau Guru Kelas murni
+  const hasAdditionalHomeroom = useMemo(() => {
     if (activeUser.role !== 'guru') return false;
-    const detailLower = (activeUser.detail || '').toLowerCase();
-    const isMapel =
-      detailLower.includes('mata pelajaran') ||
-      detailLower.includes('mapel') ||
-      detailLower.includes('paibp') ||
-      detailLower.includes('pakbp') ||
-      detailLower.includes('agama') ||
-      detailLower.includes('pjok') ||
-      detailLower.includes('inggris');
-    return isMapel && Boolean(activeUser.tugasTambahanKelas);
+    return Boolean(activeUser.tugasTambahanKelas);
   }, [activeUser]);
 
   const isGuruKelas = useMemo(() => {
@@ -111,12 +103,25 @@ export const Header: React.FC<Props> = ({
     const detailLower = (activeUser.detail || '').toLowerCase();
     const usernameLower = (activeUser.username || '').toLowerCase();
 
-    // Kepala Sekolah
-    if (detailLower.includes('kepala sekolah') || detailLower.includes('kepsek') || usernameLower.includes('kepsek')) {
+    // Kepala Sekolah & Wakil Kepala Sekolah (bebas supervisi seluruh rombel)
+    if (
+      detailLower.includes('kepala sekolah') ||
+      detailLower.includes('kepsek') ||
+      detailLower.includes('wakil') ||
+      usernameLower.includes('kepsek') ||
+      usernameLower.includes('wakepsek')
+    ) {
       return false;
     }
-    // Tata Usaha
-    if (detailLower.includes('tata usaha') || /\btu\b/.test(detailLower) || usernameLower.includes('tatausaha')) {
+    // Tata Usaha & Tendik
+    if (
+      detailLower.includes('tata usaha') ||
+      /\btu\b/.test(detailLower) ||
+      detailLower.includes('pustakawan') ||
+      detailLower.includes('penjaga') ||
+      detailLower.includes('kebersihan') ||
+      usernameLower.includes('tatausaha')
+    ) {
       return false;
     }
     // Guru Mata Pelajaran (tetap bebas pilih seluruh rombel untuk Mapel; jika punya tugasTambahanKelas tampilkan tombol pintas wali kelas)
@@ -272,18 +277,18 @@ export const Header: React.FC<Props> = ({
                       </option>
                     ))}
                   </select>
-                  {isGuruMapelWithHomeroom && activeUser.tugasTambahanKelas && (
+                  {hasAdditionalHomeroom && activeUser.tugasTambahanKelas && (
                     <button
                       type="button"
                       onClick={() => onFilterChange(year, semester, activeUser.tugasTambahanKelas!)}
-                      className={`px-2 py-1 rounded-xl text-[10px] font-black transition cursor-pointer whitespace-nowrap border ${
+                      className={`px-2.5 py-1 rounded-xl text-[10px] font-black transition cursor-pointer whitespace-nowrap border flex items-center gap-1 ${
                         kelas === activeUser.tugasTambahanKelas
-                          ? 'bg-yellow-300 text-slate-900 border-yellow-200'
-                          : 'bg-white/20 hover:bg-white/30 text-yellow-100 border-yellow-300/60'
+                          ? 'bg-amber-300 text-slate-900 border-amber-200 shadow-2xs font-black'
+                          : 'bg-white/20 hover:bg-white/30 text-amber-100 border-amber-300/60'
                       }`}
-                      title={`Tugas Tambahan: Wali ${activeUser.tugasTambahanKelas} — Klik untuk fokus ke kelas wali Anda`}
+                      title={`Tugas Tambahan: Wali ${activeUser.tugasTambahanKelas} — Klik untuk fokus ke kelas yang Anda ampu`}
                     >
-                      Wali {activeUser.tugasTambahanKelas}
+                      <span>★ Wali {activeUser.tugasTambahanKelas}</span>
                     </button>
                   )}
                 </div>

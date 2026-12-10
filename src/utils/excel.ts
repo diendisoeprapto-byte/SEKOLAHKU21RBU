@@ -171,42 +171,268 @@ export const formatDateValue = (rawDate: any): string => {
   return '2014-01-01';
 };
 
+export interface ParsedStudentImportRow {
+  nama: string;
+  nis: string;
+  nisn: string;
+  kelas: string;
+  hasExplicitKelas: boolean;
+  agama?: Student['agama'];
+  jenisKelamin?: 'L' | 'P';
+  tempatLahir?: string;
+  tanggalLahir?: string;
+  nik?: string;
+  kebutuhanKhusus?: string;
+  learningStatus?: 'reguler' | 'inklusi';
+  namaAyah?: string;
+  namaIbu?: string;
+  namaWali?: string;
+  noTelpOrtu?: string;
+  alamat?: string;
+  tahunPelajaran?: string;
+  username?: string;
+  password?: string;
+  barcodeId?: string;
+  fotoUrl?: string;
+}
+
+export interface StudentImportUpsertResult {
+  newStudents: Student[];
+  affectedStudents: Student[];
+  mergedStudents: Student[];
+  count: number;
+  updatedCount: number;
+  insertedCount: number;
+  importedClasses: string[];
+}
+
+const normalizePersonKey = (val?: string): string =>
+  String(val || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+
+const normalizeCodeKey = (val?: string): string => {
+  const s = String(val || '').trim();
+  if (!s || s === '-') return '';
+  return s.toLowerCase();
+};
+
+const formatOptionalDateValue = (rawDate: any): string => {
+  if (rawDate === undefined || rawDate === null || String(rawDate).trim() === '') return '';
+  return formatDateValue(rawDate);
+};
+
+export const mergeImportedStudentsUpsert = (
+  parsedRows: ParsedStudentImportRow[],
+  currentStudents: Student[],
+  defaultYear: string = '2026/2027'
+): StudentImportUpsertResult => {
+  const mergedList: Student[] = currentStudents.map((s) => ({ ...s }));
+  const byNisn = new Map<string, number>();
+  const byNis = new Map<string, number>();
+  const byNameClass = new Map<string, number>();
+
+  const registerStudentIndex = (student: Student, index: number) => {
+    const nisnKey = normalizeCodeKey(student.nisn);
+    if (nisnKey) byNisn.set(nisnKey, index);
+
+    const nisKey = normalizeCodeKey(student.nis);
+    if (nisKey) byNis.set(nisKey, index);
+
+    const nipdKey = normalizeCodeKey(student.nipd);
+    if (nipdKey) byNis.set(nipdKey, index);
+
+    const nameKey = normalizePersonKey(student.nama);
+    const classKey = normalizeClassName(student.kelas, student.kelas || 'Kelas 6A').toLowerCase();
+    if (nameKey && classKey) {
+      byNameClass.set(`${nameKey}|${classKey}`, index);
+    }
+  };
+
+  mergedList.forEach((s, idx) => registerStudentIndex(s, idx));
+
+  const existingUsernames = new Set<string>(
+    mergedList.map((s) => (s.username || '').trim().toLowerCase()).filter(Boolean)
+  );
+  const affectedMap = new Map<string, Student>();
+  const updatedIds = new Set<string>();
+  const insertedIds = new Set<string>();
+  const detectedClasses = new Set<string>();
+
+  parsedRows.forEach((row, rowIdx) => {
+    const nisnKey = normalizeCodeKey(row.nisn);
+    const nisKey = normalizeCodeKey(row.nis);
+    const nameClassKey = `${normalizePersonKey(row.nama)}|${row.kelas.toLowerCase()}`;
+
+    let matchedIdx: number | undefined;
+    if (nisnKey && byNisn.has(nisnKey)) {
+      matchedIdx = byNisn.get(nisnKey);
+    } else if (nisKey && byNis.has(nisKey)) {
+      matchedIdx = byNis.get(nisKey);
+    } else if (row.nama && byNameClass.has(nameClassKey)) {
+      matchedIdx = byNameClass.get(nameClassKey);
+    }
+
+    if (matchedIdx !== undefined) {
+      const existing = mergedList[matchedIdx];
+      const nextKelas = row.hasExplicitKelas ? row.kelas : existing.kelas;
+      const nextLearningStatus =
+        row.learningStatus ??
+        existing.learningStatus ??
+        (row.kebutuhanKhusus &&
+        !row.kebutuhanKhusus.toLowerCase().includes('tidak ada') &&
+        row.kebutuhanKhusus.toLowerCase() !== 'reguler'
+          ? 'inklusi'
+          : 'reguler');
+
+      const nextKebutuhanKhusus =
+        row.kebutuhanKhusus !== undefined
+          ? row.kebutuhanKhusus
+          : nextLearningStatus === 'reguler'
+          ? 'Tidak Ada (Reguler)'
+          : existing.kebutuhanKhusus || 'Berkebutuhan Khusus (Inklusi / PDBK)';
+
+      const nextNis = row.nis || existing.nis || existing.nipd || '';
+      const nextNisn = row.nisn || existing.nisn || '';
+
+      const updatedStudent: Student = {
+        ...existing,
+        id: existing.id,
+        barcodeId: row.barcodeId || existing.barcodeId,
+        nama: row.nama || existing.nama,
+        nis: nextNis,
+        nipd: row.nis ? row.nis : existing.nipd || nextNis,
+        nisn: nextNisn,
+        jenisKelamin: row.jenisKelamin || existing.jenisKelamin || 'L',
+        tempatLahir: row.tempatLahir || existing.tempatLahir || 'Jakarta',
+        tanggalLahir: row.tanggalLahir || existing.tanggalLahir || '2014-01-01',
+        nik: row.nik || existing.nik || '',
+        kebutuhanKhusus: nextKebutuhanKhusus,
+        learningStatus: nextLearningStatus,
+        namaAyah: row.namaAyah || existing.namaAyah || '-',
+        namaIbu: row.namaIbu || existing.namaIbu || '-',
+        namaWali: row.namaWali ?? existing.namaWali ?? '',
+        noTelpOrtu: row.noTelpOrtu || existing.noTelpOrtu || '',
+        alamat: row.alamat || existing.alamat || 'Jakarta Utara',
+        agama: row.agama || existing.agama || 'Islam',
+        kelas: nextKelas,
+        tahunPelajaran: row.tahunPelajaran || existing.tahunPelajaran || defaultYear,
+        username: row.username ? row.username.toLowerCase() : existing.username,
+        password: row.password || existing.password,
+        fotoUrl: row.fotoUrl || existing.fotoUrl,
+      };
+
+      mergedList[matchedIdx] = updatedStudent;
+      registerStudentIndex(updatedStudent, matchedIdx);
+      affectedMap.set(updatedStudent.id, updatedStudent);
+      detectedClasses.add(nextKelas);
+
+      if (!insertedIds.has(updatedStudent.id)) {
+        updatedIds.add(updatedStudent.id);
+      }
+    } else {
+      const insertOrder = insertedIds.size;
+      const generatedNisn =
+        row.nisn || `013${Date.now().toString().slice(-7)}${String(insertOrder).padStart(2, '0')}`;
+      const generatedNik = row.nik || `317201${Date.now().toString().slice(-10)}`;
+      const classCode = row.kelas.replace(/\s+/g, '').replace('Kelas', '');
+      const seq = String(mergedList.length + 1).padStart(3, '0');
+      const barcodeId = row.barcodeId || `RBU21-${classCode}-${seq}`;
+      const username = row.username
+        ? row.username.toLowerCase()
+        : generateAccountUsername(row.nama, row.nis || generatedNisn, existingUsernames);
+      const password = row.password || generateAccountPassword(generatedNisn);
+      const nextLearningStatus = row.learningStatus || 'reguler';
+      const nextKebutuhanKhusus =
+        row.kebutuhanKhusus ||
+        (nextLearningStatus === 'inklusi'
+          ? 'Berkebutuhan Khusus (Inklusi / PDBK)'
+          : 'Tidak Ada (Reguler)');
+
+      const newStudent: Student = {
+        id: `std_${Date.now()}_${rowIdx}_${Math.random().toString(36).slice(2, 6)}`,
+        barcodeId,
+        nama: row.nama,
+        jenisKelamin: row.jenisKelamin || 'L',
+        tempatLahir: row.tempatLahir || 'Jakarta',
+        tanggalLahir: row.tanggalLahir || '2014-01-01',
+        nik: generatedNik,
+        nis: row.nis,
+        nipd: row.nis || '',
+        nisn: generatedNisn,
+        kebutuhanKhusus: nextKebutuhanKhusus,
+        learningStatus: nextLearningStatus,
+        namaAyah: row.namaAyah || '-',
+        namaIbu: row.namaIbu || '-',
+        namaWali: row.namaWali || '',
+        noTelpOrtu: row.noTelpOrtu || '',
+        alamat: row.alamat || 'Jakarta Utara',
+        agama: row.agama || 'Islam',
+        kelas: row.kelas,
+        tahunPelajaran: row.tahunPelajaran || defaultYear,
+        username,
+        password,
+        fotoUrl:
+          row.fotoUrl ||
+          'https://images.unsplash.com/photo-1539571696357-5a69c17a67c6?w=150',
+      };
+
+      const newIdx = mergedList.length;
+      mergedList.push(newStudent);
+      registerStudentIndex(newStudent, newIdx);
+      affectedMap.set(newStudent.id, newStudent);
+      insertedIds.add(newStudent.id);
+      detectedClasses.add(row.kelas);
+    }
+  });
+
+  const affectedStudents = Array.from(affectedMap.values());
+  return {
+    newStudents: affectedStudents,
+    affectedStudents,
+    mergedStudents: mergedList,
+    count: parsedRows.length,
+    updatedCount: updatedIds.size,
+    insertedCount: insertedIds.size,
+    importedClasses: Array.from(detectedClasses),
+  };
+};
+
 /**
  * Mengimpor dan mem-parsing berkas Excel Siswa dengan deteksi header dinamis,
- * normalisasi nama kelas, dan pembuatan username & password otomatis
+ * pemisahan kolom NIS & NISN, normalisasi kelas, dan mode timpa (upsert) anti-duplikat
  */
 export const parseImportStudentsXLSX = (
   file: File,
   currentStudents: Student[],
   defaultClass: string = 'Kelas 6A',
   defaultYear: string = '2026/2027'
-): Promise<{ newStudents: Student[]; count: number; importedClasses: string[] }> => {
+): Promise<StudentImportUpsertResult> => {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = (e) => {
       try {
         const arrayBuffer = e.target?.result as ArrayBuffer;
         if (!arrayBuffer) {
-          resolve({ newStudents: [], count: 0, importedClasses: [] });
+          resolve(mergeImportedStudentsUpsert([], currentStudents, defaultYear));
           return;
         }
 
         const wb = XLSX.read(arrayBuffer, { type: 'array', cellDates: true });
         if (!wb.SheetNames || wb.SheetNames.length === 0) {
-          resolve({ newStudents: [], count: 0, importedClasses: [] });
+          resolve(mergeImportedStudentsUpsert([], currentStudents, defaultYear));
           return;
         }
 
         const ws = wb.Sheets[wb.SheetNames[0]];
-        // Ubah sheet menjadi array 2D
         const rawRows: any[][] = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' });
 
         if (!rawRows || rawRows.length === 0) {
-          resolve({ newStudents: [], count: 0, importedClasses: [] });
+          resolve(mergeImportedStudentsUpsert([], currentStudents, defaultYear));
           return;
         }
 
-        // Deteksi baris header secara dinamis (mencari baris yang memiliki 'nama', 'peserta didik', 'siswa', 'nisn')
         let headerRowIdx = 0;
         let foundHeader = false;
 
@@ -226,7 +452,6 @@ export const parseImportStudentsXLSX = (
           }
         }
 
-        // Jika tidak ketemu baris kedua kriteria, cari baris pertama yang memuat kata 'nama'
         if (!foundHeader) {
           for (let r = 0; r < Math.min(15, rawRows.length); r++) {
             const rowCells = rawRows[r].map((c) => String(c || '').toLowerCase().trim());
@@ -243,7 +468,6 @@ export const parseImportStudentsXLSX = (
           String(h || '').toLowerCase().replace(/[^a-z0-9]/g, '')
         );
 
-        // Helper untuk mencari nilai berdasarkan berbagai kemungkinan nama kolom
         const getRowVal = (rowDict: Record<string, any>, possibleKeys: string[]): string => {
           for (const k of possibleKeys) {
             const cleanKey = k.toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -255,15 +479,12 @@ export const parseImportStudentsXLSX = (
           return '';
         };
 
-        const existingUsernames = new Set<string>(currentStudents.map((s) => s.username.toLowerCase()));
-        const newStudents: Student[] = [];
-        const detectedClasses = new Set<string>();
+        const parsedRows: ParsedStudentImportRow[] = [];
 
         for (let r = headerRowIdx + 1; r < rawRows.length; r++) {
           const row = rawRows[r];
           if (!row || row.length === 0) continue;
 
-          // Buat dictionary baris
           const rowDict: Record<string, any> = {};
           normalizedHeaders.forEach((key, colIdx) => {
             if (key) {
@@ -271,7 +492,6 @@ export const parseImportStudentsXLSX = (
             }
           });
 
-          // Ekstraksi Nama
           const nama = getRowVal(rowDict, [
             'namasiswa',
             'namapesertadidik',
@@ -280,35 +500,50 @@ export const parseImportStudentsXLSX = (
             'pesertadidik',
             'murid',
             'namamurid',
-            'namalengkapsiswa'
+            'namalengkapsiswa',
           ]);
 
-          // Lewati baris kosong atau baris judul/catatan di bagian bawah
           if (!nama || nama.toLowerCase().includes('total') || nama.toLowerCase().includes('rekapitulasi')) {
             continue;
           }
 
-          // Ekstraksi NISN
-          const rawNisn = getRowVal(rowDict, [
+          // Pisahkan NIS (Nomor Induk Murid) dan NISN secara akurat
+          let rawNis = getRowVal(rowDict, [
+            'nis',
+            'nonis',
+            'nomorinduk',
+            'nomorindukmurid',
+            'nomorinduksiswa',
+            'noinduk',
+            'nipd',
+            'nonipd',
+          ]);
+          let rawNisn = getRowVal(rowDict, [
             'nisn',
             'nonisn',
             'nomorinduksiswanasional',
-            'nis',
-            'nonis',
-            'nisnisn',
-            'nomorinduk'
           ]);
-          const nisn = rawNisn || `013${Date.now().toString().slice(-7)}${newStudents.length}`;
 
-          // Ekstraksi Agama
-          const rawAgama = getRowVal(rowDict, ['agama', 'religion']) || 'Islam';
+          if (!rawNis && !rawNisn && rowDict['nisnisn']) {
+            const combined = String(rowDict['nisnisn']).trim();
+            if (combined.includes('/')) {
+              const [partNis, partNisn] = combined.split('/').map((p) => p.trim());
+              if (partNis && partNis !== '-') rawNis = partNis;
+              if (partNisn && partNisn !== '-') rawNisn = partNisn;
+            } else if (combined && combined !== '-') {
+              rawNisn = combined;
+            }
+          }
+
+          if (rawNis === '-') rawNis = '';
+          if (rawNisn === '-') rawNisn = '';
+
+          const rawAgama = getRowVal(rowDict, ['agama', 'religion']);
           const validAgama = ['Islam', 'Kristen', 'Katolik', 'Buddha', 'Hindu', 'Konghucu'];
-          const matchedAgama = validAgama.find(
-            (a) => a.toLowerCase() === rawAgama.toLowerCase()
-          );
-          const agama = (matchedAgama || 'Islam') as any;
+          const matchedAgama = rawAgama
+            ? (validAgama.find((a) => a.toLowerCase() === rawAgama.toLowerCase()) as Student['agama'] | undefined)
+            : undefined;
 
-          // Ekstraksi Jenis Kelamin
           const rawJk = getRowVal(rowDict, [
             'jeniskelamin',
             'jeniskelaminlp',
@@ -316,49 +551,94 @@ export const parseImportStudentsXLSX = (
             'lp',
             'sex',
             'gender',
-            'kelamin'
+            'kelamin',
           ]).toUpperCase();
-          const jenisKelamin: 'L' | 'P' =
-            rawJk.startsWith('P') || rawJk === 'PEREMPUAN' || rawJk === 'WANITA' || rawJk === 'W' ? 'P' : 'L';
+          const jenisKelamin: 'L' | 'P' | undefined = rawJk
+            ? rawJk.startsWith('P') || rawJk === 'PEREMPUAN' || rawJk === 'WANITA' || rawJk === 'W'
+              ? 'P'
+              : 'L'
+            : undefined;
 
-          // Ekstraksi Tempat & Tanggal Lahir
           const tempatLahir = getRowVal(rowDict, [
             'tempatlahir',
             'tempat',
             'tmplahir',
-            'kotallahir'
-          ]) || 'Jakarta';
+            'kotallahir',
+          ]);
 
-          const rawTglLahir = rowDict['tanggallahir'] ??
+          const rawTglLahir =
+            rowDict['tanggallahir'] ??
             rowDict['tanggallahiryyyymmdd'] ??
             rowDict['tgllahir'] ??
             rowDict['tgl'] ??
             rowDict['birthdate'] ??
             rowDict['tgllahirddmmyyyy'];
-          const tanggalLahir = formatDateValue(rawTglLahir);
+          const tanggalLahir = formatOptionalDateValue(rawTglLahir);
 
-          // Ekstraksi NIK
           const rawNik = getRowVal(rowDict, [
             'nik',
             'nonik',
             'noktp',
-            'nomorindukkependudukan'
+            'nomorindukkependudukan',
           ]);
-          const nik = rawNik || `317201${Date.now().toString().slice(-10)}`;
 
-          // Ekstraksi Kebutuhan Khusus
-          const kebutuhanKhusus = getRowVal(rowDict, [
+          const rawKebutuhan = getRowVal(rowDict, [
             'kebutuhankhusus',
             'inklusi',
             'abk',
             'disabilitas',
             'kategoriinklusi',
-            'jeniskebutuhankhusus'
-          ]) || 'Tidak Ada (Reguler)';
+            'jeniskebutuhankhusus',
+          ]);
+          const rawStatusLayanan = getRowVal(rowDict, [
+            'statuslayanan',
+            'statuslayananbelajar',
+            'layananbelajar',
+            'layanan',
+            'jenislayanan',
+          ]).toLowerCase();
 
-          // Ekstraksi Orang Tua, No. Telpon WA & Alamat
-          const namaAyah = getRowVal(rowDict, ['namaayah', 'ayah', 'bapak', 'namabapak']) || '-';
-          const namaIbu = getRowVal(rowDict, ['namaibu', 'ibu']) || '-';
+          let learningStatus: 'reguler' | 'inklusi' | undefined;
+          let kebutuhanKhusus: string | undefined;
+
+          if (
+            rawStatusLayanan.includes('inklusi') ||
+            rawStatusLayanan.includes('mbk') ||
+            rawStatusLayanan.includes('pdbk') ||
+            rawStatusLayanan.includes('abk') ||
+            rawStatusLayanan.includes('adaptif')
+          ) {
+            learningStatus = 'inklusi';
+          } else if (rawStatusLayanan.includes('reguler')) {
+            learningStatus = 'reguler';
+          }
+
+          if (rawKebutuhan) {
+            const lowerKeb = rawKebutuhan.toLowerCase();
+            const isExplicitInklusi =
+              lowerKeb !== '-' &&
+              lowerKeb !== 'tidak' &&
+              lowerKeb !== 'tidak ada' &&
+              lowerKeb !== 'reguler' &&
+              !lowerKeb.includes('tidak ada (reguler)');
+            if (isExplicitInklusi) {
+              learningStatus = 'inklusi';
+              kebutuhanKhusus = rawKebutuhan;
+            } else {
+              learningStatus = learningStatus || 'reguler';
+              kebutuhanKhusus = 'Tidak Ada (Reguler)';
+            }
+          } else if (learningStatus === 'inklusi') {
+            kebutuhanKhusus = 'Berkebutuhan Khusus (Inklusi / PDBK)';
+          } else if (learningStatus === 'reguler') {
+            kebutuhanKhusus = 'Tidak Ada (Reguler)';
+          }
+
+          const rawNamaOrtu = getRowVal(rowDict, ['namaortu', 'namaorangtua', 'orangtua']);
+          const namaAyah = getRowVal(rowDict, ['namaayah', 'ayah', 'bapak', 'namabapak']) || rawNamaOrtu;
+          const namaIbu = getRowVal(rowDict, ['namaibu', 'ibu']);
+          const namaWali = getRowVal(rowDict, ['namawali', 'wali']);
+
           const noTelpOrtu = getRowVal(rowDict, [
             'notelponortu',
             'notelportu',
@@ -378,94 +658,80 @@ export const parseImportStudentsXLSX = (
             'notelpon',
             'telepon',
           ]);
+
           const alamat = getRowVal(rowDict, [
             'alamat',
             'alamatrumah',
             'alamattinggal',
             'domisili',
             'tempattinggal',
-            'alamatsiswa'
-          ]) || 'Jakarta Utara';
+            'alamatsiswa',
+          ]);
 
-          // Ekstraksi Kelas dengan normalisasi cerdas
           const rawKelas = getRowVal(rowDict, [
             'kelas',
             'rombel',
             'rombonganbelajar',
             'tingkat',
             'kls',
-            'ruang'
+            'ruang',
           ]);
           const kelas = normalizeClassName(rawKelas, defaultClass);
-          detectedClasses.add(kelas);
 
-          // Ekstraksi Tahun Pelajaran
           const tahunPelajaran = getRowVal(rowDict, [
             'tahunpelajaran',
             'tapel',
             'thnpelajaran',
             'tahunajaran',
-            'tp'
-          ]) || defaultYear;
+            'tp',
+          ]);
 
-          // Akun Login: Username & Password
           const rawUser = getRowVal(rowDict, [
             'username',
             'user',
             'namaakun',
             'usernameopsionalotomatis',
-            'usernameakun'
+            'usernameakun',
           ]);
-          const username = rawUser
-            ? rawUser.toLowerCase()
-            : generateAccountUsername(nama, nisn, existingUsernames);
 
           const rawPass = getRowVal(rowDict, [
             'password',
             'katasandi',
             'pass',
             'passwordopsionaldefault123',
-            'passwordakun'
+            'passwordakun',
           ]);
-          const password = rawPass || generateAccountPassword(nisn);
 
-          // Barcode ID
           const rawBarcode = getRowVal(rowDict, ['idbarcode', 'barcode', 'barcodeid']);
-          const classCode = kelas.replace(/\s+/g, '').replace('Kelas', '');
-          const seq = String(currentStudents.length + newStudents.length + 1).padStart(3, '0');
-          const barcodeId = rawBarcode || `RBU21-${classCode}-${seq}`;
+          const rawFoto = getRowVal(rowDict, ['foto', 'fotourl', 'linkfoto']);
 
-          const fotoUrl = getRowVal(rowDict, ['foto', 'fotourl', 'linkfoto']) ||
-            'https://images.unsplash.com/photo-1539571696357-5a69c17a67c6?w=150';
-
-          newStudents.push({
-            id: `std_${Date.now()}_${newStudents.length}`,
-            barcodeId,
+          parsedRows.push({
             nama,
-            jenisKelamin,
-            tempatLahir,
-            tanggalLahir,
-            nik,
-            nisn,
-            kebutuhanKhusus,
-            namaAyah,
-            namaIbu,
-            noTelpOrtu,
-            alamat,
-            agama,
+            nis: rawNis,
+            nisn: rawNisn,
             kelas,
-            tahunPelajaran,
-            username,
-            password,
-            fotoUrl,
+            hasExplicitKelas: Boolean(rawKelas),
+            agama: matchedAgama,
+            jenisKelamin,
+            tempatLahir: tempatLahir || undefined,
+            tanggalLahir: tanggalLahir || undefined,
+            nik: rawNik && rawNik !== '-' ? rawNik : undefined,
+            kebutuhanKhusus,
+            learningStatus,
+            namaAyah: namaAyah && namaAyah !== '-' ? namaAyah : undefined,
+            namaIbu: namaIbu && namaIbu !== '-' ? namaIbu : undefined,
+            namaWali: namaWali && namaWali !== '-' ? namaWali : undefined,
+            noTelpOrtu: noTelpOrtu && noTelpOrtu !== '-' ? noTelpOrtu : undefined,
+            alamat: alamat && alamat !== '-' ? alamat : undefined,
+            tahunPelajaran: tahunPelajaran || undefined,
+            username: rawUser || undefined,
+            password: rawPass || undefined,
+            barcodeId: rawBarcode || undefined,
+            fotoUrl: rawFoto || undefined,
           });
         }
 
-        resolve({
-          newStudents,
-          count: newStudents.length,
-          importedClasses: Array.from(detectedClasses),
-        });
+        resolve(mergeImportedStudentsUpsert(parsedRows, currentStudents, defaultYear));
       } catch (err) {
         reject(err);
       }
@@ -519,6 +785,14 @@ export const parseImportTeachersXLSX = (
           const statusPernikahan = validNikah.includes(rawNikah) ? (rawNikah as any) : 'Menikah';
 
           const penugasan = String(row['Penugasan'] || row['penugasan'] || 'Guru Mapel').trim();
+          const rawTugasTambahan =
+            row['Tugas Tambahan (Wali Kelas)'] ||
+            row['Tugas Tambahan'] ||
+            row['tugasTambahanKelas'] ||
+            row['Wali Tambahan'];
+          const tugasTambahanKelas = rawTugasTambahan && String(rawTugasTambahan).trim() && String(rawTugasTambahan).trim() !== '-'
+            ? String(rawTugasTambahan).trim()
+            : undefined;
 
           // Otomatis generate username jika kosong
           const providedUsername =
@@ -552,6 +826,7 @@ export const parseImportTeachersXLSX = (
             tmtPertama,
             statusPernikahan,
             penugasan,
+            tugasTambahanKelas,
             username,
             password,
             fotoUrl,
@@ -576,6 +851,7 @@ export const downloadTemplateStudentsXLSX = () => {
       'Tempat Lahir': 'Jakarta',
       'Tanggal Lahir (YYYY-MM-DD)': '2014-05-12',
       'NIK': '3172011205140001',
+      'NIS': '3339',
       'NISN': '0134567801',
       'Agama': 'Islam',
       'Kebutuhan Khusus': 'Tidak Ada (Reguler)',
@@ -594,6 +870,7 @@ export const downloadTemplateStudentsXLSX = () => {
       'Tempat Lahir': 'Jakarta',
       'Tanggal Lahir (YYYY-MM-DD)': '2014-08-20',
       'NIK': '3172016008140002',
+      'NIS': '3340',
       'NISN': '0134567802',
       'Agama': 'Islam',
       'Kebutuhan Khusus': 'Tidak Ada (Reguler)',
@@ -619,6 +896,7 @@ export const exportStudentsToXLSX = (students: Student[]) => {
     'No': idx + 1,
     'ID Barcode': s.barcodeId,
     'NIK': s.nik || '-',
+    'NIS': s.nis || s.nipd || '-',
     'NISN': s.nisn,
     'Nama Lengkap': s.nama,
     'Jenis Kelamin': s.jenisKelamin || 'L',
@@ -645,6 +923,32 @@ export const exportStudentsToXLSX = (students: Student[]) => {
 export const downloadTemplateTeachersXLSX = () => {
   const templateData = [
     {
+      'Nama Lengkap & Gelar': 'Darti Isyanti, M.Pd',
+      'Status Pegawai': 'PNS',
+      'NIP': '197710102017082001',
+      'Tempat Lahir': 'Jakarta',
+      'Tanggal Lahir': '1977-10-10',
+      'TMT Pertama': '2000-01-01',
+      'Status Pernikahan': 'Menikah',
+      'Penugasan': 'Kepala Sekolah',
+      'Tugas Tambahan (Wali Kelas)': '',
+      'Username (Opsional, Otomatis)': 'kepsek',
+      'Password (Opsional, Default 123)': '123',
+    },
+    {
+      'Nama Lengkap & Gelar': 'Drs. H. Mulyadi, M.Pd.',
+      'Status Pegawai': 'PNS',
+      'NIP': '198205152008011006',
+      'Tempat Lahir': 'Jakarta',
+      'Tanggal Lahir': '1982-05-15',
+      'TMT Pertama': '2008-01-01',
+      'Status Pernikahan': 'Menikah',
+      'Penugasan': 'Wakil Kepala Sekolah',
+      'Tugas Tambahan (Wali Kelas)': 'Kelas 6A',
+      'Username (Opsional, Otomatis)': '',
+      'Password (Opsional, Default 123)': '',
+    },
+    {
       'Nama Lengkap & Gelar': 'Hj. Siti Aminah, S.Pd.',
       'Status Pegawai': 'PNS',
       'NIP': '198504122010012008',
@@ -653,18 +957,33 @@ export const downloadTemplateTeachersXLSX = () => {
       'TMT Pertama': '2010-01-01',
       'Status Pernikahan': 'Menikah',
       'Penugasan': 'Kelas 6A',
+      'Tugas Tambahan (Wali Kelas)': '',
       'Username (Opsional, Otomatis)': '',
       'Password (Opsional, Default 123)': '',
     },
     {
-      'Nama Lengkap & Gelar': 'Bambang Sutrisno, M.Pd.',
-      'Status Pegawai': 'PNS',
-      'NIP': '198802102012011004',
-      'Tempat Lahir': 'Semarang',
-      'Tanggal Lahir': '1988-02-10',
-      'TMT Pertama': '2012-01-01',
+      'Nama Lengkap & Gelar': 'Ahmad Fauzi, S.Pd.I.',
+      'Status Pegawai': 'PPPK',
+      'NIP': '199003252022211007',
+      'Tempat Lahir': 'Bogor',
+      'Tanggal Lahir': '1990-03-25',
+      'TMT Pertama': '2022-02-01',
       'Status Pernikahan': 'Menikah',
-      'Penugasan': 'Kelas 6B',
+      'Penugasan': 'Guru PAIBP',
+      'Tugas Tambahan (Wali Kelas)': 'Kelas 6B',
+      'Username (Opsional, Otomatis)': '',
+      'Password (Opsional, Default 123)': '',
+    },
+    {
+      'Nama Lengkap & Gelar': 'Nurul Hidayati, S.I.Pust.',
+      'Status Pegawai': 'KKI',
+      'NIP': '202108151234',
+      'Tempat Lahir': 'Jakarta',
+      'Tanggal Lahir': '1995-08-15',
+      'TMT Pertama': '2021-08-01',
+      'Status Pernikahan': 'Belum Menikah',
+      'Penugasan': 'Pustakawan',
+      'Tugas Tambahan (Wali Kelas)': '',
       'Username (Opsional, Otomatis)': '',
       'Password (Opsional, Default 123)': '',
     },
@@ -687,6 +1006,7 @@ export const exportTeachersToXLSX = (teachers: Teacher[]) => {
     'TMT Pertama': t.tmtPertama,
     'Status Pernikahan': t.statusPernikahan,
     'Penugasan': t.penugasan,
+    'Tugas Tambahan (Wali Kelas)': t.tugasTambahanKelas || '-',
     'Username': t.username,
     'Password': t.password,
   }));

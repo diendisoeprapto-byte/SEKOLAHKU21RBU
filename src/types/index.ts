@@ -206,6 +206,7 @@ export interface Student {
   tempatLahir: string;
   tanggalLahir: string; // YYYY-MM-DD
   nik: string; // 16 digit NIK
+  nis?: string; // Nomor Induk Murid (NIS)
   nisn: string; // 10 digit NISN
   nipd?: string;
   kebutuhanKhusus: string;
@@ -864,6 +865,13 @@ export const isKepalaSekolahUser = (
   const detailLower = (user.detail || '').trim().toLowerCase();
   const usernameLower = (user.username || '').trim().toLowerCase();
   const nameLower = (user.name || '').trim().toLowerCase();
+  if (
+    detailLower.includes('wakil') ||
+    usernameLower.includes('wakil') ||
+    nameLower.includes('wakil')
+  ) {
+    return false;
+  }
   return (
     detailLower.includes('kepala sekolah') ||
     detailLower.includes('kepsek') ||
@@ -871,6 +879,24 @@ export const isKepalaSekolahUser = (
     nameLower.includes('kepala sekolah') ||
     nameLower.includes('kepsek') ||
     nameLower.includes('darti isyanti')
+  );
+};
+
+export const isWakilKepalaSekolahUser = (
+  user?: { role?: string; detail?: string; username?: string; name?: string } | null
+): boolean => {
+  if (!user) return false;
+  const detailLower = (user.detail || '').trim().toLowerCase();
+  const usernameLower = (user.username || '').trim().toLowerCase();
+  const nameLower = (user.name || '').trim().toLowerCase();
+  return (
+    detailLower.includes('wakil kepala sekolah') ||
+    detailLower.includes('wakepsek') ||
+    detailLower.startsWith('wakil') ||
+    usernameLower.includes('wakepsek') ||
+    usernameLower.includes('wakil') ||
+    nameLower.includes('wakil kepala sekolah') ||
+    nameLower.includes('wakepsek')
   );
 };
 

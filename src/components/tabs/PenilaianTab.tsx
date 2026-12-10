@@ -33,8 +33,9 @@ import {
   getStoredCBTResults,
   saveStoredAssessments,
   clearCBTResultsFromStorage,
+  getStoredExamResultsResetMeta,
 } from '../../utils/storage';
-import { syncAllLocalToCloud } from '../../utils/cloudSync';
+import { pushAllDataToCloud } from '../../utils/cloudSync';
 import { deleteSingleCbtResultFromFirestore } from '../../utils/cbtResultFirestore';
 import {
   fetchAssessmentFromFirestore,
@@ -333,7 +334,7 @@ export const PenilaianTab: React.FC<Props> = ({
         )
       );
     }
-    syncAllLocalToCloud('admin').catch(() => {});
+    pushAllDataToCloud({ examResultsResetMeta: getStoredExamResultsResetMeta() }, 'admin').catch(() => false);
     showToast(`Seluruh nilai ${selectedSubject?.name} (${activeClass}) berhasil dihapus / dikosongkan!`, 'success');
     setIsDeleteModalOpen(false);
   };
@@ -405,7 +406,6 @@ export const PenilaianTab: React.FC<Props> = ({
     setIsSavingGrades(true);
     try {
       const cloudOk = await saveAssessmentToFirestore(assessmentKey, latestGrades, 'guru');
-      syncAllLocalToCloud('guru').catch(() => {});
       showToast(
         cloudOk
           ? `Seluruh Nilai Sumatif (AS1-AS${asCount}), Remedial, ASTS & ASAS untuk ${selectedSubject?.name} tersimpan & tersinkron ke Cloud!`

@@ -206,9 +206,14 @@ export async function downloadRaporDepanPdf(params: {
     docPdf.text('NISN / NIS', pageW / 2, 195, { align: 'center' });
     docPdf.rect(boxX, 199, boxW, 11.5);
     docPdf.setFontSize(12);
-    docPdf.text(`${student.nisn || '-'} / ${student.nipd || student.barcodeId || '-'}`, pageW / 2, 206.5, {
-      align: 'center',
-    });
+    docPdf.text(
+      `${student.nisn || '-'} / ${student.nis || student.nipd || student.barcodeId || '-'}`,
+      pageW / 2,
+      206.5,
+      {
+        align: 'center',
+      }
+    );
 
     docPdf.setFont('helvetica', 'bold');
     docPdf.setFontSize(13.5);
@@ -254,11 +259,11 @@ export async function downloadRaporDepanPdf(params: {
       startY: 29,
       margin: { left: 16, right: 16 },
       theme: 'plain',
-      styles: { fontSize: 9.5, cellPadding: 2.0, textColor: [15, 23, 42] },
+      styles: { fontSize: 9.5, cellPadding: 1.7, textColor: [15, 23, 42] },
       columnStyles: { 0: { cellWidth: 10 }, 1: { cellWidth: 56, fontStyle: 'bold' }, 2: { cellWidth: 5 }, 3: { cellWidth: 'auto' } },
       body: [
         ['1.', 'Nama Lengkap Peserta Didik', ':', (student.nama || '-').toUpperCase()],
-        ['2.', 'NIS / NISN', ':', `${student.nipd || student.barcodeId || '-'} / ${student.nisn || '-'}`],
+        ['2.', 'NIS / NISN', ':', `${student.nis || student.nipd || student.barcodeId || '-'} / ${student.nisn || '-'}`],
         ['3.', 'Tempat, Tanggal Lahir', ':', `${student.tempatLahir || 'Jakarta'}, ${student.tanggalLahir || '-'}`],
         ['4.', 'Jenis Kelamin', ':', student.jenisKelamin === 'P' ? 'Perempuan' : 'Laki-laki'],
         ['5.', 'Agama', ':', student.agama || 'Islam'],
@@ -283,7 +288,9 @@ export async function downloadRaporDepanPdf(params: {
       ],
     });
 
-    const afterIdentitasY = Math.min((docPdf as any).lastAutoTable?.finalY + 10 || 220, pageH - 52);
+    // Jarak vertikal 4cm (40mm) di bawah baris 11.c. Alamat Wali, tetap muat 1 halaman di Halaman 3
+    const rawIdentitasFinalY = (docPdf as any).lastAutoTable?.finalY || 192;
+    const afterIdentitasY = Math.min(rawIdentitasFinalY + 40, pageH - 42);
     // Kotak Pas Foto 3x4 (terkoneksi data foto siswa; biarkan kosong jika tidak ada foto valid)
     docPdf.setLineWidth(0.4);
     docPdf.rect(36, afterIdentitasY, 26, 34);
@@ -463,7 +470,7 @@ export async function downloadERaporNilaiPdf(params: {
     docPdf.setFontSize(7.5);
     docPdf.setTextColor(71, 85, 105);
     docPdf.text(
-      `NISN: ${student.nisn || '-'}  |  ${student.kelas}  |  ${activeSemester} (${activeYear})`,
+      `NIS / NISN: ${student.nis || student.nipd || student.barcodeId || '-'} / ${student.nisn || '-'}  |  ${student.kelas}  |  ${activeSemester} (${activeYear})`,
       marginX + 3,
       18.8
     );
@@ -557,7 +564,7 @@ export async function downloadERaporNilaiPdf(params: {
     const col2MaxW = contentW / 2 - 32;
 
     const namaLines = docPdf.splitTextToSize((b.student.nama || '-').toUpperCase(), col1MaxW);
-    const barcodeStr = `${b.student.nisn || '-'} / ${b.student.barcodeId || b.student.nipd || '-'}`;
+    const barcodeStr = `${b.student.nis || b.student.nipd || b.student.barcodeId || '-'} / ${b.student.nisn || '-'}`;
     const barcodeLines = docPdf.splitTextToSize(barcodeStr, col1MaxW);
     const sekolahLines = docPdf.splitTextToSize(schoolName, col2MaxW);
     const faseStr = `${getFaseLabel(b.student.kelas)}${
@@ -593,7 +600,7 @@ export async function downloadERaporNilaiPdf(params: {
     iy += row1H + 1.2;
     // Row 2
     docPdf.setTextColor(51, 65, 85);
-    docPdf.text('NISN / ID Barcode', col1LabelX, iy);
+    docPdf.text('NIS / NISN', col1LabelX, iy);
     docPdf.text(':', col1ColonX, iy);
     docPdf.setTextColor(15, 23, 42);
     docPdf.text(barcodeLines, col1ValX, iy);
@@ -939,8 +946,8 @@ export async function downloadERaporNilaiPdf(params: {
 
     y += notesBoxH + 5;
 
-    // 9. BLOK PENGESAHAN TANDA TANGAN 2 TINGKAT (KEPALA SEKOLAH DI TENGAH AGAK KE BAWAH)
-    const sigBlockH = 62;
+    // 9. BLOK PENGESAHAN TANDA TANGAN 2 TINGKAT (KEPALA SEKOLAH DI TENGAH +2CM KE BAWAH)
+    const sigBlockH = 78;
     ensureSpace(sigBlockH);
 
     const leftCenterX = marginX + contentW * 0.24;
@@ -979,8 +986,8 @@ export async function downloadERaporNilaiPdf(params: {
     docPdf.setTextColor(71, 85, 105);
     docPdf.text(waliNip, rightCenterX, y + 27.4, { align: 'center' });
 
-    // Tingkat Bawah (margin-top ~24px / 6.5mm di bawah baris tanda tangan atas, rata tengah)
-    const tier2Y = y + 34.5;
+    // Tingkat Bawah (jarak 2cm / 20mm di bawah baris tanda tangan atas, rata tengah)
+    const tier2Y = y + 48;
     const midCenterX = pageW / 2;
 
     docPdf.setFont('helvetica', 'normal');
@@ -1018,7 +1025,7 @@ export async function downloadERaporNilaiPdf(params: {
     docPdf.setFont('helvetica', 'normal');
     docPdf.setFontSize(7.6);
     docPdf.setTextColor(71, 85, 105);
-    const nisVal = rec.student.nisn || rec.student.nipd || rec.student.barcodeId || '-';
+    const nisVal = `${rec.student.nis || rec.student.nipd || rec.student.barcodeId || '-'} / ${rec.student.nisn || '-'}`;
     docPdf.text(
       `${rec.student.kelas} | ${(rec.student.nama || '').toUpperCase()} | ${nisVal}`,
       marginX,

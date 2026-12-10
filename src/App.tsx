@@ -68,8 +68,6 @@ import {
   registerStorageMutationHook,
   runWithoutStorageSync,
   safeSetLocalStorage,
-  hasStoredTKAQuestionsLocal,
-  hasStoredCBTExamsLocal,
   hydrateLargeCollectionsFromIDB,
   markLargeCollectionHydratedFromCloud,
   AttendanceRecordItem,
@@ -100,7 +98,7 @@ import {
   SYSTEM_CREDIT_TEXT,
   verifySystemOwnershipIntegrity,
 } from './utils/ownershipWatermark';
-import { testConnection } from './utils/firebase';
+import { isFirestoreQuotaPaused, testConnection } from './utils/firebase';
 import {
   applyBackupMapToLocalStorage,
   pullAllDataFromCloud,
@@ -109,7 +107,6 @@ import {
   scheduleRealtimeModuleSync,
   subscribeToCloudChanges,
   syncAllLocalToCloud,
-  reconcileTkaFromCloudBackup,
   LAST_PUSHED_VERSION_KEY,
   LAST_RESTORE_VERSION_KEY,
   LAST_SNAPSHOT_REV_KEY,
@@ -130,31 +127,25 @@ import {
   deleteAttendanceRecordsFromFirestore,
   applyPendingAttendanceOverlay,
   flushPendingAttendanceToFirestore,
-  hasPendingAttendanceChanges,
   subscribeToKaldikDoc,
   saveKaldikToFirestore,
 } from './utils/attendanceFirestore';
 import { flushPendingAssessmentsToFirestore } from './utils/assessmentFirestore';
 import {
   subscribeToTkaQuestionsCollection,
-  saveTkaQuestionsBatchToFirestore,
   subscribeToTkaSubmissionsCollection,
-  saveTkaSubmissionsBatchToFirestore,
   getPendingTkaSubmissions,
   mergeTkaSubmissionLists,
   flushPendingTkaSubmissionsToFirestore,
-  reconcileAndSyncLocalTkaSubmissions,
   alignTkaSubmissionsWithStudents,
   syncTkaSubmissionsWithLiveStudents,
 } from './utils/tkaFirestore';
 import {
   subscribeToCbtExamsCollection,
-  saveCbtExamsBatchToFirestore,
 } from './utils/cbtFirestore';
 import {
   stripAnswerKeysFromCbtExam,
   stripAnswerKeysFromQuestion,
-  syncAllExamsSeparatedToTenant,
 } from './utils/examAnswerKeyFirestore';
 import {
   subscribeToCbtResultsCollection,
@@ -163,7 +154,6 @@ import {
 } from './utils/cbtResultFirestore';
 import {
   subscribeToTeachersCollection,
-  saveTeachersToFirestoreBatch,
   replaceTeachersInFirestore,
   sortTeachersAlphabetically,
 } from './utils/teacherFirestore';
@@ -223,6 +213,7 @@ const PortalAlumniTab = lazyNamed(() => import('./components/tabs/PortalAlumniTa
 const PerpustakaanTab = lazyNamed(() => import('./components/tabs/PerpustakaanTab'), 'PerpustakaanTab');
 const MediaAjarTab = lazyNamed(() => import('./components/tabs/MediaAjarTab'), 'MediaAjarTab');
 const AdministrasiPembelajaranTab = lazyNamed(() => import('./components/tabs/AdministrasiPembelajaranTab'), 'AdministrasiPembelajaranTab');
+const InputKetidakhadiranManualTab = lazyNamed(() => import('./components/tabs/InputKetidakhadiranManualTab'), 'InputKetidakhadiranManualTab');
 const InventoryTab = lazyNamed(() => import('./components/tabs/InventoryTab'), 'InventoryTab');
 const KkgLibraryTab = lazyNamed(() => import('./components/tabs/KkgLibraryTab'), 'KkgLibraryTab');
 const SarahAssistantTab = lazyNamed(() => import('./components/tabs/SarahAssistantTab'), 'SarahAssistantTab');
@@ -271,11 +262,8 @@ export default function App() {
   const tkaQuestionsCollectionLoadedRef = React.useRef(false);
   const tkaSubmissionsCollectionLoadedRef = React.useRef(false);
   const cbtExamsCollectionLoadedRef = React.useRef(false);
-  const adminTkaReconciledRef = React.useRef(false);
-  const separatedExamsSyncedRef = React.useRef(false);
   const lastTkaQuestionsSigRef = React.useRef<string>('');
   const lastCbtExamsSigRef = React.useRef<string>('');
-  const lastTkaStudentsReconcileRef = React.useRef<number>(0);
   const activeUserRef = React.useRef<ActiveUser | null>(null);
   const [restoreTick, setRestoreTick] = useState(0);
   const [activeExamStatus, setActiveExamStatus] = useState<ActiveExamHeaderStatus | null>(null);
@@ -404,6 +392,7 @@ export default function App() {
       ? profile.dynamicTheme
       : getDynamicThemeLocal(profile.npsn);
     void syncThemeWithAppReleaseVersion(profile.npsn, currentCfg, {
+      allowCloudWrite: false,
       currentUserName: activeUserRef.current?.name,
       allowDarkMode: canUseDarkLightMode(activeUserRef.current),
     }).then((syncedConfig) => {
@@ -463,24 +452,33 @@ export default function App() {
       },
     });
 
-    // Sinkronkan perubahan modul non-koleksi (Penilaian, e-Rapor, Ekskul, Catatan, Durasi, Aktivasi) secara realtime ke cloud.
-    // Koleksi dedicated Firestore (tka_questions, cbt_exams, tka_submissions, students, teachers, attendance) sudah tersinkron langsung ke koleksinya.
+    // Sinkronkan perubahan modul non-koleksi (Ekskul, Catatan, Durasi, Aktivasi) secara realtime ke cloud.
+    // Koleksi & data berfrekuensi tinggi yang sudah memiliki koleksi/outbox sendiri dilewati agar hemat kuota tulis Firestore.
+    const ISOLATED_STORAGE_KEYS = new Set<string>([
+      'sekolahku_tka_questions',
+      'sekolahku_cbt_exams',
+      'sekolahku_tka_submissions',
+      'sekolahku_cbt_results',
+      'sekolahku_tka_results',
+      'sekolahku_student_exam_drafts_v1',
+      'sekolahku_tka_exam_drafts_v1',
+      'sekolahku_face_profiles_v1',
+      'sekolahku_attendance_notif_logs_v1',
+      'sekolahku_attendance_notif_config_v1',
+      'sekolahku_exam_deletion_log',
+      'sekolahku_students',
+      'sekolahku_teachers',
+      'sekolahku_attendance_records',
+    ]);
+
     registerStorageMutationHook((storageKey) => {
       if (
-        storageKey === 'sekolahku_tka_questions' ||
-        storageKey === 'sekolahku_cbt_exams' ||
-        storageKey === 'sekolahku_tka_submissions'
+        ISOLATED_STORAGE_KEYS.has(storageKey) ||
+        storageKey.startsWith('sekolahku_pending_')
       ) {
         return;
       }
-      if (isReadOnlyRole(activeUserRef.current?.role)) {
-        return;
-      }
-      if (
-        activeUserRef.current?.role === 'siswa' &&
-        (storageKey === 'sekolahku_student_exam_drafts_v1' ||
-          storageKey === 'sekolahku_tka_exam_drafts_v1')
-      ) {
+      if (isFirestoreQuotaPaused() || isReadOnlyRole(activeUserRef.current?.role)) {
         return;
       }
       scheduleRealtimeModuleSync(activeUserRef.current?.name || 'admin');
@@ -525,15 +523,7 @@ export default function App() {
             didMutateFromRemote = true;
           } else {
             // Chunk di Firestore tidak valid / tercampur: tandai agar tidak diulang terus-menerus
-            // dan jadwalkan pemulihan bersih otomatis bila sesi staff/admin aktif.
             safeSetLocalStorage(LAST_SNAPSHOT_REV_KEY, incomingSnapRev);
-            if (
-              activeUserRef.current &&
-              activeUserRef.current.role !== 'siswa' &&
-              !isReadOnlyRole(activeUserRef.current.role)
-            ) {
-              scheduleRealtimeModuleSync(activeUserRef.current.name || 'admin');
-            }
           }
         } catch (err) {
           console.warn('Gagal mengambil snapshot chunked dari Firestore:', err);
@@ -684,28 +674,6 @@ export default function App() {
         }
       });
 
-      if (didMutateFromRemote && !tkaQuestionsCollectionLoadedRef.current) {
-        const pulledQuestions = getStoredTKAQuestions();
-        if (pulledQuestions.length > 0 && hasStoredTKAQuestionsLocal() && activeUserRef.current?.role && activeUserRef.current.role !== 'siswa') {
-          tkaQuestionsCollectionLoadedRef.current = true;
-          safeSetLocalStorage('sekolahku_tka_questions_seeded', 'true');
-          saveTkaQuestionsBatchToFirestore(pulledQuestions).catch((err) =>
-            console.warn('Migrate snapshot TKA questions to collection warning:', err)
-          );
-        }
-      }
-
-      if (didMutateFromRemote && !cbtExamsCollectionLoadedRef.current) {
-        const pulledCbtExams = getStoredCBTExams();
-        if (pulledCbtExams.length > 0 && hasStoredCBTExamsLocal() && activeUserRef.current?.role && activeUserRef.current.role !== 'siswa') {
-          cbtExamsCollectionLoadedRef.current = true;
-          safeSetLocalStorage('sekolahku_cbt_exams_seeded', 'true');
-          saveCbtExamsBatchToFirestore(pulledCbtExams).catch((err) =>
-            console.warn('Migrate snapshot CBT exams to collection warning:', err)
-          );
-        }
-      }
-
       if (!isLocalEcho) {
         window.dispatchEvent(new Event('sekolahku-cloud-sync-updated'));
         window.dispatchEvent(new Event('sekolahku-exam-results-updated'));
@@ -723,7 +691,7 @@ export default function App() {
       });
     };
 
-    // Pull initial cloud state if available
+    // Pull initial cloud state if available (read-only hydration; tidak auto-write ke cloud saat mount)
     pullAllDataFromCloud().then(async (cloudData) => {
       await idbHydrationPromise;
       if (!isMounted) return;
@@ -736,25 +704,6 @@ export default function App() {
           cloudData.students)
       ) {
         enqueueCloudPayload(cloudData);
-      } else if (activeUserRef.current && activeUserRef.current.role !== 'siswa') {
-        // Seed initial local data into cloud ONLY jika login sebagai guru/admin
-        syncAllLocalToCloud('initial_seed');
-        if (!tkaQuestionsCollectionLoadedRef.current) {
-          const initialQ = getStoredTKAQuestions();
-          if (initialQ.length > 0) {
-            tkaQuestionsCollectionLoadedRef.current = true;
-            safeSetLocalStorage('sekolahku_tka_questions_seeded', 'true');
-            saveTkaQuestionsBatchToFirestore(initialQ).catch(() => {});
-          }
-        }
-        if (!cbtExamsCollectionLoadedRef.current) {
-          const initialCbt = getStoredCBTExams();
-          if (initialCbt.length > 0 && hasStoredCBTExamsLocal()) {
-            cbtExamsCollectionLoadedRef.current = true;
-            safeSetLocalStorage('sekolahku_cbt_exams_seeded', 'true');
-            saveCbtExamsBatchToFirestore(initialCbt).catch(() => {});
-          }
-        }
       }
     });
 
@@ -777,16 +726,12 @@ export default function App() {
         safeSetLocalStorage('sekolahku_students_seeded', 'true');
         setStudents(firestoreStudents);
         saveStoredStudents(firestoreStudents);
-        syncTkaSubmissionsWithLiveStudents(firestoreStudents).catch(() => {});
-        reconcileAndSyncLocalTkaSubmissions(firestoreStudents).catch(() => {});
       } else if (!studentsCollectionLoadedRef.current && !alreadySeeded) {
         const localStudents = getStoredStudents();
         if (localStudents.length > 0) {
           studentsCollectionLoadedRef.current = true;
           safeSetLocalStorage('sekolahku_students_seeded', 'true');
-          saveStudentsToFirestoreBatch(localStudents, 'initial_seed').catch((err) =>
-            console.warn('Initial student seed warning:', err)
-          );
+          setStudents(sortStudentsAlphabetically(localStudents));
         }
       } else {
         // Semua siswa telah dihapus oleh user -> kosongkan state agar tidak muncul kembali
@@ -819,19 +764,9 @@ export default function App() {
       } else if (!teachersCollectionLoadedRef.current && !alreadySeeded) {
         teachersCollectionLoadedRef.current = true;
         safeSetLocalStorage('sekolahku_teachers_seeded', 'true');
-        let seedSource = getStoredTeachers();
-        try {
-          const legacyCloud = await pullAllDataFromCloud();
-          if (legacyCloud?.teachers && legacyCloud.teachers.length > 0) {
-            seedSource = legacyCloud.teachers;
-          }
-        } catch {
-          // Fallback to local teachers
-        }
-        if (seedSource.length > 0) {
-          saveTeachersToFirestoreBatch(seedSource).catch((err) =>
-            console.warn('Initial teachers seed warning:', err)
-          );
+        const localTeachers = getStoredTeachers();
+        if (localTeachers.length > 0) {
+          setTeachers(sortTeachersAlphabetically(localTeachers));
         }
       } else {
         teachersCollectionLoadedRef.current = true;
@@ -851,20 +786,19 @@ export default function App() {
     });
 
     idbHydrationPromise.then(() => {
-      if (!isMounted) return;
+      if (!isMounted || isFirestoreQuotaPaused()) return;
       flushPendingAttendanceToFirestore().catch(() => {});
       flushPendingAssessmentsToFirestore().catch(() => {});
       flushPendingTkaSubmissionsToFirestore().catch(() => {});
       flushPendingCbtResultsToFirestore().catch(() => {});
-      reconcileAndSyncLocalTkaSubmissions(getStoredStudents()).catch(() => {});
     });
 
     const handleOnlineSync = () => {
+      if (isFirestoreQuotaPaused()) return;
       flushPendingAttendanceToFirestore().catch(() => {});
       flushPendingAssessmentsToFirestore().catch(() => {});
       flushPendingTkaSubmissionsToFirestore().catch(() => {});
       flushPendingCbtResultsToFirestore().catch(() => {});
-      reconcileAndSyncLocalTkaSubmissions().catch(() => {});
     };
     window.addEventListener('online', handleOnlineSync);
 
@@ -949,52 +883,13 @@ export default function App() {
     activeUserRef.current = activeUser;
     if (!activeUser) return;
     void ensureFirebaseSessionUser(activeUser);
-    flushPendingAttendanceToFirestore().catch(() => {});
-    flushPendingAssessmentsToFirestore().catch(() => {});
-    flushPendingTkaSubmissionsToFirestore().catch(() => {});
-    flushPendingCbtResultsToFirestore().catch(() => {});
-
-    if (activeUser.role === 'siswa' || activeUser.role === 'guest' || activeUser.role === 'wali_murid') {
-      return;
+    if (!isFirestoreQuotaPaused() && !isReadOnlyRole(activeUser.role)) {
+      flushPendingAttendanceToFirestore().catch(() => {});
+      flushPendingAssessmentsToFirestore().catch(() => {});
+      flushPendingTkaSubmissionsToFirestore().catch(() => {});
+      flushPendingCbtResultsToFirestore().catch(() => {});
     }
-
-    const bgTimer = window.setTimeout(() => {
-      if (!adminTkaReconciledRef.current) {
-        adminTkaReconciledRef.current = true;
-        reconcileTkaFromCloudBackup().catch(() => {});
-      }
-      if (!separatedExamsSyncedRef.current) {
-        separatedExamsSyncedRef.current = true;
-        const alreadySeparatedSynced = localStorage.getItem('sekolahku_separated_exams_synced_v1') === 'true';
-        if (!alreadySeparatedSynced) {
-          const cbtToUse = getStoredCBTExams();
-          const tkaToUse = getStoredTKAQuestions();
-          if (cbtToUse.length > 0 || tkaToUse.length > 0) {
-            syncAllExamsSeparatedToTenant({
-              cbtExams: cbtToUse,
-              tkaQuestions: tkaToUse,
-            })
-              .then(() => {
-                safeSetLocalStorage('sekolahku_separated_exams_synced_v1', 'true');
-              })
-              .catch(() => {});
-          }
-        }
-      }
-    }, 3200);
-
-    return () => window.clearTimeout(bgTimer);
   }, [activeUser]);
-
-  useEffect(() => {
-    if (!activeUser || students.length === 0) return;
-    if (lastTkaStudentsReconcileRef.current === students.length) return;
-    const timer = window.setTimeout(() => {
-      lastTkaStudentsReconcileRef.current = students.length;
-      reconcileAndSyncLocalTkaSubmissions(students).catch(() => {});
-    }, 1500);
-    return () => window.clearTimeout(timer);
-  }, [activeUser, students]);
 
   // Sinkronisasi & Penerapan Tema Dinamis Global (localStorage + Firestore schools/{npsn})
   // Catatan: Mode Gelap / Terang hanya diaktifkan untuk Admin dan user Endi Soeprapto.
@@ -1139,9 +1034,6 @@ export default function App() {
           safeSetLocalStorage('sekolahku_attendance_seeded', 'true');
           setAttendanceRecords(overlaidAttendance);
           saveStoredAttendance(overlaidAttendance);
-          if (hasPendingAttendanceChanges()) {
-            flushPendingAttendanceToFirestore().catch(() => {});
-          }
         } else if (!attendanceCollectionLoadedRef.current && !alreadySeeded) {
           attendanceCollectionLoadedRef.current = true;
           safeSetLocalStorage('sekolahku_attendance_seeded', 'true');
@@ -1150,9 +1042,6 @@ export default function App() {
           if (localList.length > 0) {
             setAttendanceRecords(localAtt);
             saveStoredAttendance(localAtt);
-            saveBatchAttendanceToFirestore(localList).catch((err) =>
-              console.warn('Initial attendance seed warning:', err)
-            );
           }
         } else if (meta?.fromCache) {
           const localAtt = applyPendingAttendanceOverlay(getStoredAttendance());
@@ -1221,17 +1110,8 @@ export default function App() {
             });
           }
         } else if (!tkaQuestionsCollectionLoadedRef.current && !alreadySeeded && isStaffUser) {
-          const hasStoredLocal = hasStoredTKAQuestionsLocal();
-          if (hasStoredLocal) {
-            const localQuestions = getStoredTKAQuestions();
-            if (localQuestions.length > 0) {
-              tkaQuestionsCollectionLoadedRef.current = true;
-              safeSetLocalStorage('sekolahku_tka_questions_seeded', 'true');
-              saveTkaQuestionsBatchToFirestore(localQuestions).catch((err) =>
-                console.warn('Initial TKA questions seed warning:', err)
-              );
-            }
-          }
+          tkaQuestionsCollectionLoadedRef.current = true;
+          safeSetLocalStorage('sekolahku_tka_questions_seeded', 'true');
         } else {
           tkaQuestionsCollectionLoadedRef.current = true;
           markLargeCollectionHydratedFromCloud('sekolahku_tka_questions');
@@ -1279,9 +1159,6 @@ export default function App() {
           runWithoutStorageSync(() => {
             saveStoredTKASubmissions(alignedMerged);
           });
-          if (validPending.length > 0) {
-            flushPendingTkaSubmissionsToFirestore().catch(() => {});
-          }
           return;
         }
 
@@ -1298,27 +1175,7 @@ export default function App() {
           runWithoutStorageSync(() => {
             saveStoredTKASubmissions(alignedLocal);
           });
-          if (activeUserRef.current?.role !== 'siswa') {
-            saveTkaSubmissionsBatchToFirestore(alignedLocal).catch((err) =>
-              console.warn('TKA submissions restore sync warning:', err)
-            );
-          }
           return;
-        }
-
-        if (!tkaEmptyReconcileAttempted) {
-          tkaEmptyReconcileAttempted = true;
-          try {
-            const rec = await reconcileTkaFromCloudBackup();
-            if (rec.syncedCount > 0) {
-              tkaSubmissionsCollectionLoadedRef.current = true;
-              markLargeCollectionHydratedFromCloud('sekolahku_tka_submissions');
-              return;
-            }
-          } catch {}
-          if (studentsCollectionLoadedRef.current) {
-            reconcileAndSyncLocalTkaSubmissions(getStoredStudents()).catch(() => {});
-          }
         }
 
         tkaSubmissionsCollectionLoadedRef.current = true;
@@ -1383,17 +1240,8 @@ export default function App() {
             });
           }
         } else if (!cbtExamsCollectionLoadedRef.current && !alreadySeeded && isStaffUser) {
-          const hasStoredLocal = hasStoredCBTExamsLocal();
-          if (hasStoredLocal) {
-            const localExams = getStoredCBTExams();
-            if (localExams.length > 0) {
-              cbtExamsCollectionLoadedRef.current = true;
-              safeSetLocalStorage('sekolahku_cbt_exams_seeded', 'true');
-              saveCbtExamsBatchToFirestore(localExams).catch((err) =>
-                console.warn('Initial CBT exams seed warning:', err)
-              );
-            }
-          }
+          cbtExamsCollectionLoadedRef.current = true;
+          safeSetLocalStorage('sekolahku_cbt_exams_seeded', 'true');
         } else {
           cbtExamsCollectionLoadedRef.current = true;
           markLargeCollectionHydratedFromCloud('sekolahku_cbt_exams');
@@ -1412,7 +1260,6 @@ export default function App() {
         if (!mounted) return;
         markLargeCollectionHydratedFromCloud('sekolahku_cbt_results');
         applyMergedCbtResultsToLocal(cloudCbtResults);
-        flushPendingCbtResultsToFirestore().catch(() => {});
       },
       (err) => {
         console.warn('CBT results scoped listener warning:', err);
@@ -1787,18 +1634,15 @@ export default function App() {
         setActiveClass(normalizedUser.studentData.kelas);
       }
     } else if (normalizedUser.role === 'guest') {
-      separatedExamsSyncedRef.current = false;
       const target = initialTab && GUEST_ALLOWED_TABS.includes(initialTab) ? initialTab : 'dashboard';
       setActiveTab(target);
     } else if (normalizedUser.role === 'wali_murid') {
-      separatedExamsSyncedRef.current = false;
       const target = initialTab && WALI_ALLOWED_TABS.includes(initialTab) ? initialTab : 'rapor';
       setActiveTab(target);
       if (normalizedUser.studentData?.kelas) {
         setActiveClass(normalizedUser.studentData.kelas);
       }
     } else {
-      separatedExamsSyncedRef.current = false;
       // Selalu tampilkan menu beranda sekolah saat baru login
       setActiveTab(initialTab || 'dashboard');
       if (normalizedUser.kelasDiampu) {
@@ -1809,7 +1653,6 @@ export default function App() {
 
   const handleLogout = () => {
     activeUserRef.current = null;
-    separatedExamsSyncedRef.current = false;
     runWithoutStorageSync(() => {
       const currentCbt = getStoredCBTExams();
       if (currentCbt.length > 0) {
@@ -2271,6 +2114,20 @@ export default function App() {
                   showToast={showToast}
                   onOpenZoom={(url, title) => setZoomModal({ isOpen: true, url, title })}
                   isReadOnly={isReadOnlyRole(activeUser.role)}
+                />
+              )}
+
+              {/* Tab 2.7: Input Ketidakhadiran Manual (e-Rapor) */}
+              {activeUser.role !== 'siswa' && activeUser.role !== 'wali_murid' && activeTab === 'input-ketidakhadiran-manual' && (
+                <InputKetidakhadiranManualTab
+                  students={students}
+                  profile={profile}
+                  activeClass={activeClass}
+                  activeYear={activeYear}
+                  activeSemester={activeSemester}
+                  attendanceRecords={attendanceRecords}
+                  activeUser={activeUser}
+                  showToast={showToast}
                 />
               )}
 

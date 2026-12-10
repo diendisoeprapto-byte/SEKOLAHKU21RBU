@@ -11,6 +11,9 @@ import {
   db,
   guardReadOnlyFirestore,
   isCurrentSessionReadOnly,
+  isFirestoreQuotaPaused,
+  isQuotaExhaustedError,
+  markFirestoreQuotaPaused,
   tenantDoc,
 } from './firebase';
 import {
@@ -174,8 +177,24 @@ const CHUNK_CHAR_LIMIT = 250000;
 const PRIMARY_DOC_SAFE_CHAR_LIMIT = 620000;
 
 export const LAST_SNAPSHOT_REV_KEY = 'sekolahku_last_snapshot_revision';
+export const LAST_SNAPSHOT_HASH_KEY = 'sekolahku_last_snapshot_hash_v1';
 export const LAST_PUSHED_VERSION_KEY = 'sekolahku_last_pushed_version';
 export const LAST_RESTORE_VERSION_KEY = 'sekolahku_last_restore_version';
+
+function computeStableHash(input: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= ch + (i & 255);
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `${(h1 >>> 0).toString(16)}_${(h2 >>> 0).toString(16)}_${input.length}`;
+}
+
+const lastPushFragmentHashes = new Map<string, string>();
 
 const SESSION_ONLY_KEYS = new Set([
   'sekolahku_active_user',
@@ -184,12 +203,14 @@ const SESSION_ONLY_KEYS = new Set([
   'sekolahku_last_cloud_sync',
   LAST_RESTORE_VERSION_KEY,
   LAST_SNAPSHOT_REV_KEY,
+  LAST_SNAPSHOT_HASH_KEY,
   LAST_PUSHED_VERSION_KEY,
   'sekolahku_students_seeded',
   'sekolahku_teachers_seeded',
   'sekolahku_attendance_seeded',
   'sekolahku_tka_questions_seeded',
   'sekolahku_cbt_exams_seeded',
+  'sekolahku_separated_exams_synced_v1',
 ]);
 
 function dispatchCloudSyncEvents() {
@@ -360,6 +381,17 @@ export function collectPersistentLocalBackup(options?: {
     'sekolahku_cbt_exams',
     'sekolahku_tka_questions',
     'sekolahku_tka_submissions',
+    'sekolahku_cbt_results',
+    'sekolahku_tka_results',
+    'sekolahku_student_exam_drafts_v1',
+    'sekolahku_tka_exam_drafts_v1',
+    'sekolahku_face_profiles_v1',
+    'sekolahku_attendance_notif_logs_v1',
+    'sekolahku_pending_attendance_upserts_v1',
+    'sekolahku_pending_attendance_deletes_v1',
+    'sekolahku_pending_assessments_v1',
+    'sekolahku_pending_cbt_results_v1',
+    'sekolahku_pending_tka_submissions_v1',
   ]);
 
   for (let i = 0; i < localStorage.length; i++) {
@@ -367,7 +399,7 @@ export function collectPersistentLocalBackup(options?: {
     if (!key || !key.startsWith('sekolahku_') || SESSION_ONLY_KEYS.has(key) || key.endsWith('_in_idb')) {
       continue;
     }
-    if (options?.excludeLargeCollections && largeKeys.has(key)) {
+    if (options?.excludeLargeCollections && (largeKeys.has(key) || key.startsWith('sekolahku_pending_'))) {
       continue;
     }
     const raw = localStorage.getItem(key);
@@ -379,10 +411,9 @@ export function collectPersistentLocalBackup(options?: {
     }
   }
 
-  backupData.sekolahku_cbt_results = getStoredCBTResults();
-  backupData.sekolahku_tka_results = getStoredTKAResults();
-
   if (!options?.excludeLargeCollections) {
+    backupData.sekolahku_cbt_results = getStoredCBTResults();
+    backupData.sekolahku_tka_results = getStoredTKAResults();
     backupData.sekolahku_students = getStoredStudents();
     backupData.sekolahku_teachers = getStoredTeachers();
     backupData.sekolahku_attendance_records = getStoredAttendance();
@@ -738,8 +769,14 @@ export async function pushAllDataToCloud(
   payload: Partial<CloudSyncPayload>,
   username: string = 'admin'
 ): Promise<boolean> {
-  if (isCurrentSessionReadOnly()) return false;
+  if (isCurrentSessionReadOnly() || isFirestoreQuotaPaused()) return false;
   try {
+    const fragmentKeys = Object.keys(payload || {}).sort().join(',');
+    const fragmentHash = computeStableHash(JSON.stringify(payload || {}));
+    if (fragmentKeys && lastPushFragmentHashes.get(fragmentKeys) === fragmentHash) {
+      return true;
+    }
+
     const docRef = tenantDoc(PRIMARY_DOC_PATH, PRIMARY_DOC_ID);
     const nextVersion = Date.now();
     const safeBody = buildSizeSafePrimaryPayload({
@@ -763,9 +800,15 @@ export async function pushAllDataToCloud(
       },
       { merge: true }
     );
+    if (fragmentKeys) {
+      lastPushFragmentHashes.set(fragmentKeys, fragmentHash);
+    }
     safeSetLocalStorage('sekolahku_last_cloud_sync', new Date().toISOString());
     return true;
   } catch (error) {
+    if (isQuotaExhaustedError(error)) {
+      markFirestoreQuotaPaused(error);
+    }
     console.error('Gagal mengirim data ke cloud:', error);
     return false;
   }
@@ -919,10 +962,12 @@ async function writeCloudBackupDocs(
  */
 async function pushSnapshotAndPrimaryDocs(
   username: string,
-  options?: { restoreVersion?: number }
+  options?: { restoreVersion?: number; force?: boolean }
 ): Promise<number> {
   guardReadOnlyFirestore('Sinkronisasi Snapshot Cloud');
+  if (isFirestoreQuotaPaused()) return 0;
   return runSerializedCloudWrite(async () => {
+    if (isFirestoreQuotaPaused()) return 0;
     const profile = getStoredProfile();
     const teachers = getStoredTeachers();
     const subjects = getStoredSubjects();
@@ -957,23 +1002,8 @@ async function pushSnapshotAndPrimaryDocs(
     const tkaAcakSoal = localStorage.getItem('sekolahku_tka_acak_soal') === 'true';
     const tkaAcakJawaban = localStorage.getItem('sekolahku_tka_acak_jawaban') === 'true';
 
-    const prevRev = Number(localStorage.getItem(LAST_SNAPSHOT_REV_KEY) || 0);
-    const revision = Math.max(Date.now(), prevRev + 1);
-    safeSetLocalStorage(LAST_SNAPSHOT_REV_KEY, String(revision));
-    safeSetLocalStorage(LAST_PUSHED_VERSION_KEY, String(revision));
-    if (options?.restoreVersion) {
-      safeSetLocalStorage(LAST_RESTORE_VERSION_KEY, String(options.restoreVersion));
-    }
-
     const slimSnapshot = collectPersistentLocalBackup({ excludeLargeCollections: true });
-    const snapshotChunkCount = await writeChunkedJsonDocs(
-      PRIMARY_DOC_PATH,
-      SNAPSHOT_CHUNK_PREFIX,
-      slimSnapshot,
-      revision
-    );
-
-    const primaryPayload = buildSizeSafePrimaryPayload({
+    const primaryStableCore = buildSizeSafePrimaryPayload({
       profile,
       teachers,
       subjects,
@@ -991,6 +1021,33 @@ async function pushSnapshotAndPrimaryDocs(
       cbtActivePackages,
       tkaActivePackages,
       examResultsResetMeta,
+    });
+
+    const contentHash = computeStableHash(
+      `${JSON.stringify(slimSnapshot)}||${JSON.stringify(primaryStableCore)}`
+    );
+    const prevHash = localStorage.getItem(LAST_SNAPSHOT_HASH_KEY) || '';
+    const prevRev = Number(localStorage.getItem(LAST_SNAPSHOT_REV_KEY) || 0);
+    if (!options?.force && !options?.restoreVersion && prevHash === contentHash && prevRev > 0) {
+      return prevRev;
+    }
+
+    const revision = Math.max(Date.now(), prevRev + 1);
+    safeSetLocalStorage(LAST_SNAPSHOT_REV_KEY, String(revision));
+    safeSetLocalStorage(LAST_PUSHED_VERSION_KEY, String(revision));
+    if (options?.restoreVersion) {
+      safeSetLocalStorage(LAST_RESTORE_VERSION_KEY, String(options.restoreVersion));
+    }
+
+    const snapshotChunkCount = await writeChunkedJsonDocs(
+      PRIMARY_DOC_PATH,
+      SNAPSHOT_CHUNK_PREFIX,
+      slimSnapshot,
+      revision
+    );
+
+    const primaryPayload = buildSizeSafePrimaryPayload({
+      ...primaryStableCore,
       snapshotChunkCount,
       snapshotRevision: revision,
       ...(options?.restoreVersion ? { restoreVersion: options.restoreVersion } : {}),
@@ -1012,6 +1069,7 @@ async function pushSnapshotAndPrimaryDocs(
       { merge: true }
     );
 
+    safeSetLocalStorage(LAST_SNAPSHOT_HASH_KEY, contentHash);
     safeSetLocalStorage('sekolahku_last_cloud_sync', new Date().toISOString());
     return revision;
   });
@@ -1023,12 +1081,16 @@ async function pushSnapshotAndPrimaryDocs(
  */
 export async function syncAllLocalToCloud(username: string = 'admin'): Promise<boolean> {
   guardReadOnlyFirestore('Sinkronisasi Penuh ke Cloud');
+  if (isFirestoreQuotaPaused()) return false;
   try {
     const fullBackupMap = collectPersistentLocalBackup();
     await writeCloudBackupDocs(fullBackupMap, username);
-    await pushSnapshotAndPrimaryDocs(username);
+    await pushSnapshotAndPrimaryDocs(username, { force: true });
     return true;
   } catch (err) {
+    if (isQuotaExhaustedError(err)) {
+      markFirestoreQuotaPaused(err);
+    }
     console.error('Gagal sinkron penuh ke cloud:', err);
     return false;
   }
@@ -1041,12 +1103,12 @@ let moduleSyncTimer: ReturnType<typeof setTimeout> | null = null;
  * seperti Penilaian, CBT, TKA, Catatan Wali, Kurikulum, Ekskul, dsb.
  */
 export function scheduleRealtimeModuleSync(username?: string) {
-  if (isCurrentSessionReadOnly()) return;
+  if (isCurrentSessionReadOnly() || isFirestoreQuotaPaused()) return;
   if (moduleSyncTimer) {
     clearTimeout(moduleSyncTimer);
   }
   moduleSyncTimer = setTimeout(async () => {
-    if (isCurrentSessionReadOnly()) return;
+    if (isCurrentSessionReadOnly() || isFirestoreQuotaPaused()) return;
     try {
       const actor =
         username ||
@@ -1060,9 +1122,12 @@ export function scheduleRealtimeModuleSync(username?: string) {
         })();
       await pushSnapshotAndPrimaryDocs(actor);
     } catch (err) {
+      if (isQuotaExhaustedError(err)) {
+        markFirestoreQuotaPaused(err);
+      }
       console.warn('Auto module realtime sync warning:', err);
     }
-  }, 2500);
+  }, 5000);
 }
 
 export interface RestoreCloudResult {
@@ -1526,7 +1591,7 @@ export async function reconcileTkaFromCloudBackup(options?: {
         saveStoredTKASubmissions(mergedAll);
       });
       safeSetLocalStorage('sekolahku_tka_submissions_seeded', 'true');
-      if (ignoreResetMeta) {
+      if (ignoreResetMeta && itemsToUpload.length > 0 && !isFirestoreQuotaPaused()) {
         await pushSnapshotAndPrimaryDocs('admin').catch(() => 0);
       }
       dispatchCloudSyncEvents();
@@ -1537,6 +1602,7 @@ export async function reconcileTkaFromCloudBackup(options?: {
       syncedCount: mergedAll.length,
     };
   } catch (err) {
+    if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
     console.warn('Reconcile TKA from cloud backup warning:', err);
     return { recoveredCount: 0, syncedCount: 0 };
   }
@@ -1951,9 +2017,9 @@ export function getStorageStats() {
     usedMB,
     usedPercent,
     remainingPercent,
-    limitStr: '1.0 GiB (Firebase Spark Tier Gratis)',
+    limitStr: '1.0 GiB (Firebase Spark Enterprise Tier Gratis)',
     dailyQuotaReads: '50.000 Dokumen / Hari',
-    dailyQuotaWrites: '20.000 Dokumen / Hari',
+    dailyQuotaWrites: '40.000 Write Units / Hari (1 KiB/unit)',
     lastSyncTime: lastSyncStr ? new Date(lastSyncStr).toLocaleString('id-ID') : 'Baru saja tersinkron',
   };
 }

@@ -56,6 +56,7 @@ import {
 import { computeKktpIntervals } from '../../utils/kktpInterval';
 import KKTPIntervalSimulator from '../KKTPIntervalSimulator';
 import { syncRaporSemesterToBukuInduk } from '../../utils/bukuIndukFirestore';
+import { getStoredManualAttendanceForTerm } from './InputKetidakhadiranManualTab';
 import {
   SCHOOL_IDENTITY_DEFAULTS,
   StudentRaporBundleItem,
@@ -451,14 +452,20 @@ export const ERaporTab: React.FC<Props> = ({
         : 'Menunggu pengisian penilaian semester ini');
     const keputusan = rawDecision.includes('VII') ? 'Lulus ke Jenjang SMP' : rawDecision;
 
-    const absenceStats = { S: 0, I: 0, A: 0 };
-    Object.values(attendanceRecords).forEach((rec) => {
-      if (rec.studentId === targetStudent.id && isDateInSemester(rec.date, activeYear, activeSemester)) {
-        if (rec.status === 'S') absenceStats.S += 1;
-        else if (rec.status === 'I') absenceStats.I += 1;
-        else if (rec.status === 'A') absenceStats.A += 1;
-      }
-    });
+    const manualAbsenMap = getStoredManualAttendanceForTerm(activeClass, activeYear, activeSemester);
+    const manualItem = manualAbsenMap[targetStudent.id];
+    const absenceStats = manualItem
+      ? { S: Number(manualItem.sakit) || 0, I: Number(manualItem.izin) || 0, A: Number(manualItem.alpa) || 0 }
+      : { S: 0, I: 0, A: 0 };
+    if (!manualItem) {
+      Object.values(attendanceRecords).forEach((rec) => {
+        if (rec.studentId === targetStudent.id && isDateInSemester(rec.date, activeYear, activeSemester)) {
+          if (rec.status === 'S') absenceStats.S += 1;
+          else if (rec.status === 'I') absenceStats.I += 1;
+          else if (rec.status === 'A') absenceStats.A += 1;
+        }
+      });
+    }
 
     const adaptiveMeta = resolveAdaptiveCurriculumForStudent({
       student: targetStudent,
@@ -963,7 +970,7 @@ export const ERaporTab: React.FC<Props> = ({
                       NISN / NIS
                     </div>
                     <div className="border border-slate-500 py-2.5 px-4 font-display font-black text-base text-slate-900">
-                      {st.nisn || '-'} / {st.nipd || st.barcodeId || '-'}
+                      {st.nisn || '-'} / {st.nis || st.nipd || st.barcodeId || '-'}
                     </div>
                   </div>
                 </div>
@@ -1028,10 +1035,10 @@ export const ERaporTab: React.FC<Props> = ({
               <div
                 className={`mx-auto ${
                   paperSize === 'A4' ? 'a4-rapor-sheet' : 'f4-rapor-sheet'
-                } bg-white text-slate-900 shadow-2xl border border-slate-300 p-8 flex flex-col justify-between rapor-page-break`}
+                } bg-white text-slate-900 shadow-2xl border border-slate-300 p-8 flex flex-col rapor-page-break`}
               >
                 <div>
-                  <h2 className="text-center text-base font-display font-black uppercase tracking-wider mb-5">
+                  <h2 className="text-center text-base font-display font-black uppercase tracking-wider mb-4">
                     IDENTITAS PESERTA DIDIK
                   </h2>
 
@@ -1039,7 +1046,7 @@ export const ERaporTab: React.FC<Props> = ({
                     <tbody>
                       {[
                         ['1.', 'Nama Lengkap Peserta Didik', st.nama.toUpperCase()],
-                        ['2.', 'NIS / NISN', `${st.nipd || st.barcodeId || '-'} / ${st.nisn || '-'}`],
+                        ['2.', 'NIS / NISN', `${st.nis || st.nipd || st.barcodeId || '-'} / ${st.nisn || '-'}`],
                         ['3.', 'Tempat, Tanggal Lahir', `${st.tempatLahir || 'Jakarta'}, ${st.tanggalLahir || '-'}`],
                         ['4.', 'Jenis Kelamin', st.jenisKelamin === 'P' ? 'Perempuan' : 'Laki-laki'],
                         ['5.', 'Agama', st.agama || 'Islam'],
@@ -1063,18 +1070,21 @@ export const ERaporTab: React.FC<Props> = ({
                         ['', 'c. Alamat Wali', st.namaWali ? st.alamat || '-' : '-'],
                       ].map(([no, lbl, val], idx) => (
                         <tr key={idx}>
-                          <td className="py-1 w-8 font-bold align-top">{no}</td>
-                          <td className="py-1 w-56 font-bold align-top">{lbl}</td>
-                          <td className="py-1 w-4 font-bold align-top">{val !== '' ? ':' : ''}</td>
-                          <td className="py-1 font-semibold align-top">{val}</td>
+                          <td className="py-[2.5px] w-8 font-bold align-top">{no}</td>
+                          <td className="py-[2.5px] w-56 font-bold align-top">{lbl}</td>
+                          <td className="py-[2.5px] w-4 font-bold align-top">{val !== '' ? ':' : ''}</td>
+                          <td className="py-[2.5px] font-semibold align-top">{val}</td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
                 </div>
 
-                {/* Pas Foto 3x4 + TTD Kepala Sekolah */}
-                <div className="flex items-end justify-between px-6 pt-8 pb-2 text-xs">
+                {/* Pas Foto 3x4 + TTD Kepala Sekolah (jarak 4cm ke bawah setelah 11.c Alamat Wali) */}
+                <div
+                  style={{ marginTop: '4cm' }}
+                  className="flex items-end justify-between px-6 pb-2 text-xs print-avoid-break"
+                >
                   <div className="w-[28mm] h-[36mm] border-2 border-slate-900 overflow-hidden bg-white ml-12 shrink-0">
                     {isUsableRealPhotoUrl(st.fotoUrl) && !failedCoverPhotoIds[st.id] && (
                       <img
@@ -1235,10 +1245,10 @@ export const ERaporTab: React.FC<Props> = ({
                   <span className="font-bold text-slate-900">{bundle.student.kelas}</span>
                 </div>
                 <div className="flex">
-                  <span className="w-32 font-bold text-slate-700 shrink-0">NISN / ID Barcode</span>
+                  <span className="w-32 font-bold text-slate-700 shrink-0">NIS / NISN</span>
                   <span className="mr-2 font-bold">:</span>
                   <span className="font-mono font-bold text-slate-900">
-                    {bundle.student.nisn} / {bundle.student.barcodeId || bundle.student.nipd || '-'}
+                    {bundle.student.nis || bundle.student.nipd || bundle.student.barcodeId || '-'} / {bundle.student.nisn || '-'}
                   </span>
                 </div>
                 <div className="flex">
@@ -1474,8 +1484,8 @@ export const ERaporTab: React.FC<Props> = ({
                   </div>
                 </div>
 
-                {/* Tingkat Bawah: Kepala Sekolah Tengah Agak ke Bawah */}
-                <div className="text-center text-xs" style={{ marginTop: '24px' }}>
+                {/* Tingkat Bawah: Kepala Sekolah Tengah ke Bawah (+2cm dari baris tanda tangan atas) */}
+                <div className="text-center text-xs" style={{ marginTop: '2cm' }}>
                   <p className="font-medium text-slate-700">
                     Mengetahui,
                     <br />
@@ -1496,7 +1506,7 @@ export const ERaporTab: React.FC<Props> = ({
               <div className="mt-4 pt-2 border-t border-slate-300 text-[10px] text-slate-700 font-mono flex items-center justify-between">
                 <span>
                   {bundle.student.kelas} | {(bundle.student.nama || '').toUpperCase()} |{' '}
-                  {bundle.student.nisn || bundle.student.nipd || bundle.student.barcodeId || '-'}
+                  {bundle.student.nis || bundle.student.nipd || '-'} / {bundle.student.nisn || '-'}
                 </span>
                 <span className="font-bold">Halaman : 1</span>
               </div>

@@ -72,12 +72,12 @@ import {
   normalizeTkaMapelKey,
   getStoredAssessments,
   saveStoredAssessments,
+  runWithoutStorageSync,
   getActiveFilters,
   CLASSES_LIST,
 } from '../utils/storage';
 import {
   upsertTkaSubmissionAsync,
-  reconcileAndSyncLocalTkaSubmissions,
   findLiveStudentForRecord,
   savePeriodicTkaDraftToFirestore,
 } from '../utils/tkaFirestore';
@@ -87,8 +87,8 @@ import {
   buildCbtResultDocId,
   CBT_RESULTS_COLLECTION,
 } from '../utils/cbtResultFirestore';
+import { saveAssessmentToFirestore } from '../utils/assessmentFirestore';
 import { computeExamHotsStats, formatDurasiDetik } from '../utils/examRanking';
-import { syncAllLocalToCloud } from '../utils/cloudSync';
 import {
   StudentExamDraft,
   buildQuestionOrderSnapshot,
@@ -2213,42 +2213,22 @@ export const StudentDashboard: React.FC<Props> = ({
           }
         }
       }
-      saveStoredAssessments(assessKey, existing);
+      runWithoutStorageSync(() => saveStoredAssessments(assessKey, existing));
       assessKeyWritten = assessKey;
       assessPayloadWritten = existing;
     } catch (e) {
       console.warn('Sync assessment error:', e);
     }
 
-    // Kirim ke database Firestore (koleksi assessments + snapshot cloud penuh)
+    // Kirim ke dokumen terisolasi `assessments` (aman terhadap kuota & tenant-scoped)
     let cloudSaved = success;
     try {
-      const dbTasks: Promise<any>[] = [];
       if (assessKeyWritten && assessPayloadWritten) {
-        dbTasks.push(
-          setDoc(
-            doc(db, 'assessments', assessKeyWritten.replace(/\//g, '_')),
-            {
-              assessKey: assessKeyWritten,
-              data: assessPayloadWritten,
-              updatedAt: new Date().toISOString(),
-              updatedBy: currentStudent.nama || 'siswa',
-              serverTime: serverTimestamp(),
-            },
-            { merge: true }
-          )
+        await saveAssessmentToFirestore(
+          assessKeyWritten,
+          assessPayloadWritten,
+          currentStudent.nama || 'siswa'
         );
-      }
-      if (dbTasks.length > 0) {
-        await Promise.race([
-          Promise.allSettled(dbTasks),
-          new Promise<null>((resolve) => setTimeout(() => resolve(null), 5000)),
-        ]);
-      }
-      // Jalankan backup global ringan di latar belakang agar tidak memperlambat UI siswa
-      syncAllLocalToCloud(currentStudent.nama || 'siswa').catch(() => {});
-      if (finishedExam.category === 'tka') {
-        reconcileAndSyncLocalTkaSubmissions(students).catch(() => {});
       }
     } catch (dbErr) {
       console.warn('Immediate database flush warning:', dbErr);

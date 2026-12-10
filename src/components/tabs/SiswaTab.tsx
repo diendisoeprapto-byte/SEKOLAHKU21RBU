@@ -48,6 +48,7 @@ import {
 import { buildParentAttendanceWhatsAppLink } from '../../utils/attendanceNotifier';
 import {
   saveStudentsToFirestoreBatch,
+  upsertStudentsToFirestore,
   saveSingleStudentToFirestore,
   deleteStudentFromFirestore,
   deleteMultipleStudentsFromFirestore,
@@ -152,8 +153,10 @@ const SiswaTableRow = React.memo<SiswaTableRowProps>(
         </div>
       </td>
       <td className="p-3">
-        <div className="font-mono text-xs font-bold text-slate-700">NIK: {s.nik || '-'}</div>
-        <div className="font-mono text-[11px] text-slate-500">NISN: {s.nisn}</div>
+        <div className="font-mono text-xs font-bold text-slate-800">
+          NIS: {s.nis || s.nipd || '-'} • NISN: {s.nisn || '-'}
+        </div>
+        <div className="font-mono text-[11px] text-slate-500">NIK: {s.nik || '-'}</div>
       </td>
       <td className="p-3">
         <div className="font-bold text-slate-800">
@@ -329,6 +332,7 @@ export const SiswaTab: React.FC<Props> = ({
   const [newTempatLahir, setNewTempatLahir] = useState('Jakarta');
   const [newTanggalLahir, setNewTanggalLahir] = useState('2014-05-12');
   const [newNik, setNewNik] = useState('');
+  const [newNis, setNewNis] = useState('');
   const [newNisn, setNewNisn] = useState('');
   const [newAgama, setNewAgama] = useState<ReligionType>('Islam');
   const [newKebutuhanKhusus, setNewKebutuhanKhusus] = useState<string>('Tidak Ada (Reguler)');
@@ -502,6 +506,8 @@ export const SiswaTab: React.FC<Props> = ({
       const q = debouncedSearchQuery.toLowerCase().trim();
       return (
         s.nama.toLowerCase().includes(q) ||
+        (s.nis && s.nis.toLowerCase().includes(q)) ||
+        (s.nipd && s.nipd.toLowerCase().includes(q)) ||
         s.nisn.toLowerCase().includes(q) ||
         (s.nik && s.nik.toLowerCase().includes(q)) ||
         (s.noTelpOrtu && s.noTelpOrtu.toLowerCase().includes(q)) ||
@@ -720,7 +726,7 @@ export const SiswaTab: React.FC<Props> = ({
             id: docId,
             biodata: {
               nama: s.nama || a.nama || '-',
-              nis: s.barcodeId || '',
+              nis: s.nis || s.nipd || s.barcodeId || '',
               nisn: s.nisn || a.nisn || '',
               nik: s.nik || '',
               jenisKelamin: s.jenisKelamin === 'P' ? 'P' : 'L',
@@ -821,7 +827,14 @@ export const SiswaTab: React.FC<Props> = ({
 
     try {
       const defaultTargetClass = selectedFilterClass !== 'SEMUA' ? selectedFilterClass : activeClass;
-      const { newStudents, count, importedClasses } = await parseImportStudentsXLSX(
+      const {
+        affectedStudents,
+        mergedStudents,
+        count,
+        updatedCount,
+        insertedCount,
+        importedClasses,
+      } = await parseImportStudentsXLSX(
         file,
         students,
         defaultTargetClass,
@@ -834,29 +847,11 @@ export const SiswaTab: React.FC<Props> = ({
         return;
       }
 
-      setImportStatusMessage(`Menyimpan ${count} peserta didik secara permanen ke Firebase Firestore...`);
+      setImportStatusMessage(
+        `Menyinkronkan ${affectedStudents.length} murid (${updatedCount} ditimpa, ${insertedCount} baru) ke Firebase Firestore...`
+      );
 
-      // Merge: Update jika NISN sudah ada, atau tambahkan jika baru
-      const existingMap = new Map<string, Student>();
-      students.forEach((s) => {
-        const key = s.nisn ? s.nisn.trim() : s.id;
-        existingMap.set(key, s);
-      });
-
-      newStudents.forEach((ns) => {
-        const key = ns.nisn ? ns.nisn.trim() : ns.id;
-        const existing = existingMap.get(key);
-        if (existing) {
-          existingMap.set(key, { ...ns, id: existing.id, barcodeId: existing.barcodeId || ns.barcodeId });
-        } else {
-          existingMap.set(key, ns);
-        }
-      });
-
-      const mergedStudents = Array.from(existingMap.values());
-
-      // INSTRUKSI #2 & #3: Gunakan writeBatch ke Firestore dan AWAIT batch.commit() selesai sebelum notifikasi
-      await saveStudentsToFirestoreBatch(mergedStudents);
+      await upsertStudentsToFirestore(affectedStudents, mergedStudents, 'admin');
 
       // Perbarui state aplikasi tanpa memicu writeBatch ganda
       onSaveStudents(mergedStudents, true);
@@ -869,9 +864,9 @@ export const SiswaTab: React.FC<Props> = ({
         setSelectedFilterClass('SEMUA');
       }
 
-      const classLabel = importedClasses.length > 0 ? ` ke ${importedClasses.join(', ')}` : '';
+      const classLabel = importedClasses.length > 0 ? ` (${importedClasses.join(', ')})` : '';
       showToast(
-        `Berhasil mengimpor ${count} peserta didik${classLabel} ke database Firestore!`,
+        `Impor selesai: ${updatedCount} data murid diperbarui/ditimpa, ${insertedCount} murid baru ditambahkan, 0 duplikat${classLabel}.`,
         'success'
       );
     } catch (err: any) {
@@ -928,7 +923,11 @@ export const SiswaTab: React.FC<Props> = ({
 
   const handleAddStudent = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newNama || !newNisn) {
+    const trimmedNama = newNama.trim();
+    const trimmedNis = newNis.trim();
+    const trimmedNisn = newNisn.trim();
+    const trimmedNik = newNik.trim();
+    if (!trimmedNama || !trimmedNisn) {
       showToast('Harap lengkapi nama dan NISN siswa!', 'error');
       return;
     }
@@ -938,18 +937,20 @@ export const SiswaTab: React.FC<Props> = ({
     const barcodeId = `RBU21-${classCode}-${nextNum}`;
 
     const existingUsernames = new Set<string>(students.map((s) => s.username.toLowerCase()));
-    const finalUsername = newUser.trim() || generateAccountUsername(newNama, newNisn, existingUsernames);
+    const finalUsername = newUser.trim() || generateAccountUsername(trimmedNama, trimmedNis || trimmedNisn, existingUsernames);
     const finalPassword = newPass.trim() || '123';
 
     const newStudent: Student = {
       id: `std_${Date.now()}`,
       barcodeId,
-      nama: newNama,
+      nama: trimmedNama,
       jenisKelamin: newJk,
-      tempatLahir: newTempatLahir || 'Jakarta',
+      tempatLahir: newTempatLahir.trim() || 'Jakarta',
       tanggalLahir: newTanggalLahir || '2014-01-01',
-      nik: newNik || `317201${Date.now().toString().slice(-10)}`,
-      nisn: newNisn,
+      nik: trimmedNik || `317201${Date.now().toString().slice(-10)}`,
+      nis: trimmedNis,
+      nipd: trimmedNis,
+      nisn: trimmedNisn,
       kebutuhanKhusus:
         newLearningStatus === 'inklusi'
           ? isSiswaInklusi(newKebutuhanKhusus)
@@ -957,10 +958,10 @@ export const SiswaTab: React.FC<Props> = ({
             : 'Tunagrahita (Hambatan intelektual)'
           : 'Tidak Ada (Reguler)',
       learningStatus: newLearningStatus,
-      namaAyah: newNamaAyah || '-',
-      namaIbu: newNamaIbu || '-',
+      namaAyah: newNamaAyah.trim() || '-',
+      namaIbu: newNamaIbu.trim() || '-',
       noTelpOrtu: newNoTelpOrtu.trim(),
-      alamat: newAlamat || 'Jakarta Utara',
+      alamat: newAlamat.trim() || 'Jakarta Utara',
       agama: newAgama,
       kelas: activeClass,
       tahunPelajaran: activeYear,
@@ -974,9 +975,10 @@ export const SiswaTab: React.FC<Props> = ({
       await saveSingleStudentToFirestore(newStudent, updatedList);
       onSaveStudents(updatedList, true);
       void syncProfilePhotoToFaceId(newStudent);
-      showToast(`Peserta didik ${newNama} berhasil disimpan ke database Firestore! Akun: ${finalUsername}`, 'success');
+      showToast(`Peserta didik ${trimmedNama} berhasil disimpan ke database Firestore! Akun: ${finalUsername}`, 'success');
       setNewNama('');
       setNewNik('');
+      setNewNis('');
       setNewNisn('');
       setNewNamaAyah('');
       setNewNamaIbu('');
@@ -995,16 +997,26 @@ export const SiswaTab: React.FC<Props> = ({
     e.preventDefault();
     if (!editingStudent) return;
 
+    const trimmedNis = (editingStudent.nis || '').trim();
+    const normalizedStudent: Student = {
+      ...editingStudent,
+      nama: editingStudent.nama.trim(),
+      nis: trimmedNis,
+      nipd: trimmedNis || editingStudent.nipd || '',
+      nisn: (editingStudent.nisn || '').trim(),
+      nik: (editingStudent.nik || '').trim(),
+    };
+
     try {
-      const previousStudent = students.find((s) => s.id === editingStudent.id);
-      const photoChanged = previousStudent?.fotoUrl !== editingStudent.fotoUrl;
-      const updated = students.map((s) => (s.id === editingStudent.id ? editingStudent : s));
-      await saveSingleStudentToFirestore(editingStudent, updated);
+      const previousStudent = students.find((s) => s.id === normalizedStudent.id);
+      const photoChanged = previousStudent?.fotoUrl !== normalizedStudent.fotoUrl;
+      const updated = students.map((s) => (s.id === normalizedStudent.id ? normalizedStudent : s));
+      await saveSingleStudentToFirestore(normalizedStudent, updated);
       onSaveStudents(updated, true);
-      if (photoChanged || !faceProfiles[editingStudent.id]) {
-        void syncProfilePhotoToFaceId(editingStudent);
+      if (photoChanged || !faceProfiles[normalizedStudent.id]) {
+        void syncProfilePhotoToFaceId(normalizedStudent);
       }
-      showToast(`Data peserta didik ${editingStudent.nama} berhasil diperbarui di database!`, 'success');
+      showToast(`Data peserta didik ${normalizedStudent.nama} berhasil diperbarui di database!`, 'success');
       setEditingStudent(null);
     } catch (err: any) {
       showToast(`Gagal memperbarui data siswa: ${err?.message || 'Kendala jaringan'}`, 'error');
@@ -1267,6 +1279,18 @@ export const SiswaTab: React.FC<Props> = ({
                 onChange={(e) => setNewNik(e.target.value)}
                 maxLength={16}
                 placeholder="317201..."
+                className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-xs font-mono font-bold bg-white"
+              />
+            </div>
+
+            <div>
+              <label className="text-[11px] font-extrabold text-slate-600 block mb-1">NIS (Nomor Induk Murid)</label>
+              <input
+                type="text"
+                value={newNis}
+                onChange={(e) => setNewNis(e.target.value)}
+                maxLength={12}
+                placeholder="Contoh: 3339"
                 className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-xs font-mono font-bold bg-white"
               />
             </div>
@@ -1550,7 +1574,7 @@ export const SiswaTab: React.FC<Props> = ({
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Cari nama, NISN, NIK..."
+                placeholder="Cari nama, NIS, NISN, NIK..."
                 className="w-full pl-8 pr-7 py-1.5 text-xs rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-amber-500"
               />
               {searchQuery && (
@@ -1669,7 +1693,7 @@ export const SiswaTab: React.FC<Props> = ({
                     className="flex items-center gap-1 hover:text-rose-700 cursor-pointer uppercase font-extrabold"
                     title="Klik untuk mengurutkan berdasarkan NISN"
                   >
-                    <span>NIK & NISN</span>
+                    <span>NIS / NISN &amp; NIK</span>
                     {sortBy === 'nisn-asc' ? (
                       <ArrowUp className="w-3.5 h-3.5 text-rose-600" />
                     ) : sortBy === 'nisn-desc' ? (
@@ -2242,6 +2266,20 @@ export const SiswaTab: React.FC<Props> = ({
                 </div>
 
                 <div>
+                  <label className="font-bold text-slate-700 block mb-1">NIS (Nomor Induk Murid)</label>
+                  <input
+                    type="text"
+                    value={editingStudent.nis ?? editingStudent.nipd ?? ''}
+                    onChange={(e) =>
+                      setEditingStudent({ ...editingStudent, nis: e.target.value, nipd: e.target.value })
+                    }
+                    maxLength={12}
+                    placeholder="Contoh: 3339"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono font-bold"
+                  />
+                </div>
+
+                <div>
                   <label className="font-bold text-slate-700 block mb-1">NISN (10 Digit)</label>
                   <input
                     type="text"
@@ -2583,7 +2621,7 @@ export const SiswaTab: React.FC<Props> = ({
                 <div className="min-w-0 flex-1 space-y-1">
                   <div className="font-display font-black text-sm text-slate-900 truncate">{s.nama}</div>
                   <div className="text-xs text-slate-600 font-bold">
-                    NISN: <span className="font-mono">{s.nisn}</span>
+                    NIS / NISN: <span className="font-mono">{s.nis || s.nipd || '-'} / {s.nisn || '-'}</span>
                   </div>
                   <div className="text-xs text-slate-600">
                     Kelas: <strong>{s.kelas}</strong>

@@ -17,18 +17,18 @@ import {
   tenantDoc,
   resolveTenantNpsn,
   enqueueOutboxWrite,
-  isCurrentSessionReadOnly,
 } from './firebase';
 import { Teacher } from '../types';
 import { saveStoredTeachers } from './storage';
+import { sortTeachersByHierarchy } from './teacherSync';
 
 export const TEACHERS_COLLECTION = 'teachers';
 export const MAX_TEACHERS = 60;
 
+export { sortTeachersByHierarchy };
+
 export function sortTeachersAlphabetically(list: Teacher[]): Teacher[] {
-  return [...list].sort((a, b) =>
-    (a.nama || '').localeCompare(b.nama || '', 'id', { sensitivity: 'base' })
-  );
+  return sortTeachersByHierarchy(list);
 }
 
 export async function saveSingleTeacherToFirestore(
@@ -227,9 +227,6 @@ export function subscribeToTeachersCollection(
               });
               if (legacyList.length > 0) {
                 onUpdate(sortTeachersAlphabetically(legacyList));
-                if (!isCurrentSessionReadOnly()) {
-                  void saveTeachersToFirestoreBatch(legacyList).catch(() => {});
-                }
               } else {
                 onUpdate([]);
               }

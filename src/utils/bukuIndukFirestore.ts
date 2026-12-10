@@ -143,11 +143,17 @@ export function buildInitialBukuIndukFromStudent(
   existing?: Partial<BukuIndukRecord>
 ): BukuIndukRecord {
   const gradeNum = extractGradeNumber(student.kelas);
+  const resolvedNis =
+    (student.nis || '').trim() ||
+    (existing?.nis && existing.nis !== '-' ? existing.nis.trim() : '') ||
+    (student.nipd || '').trim() ||
+    (student.barcodeId || '').trim() ||
+    '-';
   return {
     id: student.id,
     studentId: student.id,
     npsn,
-    nis: existing?.nis || student.nipd || student.barcodeId || '-',
+    nis: resolvedNis,
     nisn: student.nisn || existing?.nisn || '-',
     nik: student.nik || existing?.nik || '-',
     nama: student.nama || existing?.nama || '-',

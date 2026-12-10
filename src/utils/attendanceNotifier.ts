@@ -1,6 +1,13 @@
 import { doc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
 import { Student } from '../types';
-import { db, guardReadOnlyFirestore, isCurrentSessionReadOnly } from './firebase';
+import {
+  db,
+  guardReadOnlyFirestore,
+  isCurrentSessionReadOnly,
+  isFirestoreQuotaPaused,
+  isQuotaExhaustedError,
+  markFirestoreQuotaPaused,
+} from './firebase';
 import { notifyStorageMutation, safeSetLocalStorage } from './storage';
 
 export type NotificationChannelMode = 'both' | 'telegram' | 'whatsapp' | 'log_only';
@@ -110,7 +117,7 @@ export const saveNotificationConfig = (
     console.warn('Gagal menyimpan pengaturan notifikasi di localStorage:', err);
   }
 
-  if (!options?.skipCloudWrite && !isCurrentSessionReadOnly()) {
+  if (!options?.skipCloudWrite && !isCurrentSessionReadOnly() && !isFirestoreQuotaPaused()) {
     setDoc(
       doc(db, NOTIF_FIRESTORE_COLLECTION, NOTIF_CONFIG_DOC),
       {
@@ -119,6 +126,7 @@ export const saveNotificationConfig = (
       },
       { merge: true }
     ).catch((err) => {
+      if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
       console.warn('Sync pengaturan notifikasi ke Firestore warning:', err);
     });
   }
@@ -170,7 +178,6 @@ export const saveNotificationLogs = (
   const trimmed = logs.slice(0, MAX_STORED_LOGS);
   try {
     safeSetLocalStorage(NOTIF_LOGS_STORAGE_KEY, JSON.stringify(trimmed));
-    notifyStorageMutation(NOTIF_LOGS_STORAGE_KEY);
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('sekolahku-notif-logs-updated'));
     }
@@ -178,7 +185,7 @@ export const saveNotificationLogs = (
     console.warn('Gagal menyimpan log notifikasi di localStorage:', err);
   }
 
-  if (!options?.skipCloudWrite && !isCurrentSessionReadOnly()) {
+  if (!options?.skipCloudWrite && !isCurrentSessionReadOnly() && !isFirestoreQuotaPaused()) {
     setDoc(
       doc(db, NOTIF_FIRESTORE_COLLECTION, NOTIF_LOGS_DOC),
       {
@@ -187,6 +194,7 @@ export const saveNotificationLogs = (
       },
       { merge: true }
     ).catch((err) => {
+      if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
       console.warn('Sync log notifikasi ke Firestore warning:', err);
     });
   }

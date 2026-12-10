@@ -17,7 +17,6 @@ import {
   tenantDoc,
   resolveTenantNpsn,
   enqueueOutboxWrite,
-  isCurrentSessionReadOnly,
   logFirestoreError,
   OperationType,
 } from './firebase';
@@ -76,6 +75,50 @@ export async function saveStudentsToFirestoreBatch(
     return true;
   } catch (error) {
     console.error('Gagal menyimpan batch siswa ke Firestore:', error);
+    throw error;
+  }
+}
+
+export async function upsertStudentsToFirestore(
+  affectedStudents: Student[],
+  mergedAllStudents: Student[],
+  _updatedBy: string = 'admin'
+): Promise<boolean> {
+  guardReadOnlyFirestore('Sinkronisasi Impor Data Siswa');
+  const npsn = resolveTenantNpsn();
+  try {
+    if (affectedStudents && affectedStudents.length > 0) {
+      const CHUNK_SIZE = 25;
+      const nowIso = new Date().toISOString();
+      for (let i = 0; i < affectedStudents.length; i += CHUNK_SIZE) {
+        const chunk = affectedStudents.slice(i, i + CHUNK_SIZE);
+        await Promise.all(
+          chunk.map((student, idx) => {
+            const studentId =
+              student.id ||
+              (student.nisn ? `std_${student.nisn.trim()}` : `std_${Date.now()}_${i}_${idx}`);
+            const docRef = tenantDoc(STUDENTS_COLLECTION, studentId, npsn);
+            return setDoc(
+              docRef,
+              {
+                ...student,
+                id: studentId,
+                updatedAt: nowIso,
+                serverTime: serverTimestamp(),
+              },
+              { merge: true }
+            );
+          })
+        );
+      }
+    }
+
+    const sorted = sortStudentsAlphabetically(mergedAllStudents || []);
+    localStorage.setItem('sekolahku_students_seeded', 'true');
+    saveStoredStudents(sorted);
+    return true;
+  } catch (error) {
+    console.error('Gagal melakukan upsert siswa ke Firestore:', error);
     throw error;
   }
 }
@@ -308,9 +351,6 @@ export function subscribeToStudentsCollection(
               if (legacyList.length > 0) {
                 const sorted = sortStudentsAlphabetically(legacyList);
                 onUpdate(sorted);
-                if (!isCurrentSessionReadOnly()) {
-                  void saveStudentsToFirestoreBatch(sorted).catch(() => {});
-                }
               } else {
                 onUpdate([]);
               }

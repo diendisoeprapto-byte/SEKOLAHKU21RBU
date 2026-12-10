@@ -66,7 +66,7 @@ import {
   Legend,
 } from 'recharts';
 import { Student, TKACpTp, TKAQuestion, TKAJenis, ActiveUser, Teacher, SchoolProfile, TkaSessionScheduleConfig, TkaSessionsDateDoc, canAccessSettingTka, isSiswaInklusi, isAbkExcludedFromTka, BenarSalahItem, MenjodohkanData, isReadOnlyRole } from '../../types';
-import { guardReadOnlyFirestore } from '../../utils/firebase';
+import { guardReadOnlyFirestore, isFirestoreQuotaPaused } from '../../utils/firebase';
 import { TKA_JENIS_LIST, TKA_MAPEL_LIST } from '../../data/defaultData';
 import {
   AttendanceRecordItem,
@@ -90,6 +90,7 @@ import {
   deleteSingleTkaSubmissionFromStorage,
   getStoredExamResultsResetMeta,
   notifyStorageMutation,
+  runWithoutStorageSync,
   TKASubmissionItem,
   TKAMapelScoreKey,
   normalizeTkaMapelKey,
@@ -111,9 +112,7 @@ import {
 import {
   collectPersistentLocalBackup,
   pushAllDataToCloud,
-  syncAllLocalToCloud,
   reconcileTkaFromCloudBackup,
-  scheduleRealtimeModuleSync,
 } from '../../utils/cloudSync';
 import {
   exportQuestionsToWord,
@@ -593,12 +592,16 @@ export const TKATabs: React.FC<Props> = ({
       const candidateSubs = recoveredItems.length > 0 ? mergedSubmissions : existingSubs;
       const aligned = alignTkaSubmissionsWithStudents(candidateSubs, students);
       if (recoveredItems.length > 0 || aligned.hasChanges) {
-        saveStoredTKASubmissions(aligned.alignedSubmissions);
+        runWithoutStorageSync(() => {
+          saveStoredTKASubmissions(aligned.alignedSubmissions);
+        });
         setTkaSubmissions(aligned.alignedSubmissions);
-        if (recoveredItems.length > 0) {
+        const canWriteCloud =
+          activeUser?.role !== 'siswa' &&
+          !isReadOnlyRole(activeUser?.role) &&
+          !isFirestoreQuotaPaused();
+        if (canWriteCloud && recoveredItems.length > 0) {
           reconcileAndSyncLocalTkaSubmissions(students).catch(() => {});
-        } else {
-          syncTkaSubmissionsWithLiveStudents(students).catch(() => {});
         }
       } else {
         setTkaSubmissions(existingSubs);
@@ -607,7 +610,8 @@ export const TKATabs: React.FC<Props> = ({
       if (
         (activeViewType === 'analisis-tka' || activeViewType === 'hasil-tka') &&
         candidateSubs.length === 0 &&
-        !hasAutoReconciledTkaRef.current
+        !hasAutoReconciledTkaRef.current &&
+        !isFirestoreQuotaPaused()
       ) {
         hasAutoReconciledTkaRef.current = true;
         reconcileTkaFromCloudBackup()
@@ -619,7 +623,7 @@ export const TKATabs: React.FC<Props> = ({
           .catch(() => {});
       }
     }
-  }, [activeViewType, students]);
+  }, [activeViewType, students, activeUser?.role]);
 
   useEffect(() => {
     setDurPanelMinutes(getTKADurationMinutes(tkaDurations, durPanelPaket, durPanelMapel));
@@ -1652,20 +1656,17 @@ export const TKATabs: React.FC<Props> = ({
       });
 
       // Simpan ke storage lokal & Firestore setelah frame UI selesai dirender
-      const actorName = activeUser.name || 'admin';
       const snapshotToPersist = nextList;
       setTimeout(() => {
         skipNextSubmissionEventRef.current = true;
-        saveStoredTKASubmissions(snapshotToPersist);
+        runWithoutStorageSync(() => {
+          saveStoredTKASubmissions(snapshotToPersist);
+        });
         const cloudPromise =
           savedSubs.length === 1
             ? saveTkaSubmissionToFirestore(savedSubs[0])
             : saveTkaSubmissionsBatchToFirestore(savedSubs);
-        cloudPromise
-          .then(() => {
-            scheduleRealtimeModuleSync(actorName);
-          })
-          .catch(() => {});
+        cloudPromise.catch(() => {});
       }, 0);
     },
     [mergeManualSubmissionsIntoList, showToast, activeUser.name]

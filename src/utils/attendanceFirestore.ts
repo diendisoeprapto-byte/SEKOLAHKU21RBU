@@ -12,6 +12,9 @@ import {
   db,
   guardReadOnlyFirestore,
   isCurrentSessionReadOnly,
+  isFirestoreQuotaPaused,
+  isQuotaExhaustedError,
+  markFirestoreQuotaPaused,
   tenantCollection,
   tenantDoc,
   resolveTenantNpsn,
@@ -191,6 +194,7 @@ export function applyPendingAttendanceOverlay(
 
 async function commitAttendanceUpsertChunks(records: AttendanceRecordItem[]): Promise<boolean> {
   if (!records || records.length === 0) return true;
+  if (isFirestoreQuotaPaused()) return false;
   const CHUNK_SIZE = 350;
   const chunks: AttendanceRecordItem[][] = [];
   for (let i = 0; i < records.length; i += CHUNK_SIZE) {
@@ -201,6 +205,10 @@ async function commitAttendanceUpsertChunks(records: AttendanceRecordItem[]): Pr
   const nowIso = new Date().toISOString();
 
   for (let i = 0; i < chunks.length; i += 3) {
+    if (isFirestoreQuotaPaused()) {
+      allSucceeded = false;
+      break;
+    }
     const group = chunks.slice(i, i + 3);
     const results = await Promise.all(
       group.map(async (chunk) => {
@@ -221,6 +229,7 @@ async function commitAttendanceUpsertChunks(records: AttendanceRecordItem[]): Pr
         });
         const ok = await withAttendanceTimeout(
           batch.commit().then(() => true).catch((err) => {
+            if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
             console.warn('Attendance batch commit warning:', err);
             return false;
           }),
@@ -244,6 +253,7 @@ async function commitAttendanceUpsertChunks(records: AttendanceRecordItem[]): Pr
 
 async function commitAttendanceDeleteChunks(recordIds: string[]): Promise<boolean> {
   if (!recordIds || recordIds.length === 0) return true;
+  if (isFirestoreQuotaPaused()) return false;
   const uniqueIds = Array.from(new Set(recordIds.filter(Boolean)));
   const CHUNK_SIZE = 350;
   const chunks: string[][] = [];
@@ -253,6 +263,10 @@ async function commitAttendanceDeleteChunks(recordIds: string[]): Promise<boolea
 
   let allSucceeded = true;
   for (let i = 0; i < chunks.length; i += 3) {
+    if (isFirestoreQuotaPaused()) {
+      allSucceeded = false;
+      break;
+    }
     const group = chunks.slice(i, i + 3);
     const results = await Promise.all(
       group.map(async (chunk) => {
@@ -260,6 +274,7 @@ async function commitAttendanceDeleteChunks(recordIds: string[]): Promise<boolea
         chunk.forEach((id) => batch.delete(tenantDoc(ATTENDANCE_COLLECTION, id)));
         const ok = await withAttendanceTimeout(
           batch.commit().then(() => true).catch((err) => {
+            if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
             console.warn('Attendance batch delete warning:', err);
             return false;
           }),
@@ -377,7 +392,7 @@ export async function deleteAttendanceRecordsFromFirestore(
 
 let isFlushingAttendance = false;
 export async function flushPendingAttendanceToFirestore(): Promise<number> {
-  if (isCurrentSessionReadOnly() || isFlushingAttendance) return 0;
+  if (isCurrentSessionReadOnly() || isFlushingAttendance || isFirestoreQuotaPaused()) return 0;
   const upserts = Object.values(getPendingAttendanceUpsertsMap());
   const deletes = getPendingAttendanceDeleteIds();
   if (upserts.length === 0 && deletes.length === 0) return 0;
@@ -546,9 +561,6 @@ export function subscribeToAttendanceCollection(
               const overlaid = applyPendingAttendanceOverlay(legacyMap);
               saveStoredAttendance(overlaid);
               onUpdate(overlaid, { empty: Object.keys(overlaid).length === 0, fromCache: false });
-              if (!isCurrentSessionReadOnly() && legacyArr.length > 0) {
-                void commitAttendanceUpsertChunks(legacyArr).catch(() => {});
-              }
             })
             .catch(() => {});
           return;

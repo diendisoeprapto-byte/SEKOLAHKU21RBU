@@ -10,6 +10,9 @@ import {
   db,
   guardReadOnlyFirestore,
   isCurrentSessionReadOnly,
+  isFirestoreQuotaPaused,
+  isQuotaExhaustedError,
+  markFirestoreQuotaPaused,
   tenantDoc,
   resolveTenantNpsn,
   enqueueOutboxWrite,
@@ -141,6 +144,11 @@ export async function saveAssessmentToFirestore(
     updatedBy,
   };
 
+  if (isFirestoreQuotaPaused()) {
+    enqueueOutboxWrite(['schools', npsn, ASSESSMENTS_COLLECTION, docId], 'set', payload, true);
+    return false;
+  }
+
   const ok = await withAssessmentTimeout(
     setDoc(
       tenantDoc(ASSESSMENTS_COLLECTION, docId, npsn),
@@ -152,7 +160,11 @@ export async function saveAssessmentToFirestore(
     )
       .then(() => true)
       .catch((err) => {
-        console.warn('Simpan nilai asesmen ke Firestore warning:', err);
+        if (isQuotaExhaustedError(err)) {
+          markFirestoreQuotaPaused(err);
+        } else {
+          console.warn('Simpan nilai asesmen ke Firestore warning:', err);
+        }
         return false;
       }),
     ASSESSMENT_WRITE_TIMEOUT_MS,
@@ -266,7 +278,7 @@ export function subscribeToAssessmentDoc(
 
 let isFlushingAssessments = false;
 export async function flushPendingAssessmentsToFirestore(): Promise<number> {
-  if (isCurrentSessionReadOnly() || isFlushingAssessments) return 0;
+  if (isCurrentSessionReadOnly() || isFlushingAssessments || isFirestoreQuotaPaused()) return 0;
   const entries = Object.values(getPendingAssessmentsMap());
   if (entries.length === 0) return 0;
 
@@ -274,6 +286,7 @@ export async function flushPendingAssessmentsToFirestore(): Promise<number> {
   let count = 0;
   try {
     for (const entry of entries) {
+      if (isFirestoreQuotaPaused()) break;
       const ok = await saveAssessmentToFirestore(
         entry.assessKey,
         entry.data,

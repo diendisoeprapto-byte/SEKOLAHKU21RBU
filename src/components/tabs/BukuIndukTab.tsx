@@ -114,6 +114,7 @@ export const BukuIndukTab: React.FC<Props> = ({
         if (!debouncedSearch) return true;
         return (
           s.nama.toLowerCase().includes(debouncedSearch) ||
+          (s.nis || '').toLowerCase().includes(debouncedSearch) ||
           (s.nisn || '').toLowerCase().includes(debouncedSearch) ||
           (s.nipd || '').toLowerCase().includes(debouncedSearch) ||
           (s.nik || '').toLowerCase().includes(debouncedSearch) ||
@@ -509,7 +510,7 @@ export const BukuIndukTab: React.FC<Props> = ({
                         {(safePage - 1) * ROWS_PER_PAGE + idx + 1}. {st.nama}
                       </div>
                       <div className="text-[10.5px] font-mono text-slate-500 dark:text-slate-400 mt-0.5">
-                        {st.kelas} • NISN: {st.nisn || '-'}
+                        {st.kelas} • NIS/NISN: {st.nis || st.nipd || '-'} / {st.nisn || '-'}
                       </div>
                     </div>
                     <div className="shrink-0 text-right">
