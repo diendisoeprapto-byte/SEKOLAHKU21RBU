@@ -22,6 +22,13 @@ import {
 } from './pdfImageHelper';
 import { isUsableRealPhotoUrl } from './faceRecognition';
 import { LOGO_JAYA_RAYA_DEFAULT } from '../data/defaultData';
+import {
+  RaporWatermarkMode,
+  drawPdfCenteredWatermark,
+  getStoredRaporWatermarkMode,
+  loadWatermarkDataUrlForPdf,
+  resolveEffectiveWatermarkUrl,
+} from './raporWatermark';
 
 export const SCHOOL_IDENTITY_DEFAULTS = {
   namaSekolah: 'SDN RAWA BADAK UTARA 21',
@@ -125,14 +132,31 @@ export async function downloadRaporDepanPdf(params: {
   activeClass: string;
   paperSize: 'A4' | 'F4';
   customPrintDate?: string;
+  watermarkMode?: RaporWatermarkMode;
+  watermarkUrl?: string;
 }): Promise<string> {
-  const { students, profile, kepsek, activeClass, paperSize, customPrintDate } = params;
+  const {
+    students,
+    profile,
+    kepsek,
+    activeClass,
+    paperSize,
+    customPrintDate,
+    watermarkMode = getStoredRaporWatermarkMode(),
+    watermarkUrl,
+  } = params;
   if (students.length === 0) return '';
 
-  const [logoKemendikbud, logoSekolah, logoJayaRaya] = await Promise.all([
+  const effectiveWatermarkUrl = resolveEffectiveWatermarkUrl(
+    profile.logoSekolahUrl,
+    watermarkUrl
+  );
+
+  const [logoKemendikbud, logoSekolah, logoJayaRaya, watermarkDataUrl] = await Promise.all([
     loadImageDataUrlForPdf(profile.logoKemendikbudUrl),
     loadImageDataUrlForPdf(profile.logoSekolahUrl),
     loadImageDataUrlForPdf(LOGO_JAYA_RAYA_DEFAULT),
+    loadWatermarkDataUrlForPdf(effectiveWatermarkUrl, watermarkMode),
   ]);
 
   const studentPhotoMap = new Map<string, string>();
@@ -171,6 +195,7 @@ export async function downloadRaporDepanPdf(params: {
   students.forEach((student, stIdx) => {
     // LEMBAR 1: COVER
     if (stIdx > 0) docPdf.addPage(format, 'portrait');
+    drawPdfCenteredWatermark(docPdf, watermarkDataUrl, paperSize);
 
     // Logo 1 Kemendikbud / Jaya Raya sesuai pengaturan Logo 1 di profil sekolah
     const topLogo = logoKemendikbud || logoJayaRaya;
@@ -222,6 +247,7 @@ export async function downloadRaporDepanPdf(params: {
 
     // LEMBAR 2: IDENTITAS SEKOLAH
     docPdf.addPage(format, 'portrait');
+    drawPdfCenteredWatermark(docPdf, watermarkDataUrl, paperSize);
     docPdf.setFont('helvetica', 'bold');
     docPdf.setFontSize(13);
     docPdf.text('LAPORAN HASIL BELAJAR PESERTA DIDIK', pageW / 2, 26, { align: 'center' });
@@ -251,6 +277,7 @@ export async function downloadRaporDepanPdf(params: {
 
     // LEMBAR 3: IDENTITAS PESERTA DIDIK (17 BUTIR LENGKAP)
     docPdf.addPage(format, 'portrait');
+    drawPdfCenteredWatermark(docPdf, watermarkDataUrl, paperSize);
     docPdf.setFont('helvetica', 'bold');
     docPdf.setFontSize(13);
     docPdf.text('IDENTITAS PESERTA DIDIK', pageW / 2, 22, { align: 'center' });
@@ -317,6 +344,7 @@ export async function downloadRaporDepanPdf(params: {
 
     // LEMBAR 4: KETERANGAN PINDAH SEKOLAH (KELUAR)
     docPdf.addPage(format, 'portrait');
+    drawPdfCenteredWatermark(docPdf, watermarkDataUrl, paperSize);
     docPdf.setFont('helvetica', 'bold');
     docPdf.setFontSize(12);
     docPdf.text('KETERANGAN PINDAH SEKOLAH', pageW / 2, 24, { align: 'center' });
@@ -385,6 +413,8 @@ export async function downloadERaporNilaiPdf(params: {
   withKop?: boolean;
   kktpAmbang?: number;
   customPrintDate?: string;
+  watermarkMode?: RaporWatermarkMode;
+  watermarkUrl?: string;
 }): Promise<string> {
   const {
     bundles,
@@ -399,18 +429,31 @@ export async function downloadERaporNilaiPdf(params: {
     withKop = true,
     kktpAmbang = 76,
     customPrintDate,
+    watermarkMode = getStoredRaporWatermarkMode(),
+    watermarkUrl,
   } = params;
   if (bundles.length === 0) return '';
 
-  const [logoKemendikbud, logoSekolah] = withKop
-    ? await Promise.all([
-        loadImageDataUrlForPdf(profile.logoKemendikbudUrl),
-        loadImageDataUrlForPdf(profile.logoSekolahUrl),
-      ])
-    : [null, null];
+  const effectiveWatermarkUrl = resolveEffectiveWatermarkUrl(
+    profile.logoSekolahUrl,
+    watermarkUrl
+  );
+
+  const [logoKemendikbud, logoSekolah, watermarkDataUrl] = await Promise.all([
+    withKop ? loadImageDataUrlForPdf(profile.logoKemendikbudUrl) : Promise.resolve(null),
+    withKop ? loadImageDataUrlForPdf(profile.logoSekolahUrl) : Promise.resolve(null),
+    loadWatermarkDataUrlForPdf(effectiveWatermarkUrl, watermarkMode),
+  ]);
 
   const format = resolvePaperFormat(paperSize);
   const docPdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format });
+  const watermarkedPdfPages = new Set<number>();
+  const ensureCurrentPageWatermark = () => {
+    const pNo = docPdf.getNumberOfPages();
+    if (watermarkedPdfPages.has(pNo)) return;
+    watermarkedPdfPages.add(pNo);
+    drawPdfCenteredWatermark(docPdf, watermarkDataUrl, paperSize);
+  };
   const pageW = docPdf.internal.pageSize.getWidth();
   const pageH = docPdf.internal.pageSize.getHeight();
   const marginX = 14;
@@ -478,6 +521,7 @@ export async function downloadERaporNilaiPdf(params: {
 
   bundles.forEach((b, bIdx) => {
     if (bIdx > 0) docPdf.addPage(format, 'portrait');
+    ensureCurrentPageWatermark();
 
     let studentPageNo = 1;
     const registerCurrentPage = (): number => {
@@ -669,6 +713,9 @@ export async function downloadERaporNilaiPdf(params: {
         sub.score > 0 ? sub.score : '-',
         sub.cap,
       ]),
+      willDrawPage: () => {
+        ensureCurrentPageWatermark();
+      },
       didDrawPage: (data) => {
         if (data.pageNumber > maxHandledTablePage) {
           maxHandledTablePage = data.pageNumber;
@@ -684,6 +731,7 @@ export async function downloadERaporNilaiPdf(params: {
     const ensureSpace = (neededH: number) => {
       if (y + neededH > maxContentY) {
         docPdf.addPage(format, 'portrait');
+        ensureCurrentPageWatermark();
         studentPageNo += 1;
         registerCurrentPage();
         drawContinuationHeader(b.student);

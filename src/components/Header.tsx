@@ -113,14 +113,19 @@ export const Header: React.FC<Props> = ({
     ) {
       return false;
     }
-    // Tata Usaha & Tendik
+    // Tata Usaha & Tendik (kecuali jika memiliki tugas tambahan wali kelas)
     if (
-      detailLower.includes('tata usaha') ||
-      /\btu\b/.test(detailLower) ||
-      detailLower.includes('pustakawan') ||
-      detailLower.includes('penjaga') ||
-      detailLower.includes('kebersihan') ||
-      usernameLower.includes('tatausaha')
+      !activeUser.tugasTambahanKelas &&
+      (detailLower.includes('tata usaha') ||
+        /\btu\b/.test(detailLower) ||
+        detailLower.includes('operator') ||
+        detailLower.includes('administrasi') ||
+        detailLower.includes('pustakawan') ||
+        detailLower.includes('penjaga') ||
+        detailLower.includes('kebersihan') ||
+        detailLower.includes('keamanan') ||
+        detailLower.includes('satpam') ||
+        usernameLower.includes('tatausaha'))
     ) {
       return false;
     }
@@ -202,7 +207,7 @@ export const Header: React.FC<Props> = ({
                       onOpenChangelog();
                     }}
                     className="bg-white/15 hover:bg-white/25 text-white border border-white/30 text-[10px] font-mono font-bold px-2 py-0.5 rounded-full inline-flex items-center gap-1 transition cursor-pointer"
-                    title={`Lihat Catatan Pembaruan ${APP_VERSION} (${APP_VERSION_CODENAME})`}
+                    title={`Catatan Evolusi SERBU 21 — Versi ${APP_VERSION.replace(/^v/i, '')} • ${APP_VERSION_CODENAME}`}
                   >
                     <Info className="w-3 h-3 text-yellow-300" />
                     <span>{APP_VERSION}</span>

@@ -1,6 +1,12 @@
 import * as XLSX from 'xlsx';
 import { Student, Teacher } from '../types';
 import { getLocalTodayStr } from './dateUtils';
+import {
+  cleanNomorKepegawaian,
+  getTeacherTmtRaw,
+  normalizeTmtToIso,
+  sortByJabatanHierarchy,
+} from './teacherSync';
 
 /**
  * Otomatis menghasilkan username login unik berbasis nama lengkap
@@ -770,7 +776,9 @@ export const parseImportTeachersXLSX = (
           if (!rawNama || !String(rawNama).trim()) return;
 
           const nama = String(rawNama).trim();
-          const nip = String(row['NIP'] || row['nip'] || '-').trim();
+          const rawNip = String(row['NIP / NI PPPK'] || row['NIP'] || row['nip'] || '-').trim();
+          const cleanedNip = cleanNomorKepegawaian(rawNip);
+          const nip = cleanedNip || (rawNip && rawNip !== '-' ? rawNip : '-');
 
           const rawStatus = String(row['Status Pegawai'] || row['statusPegawai'] || 'PNS').trim();
           const validStatus = ['PNS', 'PPPK', 'KKI', 'Honor'];
@@ -778,7 +786,14 @@ export const parseImportTeachersXLSX = (
 
           const tempatLahir = String(row['Tempat Lahir'] || row['tempatLahir'] || 'Jakarta').trim();
           const tanggalLahir = String(row['Tanggal Lahir'] || row['tanggalLahir'] || '1985-01-01').trim();
-          const tmtPertama = String(row['TMT Pertama'] || row['tmtPertama'] || '2010-01-01').trim();
+          const rawTmt =
+            row['TMT'] ??
+            row['tmt'] ??
+            row['TMT Pertama'] ??
+            row['tmtPertama'] ??
+            row['TMT (YYYY-MM-DD / DD-MM-YYYY)'] ??
+            '';
+          const normalizedTmt = normalizeTmtToIso(rawTmt);
 
           const rawNikah = String(row['Status Pernikahan'] || row['statusPernikahan'] || 'Menikah').trim();
           const validNikah = ['Menikah', 'Belum Menikah', 'Janda', 'Duda'];
@@ -823,7 +838,8 @@ export const parseImportTeachersXLSX = (
             nip,
             tempatLahir,
             tanggalLahir,
-            tmtPertama,
+            tmtPertama: normalizedTmt,
+            tmt: normalizedTmt,
             statusPernikahan,
             penugasan,
             tugasTambahanKelas,
@@ -928,7 +944,7 @@ export const downloadTemplateTeachersXLSX = () => {
       'NIP': '197710102017082001',
       'Tempat Lahir': 'Jakarta',
       'Tanggal Lahir': '1977-10-10',
-      'TMT Pertama': '2000-01-01',
+      'TMT': '2000-01-01',
       'Status Pernikahan': 'Menikah',
       'Penugasan': 'Kepala Sekolah',
       'Tugas Tambahan (Wali Kelas)': '',
@@ -941,10 +957,36 @@ export const downloadTemplateTeachersXLSX = () => {
       'NIP': '198205152008011006',
       'Tempat Lahir': 'Jakarta',
       'Tanggal Lahir': '1982-05-15',
-      'TMT Pertama': '2008-01-01',
+      'TMT': '2008-01-01',
       'Status Pernikahan': 'Menikah',
       'Penugasan': 'Wakil Kepala Sekolah',
       'Tugas Tambahan (Wali Kelas)': 'Kelas 6A',
+      'Username (Opsional, Otomatis)': '',
+      'Password (Opsional, Default 123)': '',
+    },
+    {
+      'Nama Lengkap & Gelar': 'Rina Wulandari, S.Pd.',
+      'Status Pegawai': 'PNS',
+      'NIP': '198607112011012004',
+      'Tempat Lahir': 'Jakarta',
+      'Tanggal Lahir': '1986-07-11',
+      'TMT': '01-03-2019',
+      'Status Pernikahan': 'Menikah',
+      'Penugasan': 'Bendahara Keuangan',
+      'Tugas Tambahan (Wali Kelas)': 'Kelas 5B',
+      'Username (Opsional, Otomatis)': '',
+      'Password (Opsional, Default 123)': '',
+    },
+    {
+      'Nama Lengkap & Gelar': 'Agus Prasetyo, S.Pd.',
+      'Status Pegawai': 'PPPK',
+      'NIP': '199104182022211009',
+      'Tempat Lahir': 'Jakarta',
+      'Tanggal Lahir': '1991-04-18',
+      'TMT': '2022-01-01',
+      'Status Pernikahan': 'Menikah',
+      'Penugasan': 'Bendahara Barang',
+      'Tugas Tambahan (Wali Kelas)': '',
       'Username (Opsional, Otomatis)': '',
       'Password (Opsional, Default 123)': '',
     },
@@ -954,7 +996,7 @@ export const downloadTemplateTeachersXLSX = () => {
       'NIP': '198504122010012008',
       'Tempat Lahir': 'Jakarta',
       'Tanggal Lahir': '1985-04-12',
-      'TMT Pertama': '2010-01-01',
+      'TMT': '2010-01-01',
       'Status Pernikahan': 'Menikah',
       'Penugasan': 'Kelas 6A',
       'Tugas Tambahan (Wali Kelas)': '',
@@ -967,7 +1009,7 @@ export const downloadTemplateTeachersXLSX = () => {
       'NIP': '199003252022211007',
       'Tempat Lahir': 'Bogor',
       'Tanggal Lahir': '1990-03-25',
-      'TMT Pertama': '2022-02-01',
+      'TMT': '2022-02-01',
       'Status Pernikahan': 'Menikah',
       'Penugasan': 'Guru PAIBP',
       'Tugas Tambahan (Wali Kelas)': 'Kelas 6B',
@@ -975,14 +1017,14 @@ export const downloadTemplateTeachersXLSX = () => {
       'Password (Opsional, Default 123)': '',
     },
     {
-      'Nama Lengkap & Gelar': 'Nurul Hidayati, S.I.Pust.',
+      'Nama Lengkap & Gelar': 'Fajar Hidayat, S.Kom.',
       'Status Pegawai': 'KKI',
       'NIP': '202108151234',
       'Tempat Lahir': 'Jakarta',
       'Tanggal Lahir': '1995-08-15',
-      'TMT Pertama': '2021-08-01',
+      'TMT': '2021-08-01',
       'Status Pernikahan': 'Belum Menikah',
-      'Penugasan': 'Pustakawan',
+      'Penugasan': 'Operator Sekolah',
       'Tugas Tambahan (Wali Kelas)': '',
       'Username (Opsional, Otomatis)': '',
       'Password (Opsional, Default 123)': '',
@@ -996,25 +1038,30 @@ export const downloadTemplateTeachersXLSX = () => {
 };
 
 export const exportTeachersToXLSX = (teachers: Teacher[]) => {
-  const data = teachers.map((t, idx) => ({
-    'No': idx + 1,
-    'Nama Guru': t.nama,
-    'Status Pegawai': t.statusPegawai,
-    'NIP': t.nip,
-    'Tempat Lahir': t.tempatLahir,
-    'Tanggal Lahir': t.tanggalLahir,
-    'TMT Pertama': t.tmtPertama,
-    'Status Pernikahan': t.statusPernikahan,
-    'Penugasan': t.penugasan,
-    'Tugas Tambahan (Wali Kelas)': t.tugasTambahanKelas || '-',
-    'Username': t.username,
-    'Password': t.password,
-  }));
+  const ordered = sortByJabatanHierarchy(teachers);
+  const data = ordered.map((t, idx) => {
+    const cleanNip = cleanNomorKepegawaian(t.nip);
+    const tmtIso = normalizeTmtToIso(getTeacherTmtRaw(t));
+    return {
+      'No': idx + 1,
+      'Nama Guru': t.nama,
+      'Status Pegawai': t.statusPegawai,
+      'NIP': cleanNip || t.nip || '-',
+      'Tempat Lahir': t.tempatLahir,
+      'Tanggal Lahir': t.tanggalLahir,
+      'TMT': tmtIso || '-',
+      'Status Pernikahan': t.statusPernikahan,
+      'Penugasan': t.penugasan,
+      'Tugas Tambahan (Wali Kelas)': t.tugasTambahanKelas || '-',
+      'Username': t.username,
+      'Password': t.password,
+    };
+  });
 
   const ws = XLSX.utils.json_to_sheet(data);
   const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, 'Data Guru');
-  XLSX.writeFile(wb, `Data_Guru_SERBU_21_${getLocalTodayStr()}.xlsx`);
+  XLSX.utils.book_append_sheet(wb, ws, 'Data Guru & DUK');
+  XLSX.writeFile(wb, `Data_Guru_DUK_SERBU_21_${getLocalTodayStr()}.xlsx`);
 };
 
 export const exportMonthlyMatrixToXLSX = (

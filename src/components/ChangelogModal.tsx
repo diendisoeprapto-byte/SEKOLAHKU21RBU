@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { X, Sparkles, CheckCircle2, History, Compass, Map } from 'lucide-react';
+import { X, Sparkles, CheckCircle2, History, Compass, Map, Info, ShieldCheck, Building2 } from 'lucide-react';
 import {
   APP_VERSION,
+  APP_VERSION_FOOTER_TEXT,
   RELEASE_DATE,
   CHANGELOG_DATA,
   SERBU_VERSION_ROADMAP,
@@ -15,7 +16,7 @@ interface ChangelogModalProps {
 }
 
 export const ChangelogModal: React.FC<ChangelogModalProps> = ({ isOpen, onClose }) => {
-  const [activeTab, setActiveTab] = useState<'changelog' | 'roadmap'>('changelog');
+  const [activeTab, setActiveTab] = useState<'changelog' | 'roadmap' | 'about'>('changelog');
 
   // Dukungan penutupan modal dengan tombol Esc
   useEffect(() => {
@@ -65,13 +66,14 @@ export const ChangelogModal: React.FC<ChangelogModalProps> = ({ isOpen, onClose 
             </div>
             <div>
               <h3 id="changelog-modal-title" className="font-display font-black text-base sm:text-lg leading-tight">
-                Catatan Pembaruan &amp; Peta 26 Versi — SERBU 21
+                Catatan Evolusi SERBU 21 — {APP_VERSION_FOOTER_TEXT}
               </h3>
-              <div className="flex flex-wrap items-center gap-2 mt-0.5">
-                <p className="text-xs text-rose-100">
-                  Versi Aktif <span className="font-mono font-bold">{APP_VERSION}</span> • Rilis {RELEASE_DATE}
-                </p>
-                <span className="px-2 py-0.5 rounded-full bg-white/20 border border-white/30 text-[10px] font-bold text-white tracking-wide inline-flex items-center gap-1">
+              <div className="flex flex-wrap items-center gap-2 mt-0.5 text-xs text-rose-100">
+                <span>
+                  Versi Aktif <span className="font-mono font-bold tabular-nums">{APP_VERSION}</span> • Rilis {RELEASE_DATE}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span className="inline-flex items-center gap-1 font-semibold text-amber-100">
                   <Compass className="w-3 h-3 text-amber-200" />
                   <span>{getGenerationBadgeLabel(APP_VERSION)}</span>
                 </span>
@@ -82,7 +84,7 @@ export const ChangelogModal: React.FC<ChangelogModalProps> = ({ isOpen, onClose 
             type="button"
             onClick={onClose}
             className="p-2 rounded-xl bg-white/15 hover:bg-white/25 text-white cursor-pointer transition focus:outline-none focus:ring-2 focus:ring-white/50"
-            aria-label="Tutup modal catatan pembaruan"
+            aria-label="Tutup modal catatan evolusi"
             title="Tutup (Esc)"
           >
             <X className="w-5 h-5" />
@@ -90,23 +92,35 @@ export const ChangelogModal: React.FC<ChangelogModalProps> = ({ isOpen, onClose 
         </div>
 
         {/* Modal Tab Bar */}
-        <div className="px-5 sm:px-6 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center gap-2 shrink-0">
+        <div className="px-5 sm:px-6 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={() => setActiveTab('changelog')}
-            className={`px-3.5 py-1.5 rounded-xl text-xs font-display font-extrabold flex items-center gap-1.5 transition cursor-pointer ${
+            className={`px-3.5 py-1.5 rounded-xl text-xs font-display font-extrabold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
               activeTab === 'changelog'
                 ? 'bg-slate-900 text-white shadow-xs'
                 : 'bg-white text-slate-600 border border-slate-200 hover:text-slate-900'
             }`}
           >
             <History className="w-3.5 h-3.5" />
-            <span>Riwayat Pembaruan</span>
+            <span>Catatan Evolusi</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('about')}
+            className={`px-3.5 py-1.5 rounded-xl text-xs font-display font-extrabold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+              activeTab === 'about'
+                ? 'bg-slate-900 text-white shadow-xs'
+                : 'bg-white text-slate-600 border border-slate-200 hover:text-slate-900'
+            }`}
+          >
+            <Info className="w-3.5 h-3.5" />
+            <span>Tentang Aplikasi</span>
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('roadmap')}
-            className={`px-3.5 py-1.5 rounded-xl text-xs font-display font-extrabold flex items-center gap-1.5 transition cursor-pointer ${
+            className={`px-3.5 py-1.5 rounded-xl text-xs font-display font-extrabold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
               activeTab === 'roadmap'
                 ? 'bg-slate-900 text-white shadow-xs'
                 : 'bg-white text-slate-600 border border-slate-200 hover:text-slate-900'
@@ -236,6 +250,62 @@ export const ChangelogModal: React.FC<ChangelogModalProps> = ({ isOpen, onClose 
                   </React.Fragment>
                 );
               })}
+            </div>
+          </div>
+        ) : activeTab === 'about' ? (
+          <div className="p-5 sm:p-7 overflow-y-auto space-y-5">
+            <div className="p-5 rounded-2xl border border-slate-200 bg-slate-50/70 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 pb-4">
+                <div className="space-y-1">
+                  <div className="text-xs font-semibold text-rose-700">
+                    Identitas Resmi Aplikasi Sekolah
+                  </div>
+                  <h4 className="font-display font-black text-lg text-slate-900">
+                    SERBU 21 — {APP_VERSION_FOOTER_TEXT}
+                  </h4>
+                  <p className="text-xs text-slate-600">
+                    Sistem Edukasi, Rapor, dan Basis Data Utama 21
+                  </p>
+                </div>
+                <div className="text-left sm:text-right text-xs text-slate-600 space-y-0.5 shrink-0">
+                  <div className="font-bold text-slate-900 inline-flex items-center gap-1.5">
+                    <Building2 className="w-3.5 h-3.5 text-rose-600" />
+                    <span>SDN Rawa Badak Utara 21</span>
+                  </div>
+                  <div className="font-mono tabular-nums text-slate-500">
+                    NPSN 20100673 · Rilis {RELEASE_DATE}
+                  </div>
+                </div>
+              </div>
+
+              <div className="space-y-2.5">
+                <h5 className="font-display font-extrabold text-xs text-slate-800">
+                  5 Pilar Pembaruan Utama {APP_VERSION_FOOTER_TEXT}
+                </h5>
+                <ul className="space-y-2">
+                  {(CHANGELOG_DATA[0]?.highlights || []).map((hl, idx) => (
+                    <li
+                      key={idx}
+                      className="flex items-start gap-2 text-xs sm:text-sm text-slate-700 leading-relaxed"
+                    >
+                      <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600" />
+                      <span>{hl}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+
+            <div className="p-4 rounded-2xl border border-emerald-200 bg-emerald-50/70 flex items-start gap-3">
+              <ShieldCheck className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
+              <div className="space-y-1 text-xs text-emerald-900 leading-relaxed">
+                <div className="font-display font-extrabold">
+                  Jaminan Keamanan Data Upgrade (Migration-Safe)
+                </div>
+                <p>
+                  Pembaruan ke <strong>{APP_VERSION_FOOTER_TEXT}</strong> menjaga seluruh data sekolah, biodata siswa &amp; PTK, nilai rapor, absensi, dan berkas tersimpan di penyimpanan lokal serta jalur Cloud Firestore <span className="font-mono">schools/20100673/...</span> tetap utuh tanpa reset.
+                </p>
+              </div>
             </div>
           </div>
         ) : (

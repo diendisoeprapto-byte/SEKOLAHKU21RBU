@@ -61,7 +61,7 @@ import {
   isKepalaSekolahUser,
 } from '../types';
 import { isEndiSoepraptoUser } from '../utils/sarahAttachments';
-import { APP_VERSION_FOOTER_TEXT } from '../utils/appVersion';
+import { APP_VERSION, APP_VERSION_FOOTER_TEXT } from '../utils/appVersion';
 
 export const canAccessLearningAdmin = (user: ActiveUser, profile?: SchoolProfile): boolean => {
   if (user.role === 'siswa') return false;
@@ -735,7 +735,7 @@ export const Sidebar: React.FC<Props> = ({
                       <span>Data Siswa</span>
                     </button>
                   )}
-                  {(!searchQuery || 'scan absensi barcode wajah kamera face id'.includes(searchQuery)) && (
+                  {(!searchQuery || 'scan absensi barcode wajah kamera face id jadwal jam masuk sesi pagi siang'.includes(searchQuery.toLowerCase())) && (
                     <button
                       onClick={() => onSelectTab('absensi')}
                       className={`w-full px-3 py-2 rounded-xl font-display font-extrabold text-xs flex items-center gap-2.5 text-left transition ${
@@ -1372,7 +1372,7 @@ export const Sidebar: React.FC<Props> = ({
               </button>
               {(openGroups.group5 || Boolean(searchQuery)) && (
                 <div className="p-2 space-y-1 bg-white/80 border-t border-slate-200">
-                  {(!searchQuery || 'backup logo restore kemendikbud monas pemulihan data hapus riwayat tka cbt'.includes(searchQuery)) && (
+                  {(!searchQuery || 'backup logo restore kemendikbud monas pemulihan data hapus riwayat tka cbt jadwal jam masuk sesi pagi siang'.includes(searchQuery.toLowerCase())) && (
                     <button
                       onClick={() => onSelectTab('backup')}
                       className={`w-full px-3 py-2 rounded-xl font-display font-extrabold text-xs flex items-center gap-2.5 text-left transition ${
@@ -1431,6 +1431,16 @@ export const Sidebar: React.FC<Props> = ({
                     >
                       <ShieldAlert className={`w-4 h-4 shrink-0 ${activeTab === 'super-access-endi' ? 'text-amber-300' : 'text-indigo-600'}`} />
                       <span className="leading-snug">Pengaturan Sistem &amp; Cadangan Admin (Khusus Endi Soeprapto)</span>
+                    </button>
+                  )}
+                  {onOpenChangelog && (!searchQuery || 'tentang aplikasi versi evolusi info harimau tangguh serbu 21'.includes(searchQuery.toLowerCase())) && (
+                    <button
+                      type="button"
+                      onClick={onOpenChangelog}
+                      className="w-full px-3 py-2 rounded-xl font-display font-extrabold text-xs flex items-center gap-2.5 text-left transition text-slate-700 hover:bg-rose-50 hover:text-rose-700 cursor-pointer"
+                    >
+                      <Info className="w-4 h-4 text-rose-600 shrink-0" />
+                      <span>Tentang Aplikasi ({APP_VERSION})</span>
                     </button>
                   )}
                 </div>

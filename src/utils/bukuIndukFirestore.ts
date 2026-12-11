@@ -20,6 +20,13 @@ import { getEffectiveSubjectGrade } from './finalGradeFirestore';
 import { isDateInSemester } from './semesterUtils';
 import { formatNipLabel } from './teacherSync';
 import { isReligionSubject, matchesStudentReligion } from './religionUtils';
+import {
+  RaporWatermarkMode,
+  drawPdfCenteredWatermark,
+  getStoredRaporWatermarkMode,
+  loadWatermarkDataUrlForPdf,
+  resolveEffectiveWatermarkUrl,
+} from './raporWatermark';
 
 export interface BukuIndukMutationInfo {
   sekolahAsal: string;
@@ -494,14 +501,38 @@ export function exportBukuIndukExcel(
   XLSX.writeFile(wb, fileName);
 }
 
-export function downloadBukuIndukPdf(params: {
+export async function downloadBukuIndukPdf(params: {
   records: BukuIndukRecord[];
   profile: SchoolProfile;
   paperSize: 'A4' | 'F4';
-}): void {
-  const { records, profile, paperSize } = params;
+  watermarkMode?: RaporWatermarkMode;
+  watermarkUrl?: string;
+}): Promise<void> {
+  const {
+    records,
+    profile,
+    paperSize,
+    watermarkMode = getStoredRaporWatermarkMode(),
+    watermarkUrl,
+  } = params;
+  const effectiveWatermarkUrl = resolveEffectiveWatermarkUrl(
+    profile.logoSekolahUrl,
+    watermarkUrl
+  );
+  const watermarkDataUrl = await loadWatermarkDataUrlForPdf(
+    effectiveWatermarkUrl,
+    watermarkMode
+  );
+
   const format: [number, number] = paperSize === 'F4' ? [215, 330] : [210, 297];
   const docPdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format });
+  const watermarkedPdfPages = new Set<number>();
+  const ensureCurrentPageWatermark = () => {
+    const pNo = docPdf.getNumberOfPages();
+    if (watermarkedPdfPages.has(pNo)) return;
+    watermarkedPdfPages.add(pNo);
+    drawPdfCenteredWatermark(docPdf, watermarkDataUrl, paperSize);
+  };
 
   const kepsekName = profile.kepalaSekolah?.nama || 'Darti Isyanti, M.Pd';
   const kepsekNip = profile.kepalaSekolah?.nip || '197710102017082001';
@@ -513,6 +544,7 @@ export function downloadBukuIndukPdf(params: {
 
   records.forEach((rec, idx) => {
     if (idx > 0) docPdf.addPage(format, 'portrait');
+    ensureCurrentPageWatermark();
     const pageW = docPdf.internal.pageSize.getWidth();
 
     // Header Kop B&W Formal
@@ -546,6 +578,9 @@ export function downloadBukuIndukPdf(params: {
       styles: { fontSize: 8, textColor: [15, 23, 42], lineColor: [30, 41, 59], lineWidth: 0.2, cellPadding: 1.8 },
       headStyles: { fillColor: [241, 245, 249], textColor: [15, 23, 42], fontStyle: 'bold' },
       head: [['BAGIAN A — IDENTITAS INDUK, MUTASI MASUK & KELULUSAN', 'KETERANGAN']],
+      willDrawPage: () => {
+        ensureCurrentPageWatermark();
+      },
       body: [
         ['Nomor Induk (NIS) / NISN / NIK', `${rec.nis} / ${rec.nisn} / ${rec.nik}`],
         ['Nama Lengkap Peserta Didik', rec.nama],
@@ -593,6 +628,9 @@ export function downloadBukuIndukPdf(params: {
       styles: { fontSize: 7.2, textColor: [15, 23, 42], lineColor: [30, 41, 59], lineWidth: 0.2, cellPadding: 1.5 },
       headStyles: { fillColor: [226, 232, 240], textColor: [15, 23, 42], fontStyle: 'bold' },
       head: [['Sem', 'Jenjang / Semester', 'Rombel', 'TA', 'Rata2', 'S/I/A', 'Ringkasan Nilai Mapel', 'Kenaikan / Kelulusan']],
+      willDrawPage: () => {
+        ensureCurrentPageWatermark();
+      },
       body: semesterRows,
     });
 

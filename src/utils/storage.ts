@@ -5,6 +5,7 @@ import { getLocalTodayStr } from './dateUtils';
 import { idbGet, idbRemove, idbSet } from './idbStorage';
 import { isSemesterOneLabel } from './semesterUtils';
 import { extractSubjectReligion } from './religionUtils';
+import { APP_VERSION, APP_VERSION_FOOTER_TEXT } from './appVersion';
 
 const STORAGE_KEYS = {
   PROFILE: 'sekolahku_school_profile',
@@ -2397,6 +2398,14 @@ export const exportFullSystemJSON = () => {
   backupData[STORAGE_KEYS.TKA_SUBMISSIONS] = getStoredTKASubmissions();
   backupData[STORAGE_KEYS.CBT_RESULTS] = getStoredCBTResults();
   backupData[STORAGE_KEYS.TKA_RESULTS] = getStoredTKAResults();
+  backupData.sekolahku_backup_metadata = {
+    appName: 'SERBU 21',
+    schoolName: 'SDN Rawa Badak Utara 21',
+    npsn: '20100673',
+    appVersion: APP_VERSION,
+    releaseName: APP_VERSION_FOOTER_TEXT,
+    exportedAt: new Date().toISOString(),
+  };
 
   const blob = new Blob([JSON.stringify(backupData, null, 2)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
@@ -2411,7 +2420,7 @@ export const restoreFullSystemJSON = (jsonString: string) => {
   try {
     const data = JSON.parse(jsonString);
     Object.keys(data).forEach((key) => {
-      if (key.endsWith('_in_idb')) return;
+      if (key.endsWith('_in_idb') || key === 'sekolahku_backup_metadata') return;
       if (key === STORAGE_KEYS.TKA_QUESTIONS && Array.isArray(data[key])) {
         saveHeavyCollection(key, data[key]);
         return;

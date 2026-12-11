@@ -1,9 +1,9 @@
 {
   "id": "/",
-  "version": "7.0.0",
+  "version": "8.0.0",
   "name": "SERBU 21 — SDN Rawa Badak Utara 21",
   "short_name": "SERBU 21",
-  "description": "Sistem Edukasi, Rapor, dan Basis Data Utama SDN Rawa Badak Utara 21 (Versi 7.0 Gelatik Jawa • Kurikulum Merdeka, Buku Induk, e-Rapor, Inklusi, Absensi, TKA & CBT).",
+  "description": "Sistem Edukasi, Rapor, dan Basis Data Utama SDN Rawa Badak Utara 21 (Versi 8.0 Harimau Tangguh • Kurikulum Merdeka, Buku Induk, e-Rapor, Inklusi, Absensi, TKA & CBT).",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

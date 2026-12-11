@@ -938,6 +938,10 @@
       "schema": "AppSetting",
       "description": "Pengaturan KKTP reguler & PDBK terpusat per NPSN sekolah"
     },
+    "/schools/{npsn}/settings/{settingId}": {
+      "schema": "AppSetting",
+      "description": "Pengaturan sekolah per NPSN (pengaturan presensi, jadwal masuk rombel, ambang wajah)"
+    },
     "/schools/{npsn}/attendance/{attendanceId}": {
       "schema": "Attendance",
       "description": "Presensi harian siswa terpusat per NPSN sekolah"

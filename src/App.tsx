@@ -1991,6 +1991,7 @@ export default function App() {
               {!isReadOnlyRole(activeUser.role) && activeUser.role !== 'siswa' && activeTab === 'guru' && (
                 <GuruTab
                   teachers={teachers}
+                  profile={profile}
                   onSaveTeachers={handleSaveTeachers}
                   showToast={showToast}
                   onOpenZoom={(url, title) => setZoomModal({ isOpen: true, url, title })}

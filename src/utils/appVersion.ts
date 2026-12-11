@@ -29,6 +29,18 @@ export interface ChangelogVersionItem {
 
 export const CHANGELOG_DATA: ChangelogVersionItem[] = [
   {
+    version: 'v8.0',
+    date: '11 Desember 2026',
+    title: 'Pembaruan Besar v8.0 • Harimau Tangguh: Mesin Bundled Anti-Tabrakan, Hierarki TMT, Jadwal Shift, Watermark Rapor & Simpan Instan',
+    highlights: [
+      'Arsitektur Mesin Bundled & Anti-Tabrakan Serentak: Penyimpanan 1 dokumen per rombel (Document Bundling), Nested Field Merge untuk input serentak 12 guru kelas & mapel, serta Pusat Backup/Pulihkan Data Lokal (.json).',
+      'Struktur Kepegawaian Berbasis Hierarki & TMT: Penambahan jabatan Bendahara Keuangan dan Bendahara Barang di bawah Wakil Kepala Sekolah, serta pengurutan otomatis seluruh Guru berdasarkan tanggal TMT paling awal.',
+      'Input Ketidakhadiran Manual & Jadwal Shift 1-Klik: Jalur permanen rekap Sakit, Izin, dan Alpa langsung ke e-Rapor, serta pengaturan jadwal masuk Pagi (07.00) vs Siang (11.30) per rombel.',
+      'Standar Cetak e-Rapor Merdeka & Watermark Kertas: Dukungan watermark resmi sekolah (pilihan Berwarna / Hitam Putih / Polos) otomatis sesuai kertas A4 & F4, serta pemisahan Nama Lengkap di biodata dan Nama Panggilan di narasi deskripsi rapor.',
+      'Sinkronisasi Kelas Banner & Simpan Instan Media Ajar: Keselarasan otomatis pilihan rombel header atas dengan modul aktif serta penyimpanan instan (0 ms) untuk Bank Media Ajar dan Perpustakaan Digital.',
+    ],
+  },
+  {
     version: 'v7.0',
     date: '9 Desember 2026',
     title: 'Pembaruan Besar v7.0 • Gajah Empati: Buku Induk Berkelanjutan, CP/TP Inklusi Adaptif, Rapor Depan 4 Lembar, Monitor TKA & Arsitektur Ringan',
@@ -387,7 +399,7 @@ export const RELEASE_CODENAMES: Record<number, string> = {
   5: 'Elang Merdeka',
   6: 'Fregat Literat',
   7: 'Gajah Empati',
-  8: 'Harimau Vokal',
+  8: 'Harimau Tangguh',
   9: 'Ikan Belida Bestari',
   10: 'Jalak Berkarya',
   11: 'Komodo Adaptif',
@@ -491,17 +503,17 @@ export const SERBU_VERSION_ROADMAP: VersionRoadmapItem[] = [
     description: 'Kelincahan Gajah Empati dalam arsitektur ringan anti-ngelag, Buku Induk Siswa berkelanjutan (Kelas 1–Lulus), CP/TP Adaptif Inklusi, Simulator KKTP, Rapor Depan 4 Lembar, Monitor TKA, serta ekspor Dapodik & PDF A4/F4.',
     phase: 'Fase 2: Kecerdasan Pedagogi & Kolaborasi Antar-Sekolah (v6.0 – v10.0)',
     phaseNumber: 2,
-    status: 'active',
+    status: 'released',
   },
   {
     version: 'v8.0',
     major: 8,
-    codename: 'Harimau Vokal',
-    character: 'Percaya Diri & Keadilan Akses',
-    description: 'Kekuatan suara untuk mendampingi siswa dengan hambatan membaca (dyslexia / slow learner) melalui Voice-Enabled AI SARAH.',
+    codename: 'Harimau Tangguh',
+    character: 'Tangguh, Terstruktur & Anti-Tabrakan',
+    description: 'Arsitektur mesin Bundled anti-tabrakan 12 guru serentak, hierarki kepegawaian berbasis TMT, input ketidakhadiran manual & jadwal shift Pagi/Siang, watermark kertas rapor A4/F4, serta sinkronisasi kelas & simpan instan media ajar.',
     phase: 'Fase 2: Kecerdasan Pedagogi & Kolaborasi Antar-Sekolah (v6.0 – v10.0)',
     phaseNumber: 2,
-    status: 'planned',
+    status: 'active',
   },
   {
     version: 'v9.0',
@@ -720,8 +732,8 @@ export const CHANGELOG_LIST = CHANGELOG_DATA;
 
 // SUMBER KEBENARAN TUNGGAL DINAMIS BERDASARKAN ELEMEN TERATAS CHANGELOG_DATA:
 export const CURRENT_CHANGELOG_ITEM = CHANGELOG_DATA[0];
-export const APP_VERSION = CHANGELOG_DATA[0]?.version || 'v5.0.0';
-export const RELEASE_DATE = CHANGELOG_DATA[0]?.date || '27 November 2026';
+export const APP_VERSION = CHANGELOG_DATA[0]?.version || 'v8.0';
+export const RELEASE_DATE = CHANGELOG_DATA[0]?.date || '11 Desember 2026';
 export const RELEASE_DATE_SHORT = RELEASE_DATE.replace('November', 'Nov').replace('Desember', 'Des');
 export const APP_VERSION_NUMBER = APP_VERSION.replace(/^v/i, '');
 export const APP_VERSION_CODENAME = getReleaseCodename(APP_VERSION);

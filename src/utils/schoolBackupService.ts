@@ -7,7 +7,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { db, guardReadOnlyFirestore } from './firebase';
-import { APP_VERSION } from './appVersion';
+import { APP_VERSION, APP_VERSION_FOOTER_TEXT } from './appVersion';
 import { getLocalTodayStr } from './dateUtils';
 import {
   getStoredCBTExams,
@@ -126,6 +126,7 @@ export interface FullSchoolBackupPackage {
   backupFormat: 'SERBU21_FULL_SCHOOL_BACKUP';
   schemaVersion: string;
   appVersion: string;
+  releaseName?: string;
   exportedAt: string;
   exportedDate: string;
   exportedBy: string;
@@ -147,6 +148,7 @@ export interface FullSchoolBackupPackage {
 export interface BackupFilePreview {
   format: 'serbu21_v5_full' | 'legacy_flat_json';
   schemaVersion: string;
+  releaseName?: string;
   schoolName: string;
   npsn: string;
   exportedAt: string;
@@ -359,8 +361,9 @@ export async function exportFullSchoolBackupJson(params: {
 
   const payload: FullSchoolBackupPackage = {
     backupFormat: 'SERBU21_FULL_SCHOOL_BACKUP',
-    schemaVersion: '5.1.0',
+    schemaVersion: '8.0.0',
     appVersion: APP_VERSION,
+    releaseName: APP_VERSION_FOOTER_TEXT,
     exportedAt,
     exportedDate: dateStr,
     exportedBy: actorName,
@@ -451,7 +454,8 @@ export function parseAndPreviewBackupFile(jsonString: string): BackupFilePreview
 
     return {
       format: 'serbu21_v5_full',
-      schemaVersion: String(pkg.schemaVersion || pkg.appVersion || '5.1.0'),
+      schemaVersion: String(pkg.schemaVersion || pkg.appVersion || '8.0.0'),
+      releaseName: pkg.releaseName || (pkg.appVersion ? `SERBU 21 ${pkg.appVersion}` : undefined),
       schoolName: pkg.school?.name || 'Sekolah SERBU 21',
       npsn: cleanTenantId(pkg.school?.npsn, getActiveSchoolNpsn()),
       exportedAt: pkg.exportedAt || '-',

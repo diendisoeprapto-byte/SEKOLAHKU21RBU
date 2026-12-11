@@ -97,7 +97,7 @@ export default defineConfig(() => {
               urlPattern: /\/manifest\.json/i,
               handler: 'NetworkFirst',
               options: {
-                cacheName: 'serbu-manifest-cache-v7',
+                cacheName: 'serbu-manifest-cache-v8',
                 expiration: {
                   maxEntries: 5,
                   maxAgeSeconds: 60 * 60 * 24,
@@ -111,7 +111,7 @@ export default defineConfig(() => {
               urlPattern: /\/(?:serbu21-|pwa-|icon-192|icon-512|icon-serbu21|apple-touch-icon|favicon).*\.(?:png|svg|ico)/i,
               handler: 'NetworkFirst',
               options: {
-                cacheName: 'serbu-pwa-icons-cache-v7',
+                cacheName: 'serbu-pwa-icons-cache-v8',
                 expiration: {
                   maxEntries: 25,
                   maxAgeSeconds: 60 * 60 * 24 * 7,
@@ -125,7 +125,7 @@ export default defineConfig(() => {
               urlPattern: /\.(?:png|jpg|jpeg|svg|gif|webp|ico)$/i,
               handler: 'StaleWhileRevalidate',
               options: {
-                cacheName: 'serbu-images-cache-v7',
+                cacheName: 'serbu-images-cache-v8',
                 expiration: {
                   maxEntries: 80,
                   maxAgeSeconds: 60 * 60 * 24 * 30,

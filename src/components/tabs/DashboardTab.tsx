@@ -26,6 +26,7 @@ import { TabId } from '../Sidebar';
 import { getStorageStats, syncAllLocalToCloud } from '../../utils/cloudSync';
 import { parseLocalDate } from '../../utils/dateUtils';
 import { isDateInSemester } from '../../utils/semesterUtils';
+import { resolveWaliKelas } from '../../utils/teacherSync';
 
 interface Props {
   profile: SchoolProfile;
@@ -139,7 +140,7 @@ export const DashboardTab: React.FC<Props> = ({
       classStudents.length > 0 && !holiday && inSem
         ? Math.round((hadirClass / classStudents.length) * 100)
         : 0;
-    const wali = teachers.find((t) => t.penugasan === activeClass);
+    const wali = resolveWaliKelas(teachers, activeClass);
 
     return {
       totalLaki: laki,
@@ -410,7 +411,7 @@ export const DashboardTab: React.FC<Props> = ({
               (s) => s.jenisKelamin === 'P' || s.jenisKelamin?.toUpperCase().startsWith('P')
             ).length;
             const isCurrent = cls === activeClass;
-            const wali = teachers.find((t) => t.penugasan === cls);
+            const wali = resolveWaliKelas(teachers, cls);
 
             return (
               <button

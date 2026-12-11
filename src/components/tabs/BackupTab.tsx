@@ -69,6 +69,7 @@ import {
 import { SchoolFullBackupCard } from '../SchoolFullBackupCard';
 import { DapodikImportModal } from '../modals/DapodikImportModal';
 import { FaceMatchThresholdPanel } from '../FaceMatchThresholdPanel';
+import { AttendanceSchedulePanel } from '../AttendanceSchedulePanel';
 
 interface Props {
   profile: SchoolProfile;
@@ -1438,6 +1439,15 @@ export const BackupTab: React.FC<Props> = ({
           <FaceMatchThresholdPanel
             npsn={profile.npsn}
             adminName={propActiveUser.name || activeUserName}
+            showToast={showToast}
+          />
+        )}
+
+        {/* Pengaturan Sesi Masuk Kelas & Jam Terlambat (Pagi 07:00 / Siang 11:30) */}
+        {(isAdmin || canEditRaporTanggal) && (
+          <AttendanceSchedulePanel
+            npsn={profile.npsn}
+            adminName={propActiveUser?.name || activeUserName}
             showToast={showToast}
           />
         )}

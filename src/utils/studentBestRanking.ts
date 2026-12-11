@@ -2,6 +2,7 @@ import { KebiasaanKey, KebiasaanReportItem, KaldikDay, Student } from '../types'
 import { AttendanceRecordItem } from './storage';
 import { countSemesterEffectiveDays, isDateInSemester } from './semesterUtils';
 import { parseLocalDate } from './dateUtils';
+import { ClassScheduleMap, getClassLateCutoffMinutes } from './attendanceSchedule';
 
 export interface AttendanceEvaluationInput {
   id: string;
@@ -326,6 +327,7 @@ export function buildAttendanceEvaluationInputs(params: {
   monthFilter?: string;
   specificDate?: string;
   searchQuery?: string;
+  classSchedule?: ClassScheduleMap;
 }): AttendanceEvaluationInput[] {
   const {
     students,
@@ -336,6 +338,7 @@ export function buildAttendanceEvaluationInputs(params: {
     monthFilter = '',
     specificDate = '',
     searchQuery = '',
+    classSchedule,
   } = params;
 
   const q = searchQuery.trim().toLowerCase();
@@ -386,7 +389,8 @@ export function buildAttendanceEvaluationInputs(params: {
 
     if (rec.status === 'H') {
       entry.hadir += 1;
-      const delta = parseTimeEarlyDeltaMinutes(rec.time);
+      const cutoffMinutes = getClassLateCutoffMinutes(entry.kelas, classSchedule);
+      const delta = parseTimeEarlyDeltaMinutes(rec.time, cutoffMinutes);
       if (delta !== null) {
         if (delta < 0) entry.terlambat += 1;
         entry.earlyMinutesSum += delta;

@@ -303,7 +303,7 @@ export const SchoolFullBackupCard: React.FC<Props> = ({
                     Pilih Berkas Cadangan Sekolah (.json)
                   </p>
                   <p className="text-[11px] text-slate-500">
-                    Mendukung berkas Full Backup v5.1.0 maupun cadangan JSON versi sebelumnya.
+                    Mendukung berkas Full Backup v8.0 maupun cadangan JSON versi sebelumnya.
                   </p>
                 </div>
                 <button
@@ -326,7 +326,7 @@ export const SchoolFullBackupCard: React.FC<Props> = ({
                         {selectedFileName}
                       </p>
                       <p className="text-[11px] text-slate-600">
-                        {preview.schoolName} • NPSN <span className="font-mono font-bold">{preview.npsn}</span> ({preview.schemaVersion})
+                        {preview.schoolName} • NPSN <span className="font-mono font-bold">{preview.npsn}</span> ({preview.releaseName || preview.schemaVersion})
                       </p>
                     </div>
                     <button

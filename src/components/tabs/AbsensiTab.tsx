@@ -34,6 +34,8 @@ import {
   Lightbulb,
   ChevronDown,
   ChevronUp,
+  Sun,
+  Sunrise,
 } from 'lucide-react';
 import { Html5Qrcode } from 'html5-qrcode';
 import {
@@ -106,6 +108,15 @@ import {
 } from '../../utils/attendanceSettings';
 import { FaceMatchThresholdPanel } from '../FaceMatchThresholdPanel';
 import { FaceGuidancePanel, FaceGuidanceModal } from '../FaceGuidancePanel';
+import {
+  ClassScheduleMap,
+  getClassShift,
+  getClassLateCutoffTimeStr,
+  getStoredClassSchedule,
+  isStudentArrivalLate,
+  subscribeClassSchedule,
+} from '../../utils/attendanceSchedule';
+import { AttendanceSchedulePanel } from '../AttendanceSchedulePanel';
 
 interface Props {
   students: Student[];
@@ -269,6 +280,12 @@ export const AbsensiTab: React.FC<Props> = ({
   const [retryingLogId, setRetryingLogId] = useState<string>('');
   const notifConfigRef = useRef<AttendanceNotificationConfig>(notifConfig);
   notifConfigRef.current = notifConfig;
+
+  // Jadwal Masuk Kelas (Sesi Pagi 07:00 vs Sesi Siang 11:30 per rombel)
+  const [classSchedule, setClassSchedule] = useState<ClassScheduleMap>(() =>
+    getStoredClassSchedule(schoolNpsn)
+  );
+  const [isScheduleModalOpen, setIsScheduleModalOpen] = useState(false);
 
   const [faceDetectionHistory, setFaceDetectionHistory] = useState<FaceDetectionHistoryItem[]>(() => {
     try {
@@ -604,6 +621,14 @@ export const AbsensiTab: React.FC<Props> = ({
     return () => unsub();
   }, [schoolNpsn]);
 
+  // Sync Jadwal Masuk Kelas (Pagi 07:00 / Siang 11:30) per rombel real-time
+  useEffect(() => {
+    const unsub = subscribeClassSchedule(schoolNpsn, (cfg) => {
+      setClassSchedule(cfg.schedule);
+    });
+    return () => unsub();
+  }, [schoolNpsn]);
+
   // Play auditory tone using single reused AudioContext instance
   const playBeep = (type: 'success' | 'error' | 'duplicate' = 'success') => {
     playAttendanceTone(type, soundEnabledRef.current);
@@ -742,7 +767,8 @@ export const AbsensiTab: React.FC<Props> = ({
     try {
       playBeep('success');
       if (status === 'H') {
-        const outcome = isArrivalLate(shortTime) ? 'late' : 'on_time';
+        const isLate = isStudentArrivalLate(student.kelas, shortTime, classSchedule);
+        const outcome = isLate ? 'late' : 'on_time';
         const voiceRes = triggerCheckInVoiceGreeting({
           student,
           eventType: 'datang',
@@ -790,18 +816,25 @@ export const AbsensiTab: React.FC<Props> = ({
     try {
       const saveResult = await onRecordSingleAttendance(newRecord);
       const cloudSynced = saveResult !== false;
+      const isLate = isStudentArrivalLate(student.kelas, shortTime, classSchedule);
+      const shift = getClassShift(student.kelas, classSchedule);
+      const cutoffStr = getClassLateCutoffTimeStr(student.kelas, classSchedule);
+      const timingInfo = isLate
+        ? `Terlambat (Sesi ${shift === 'siang' ? 'Siang' : 'Pagi'}, lewat ${cutoffStr})`
+        : `Tepat Waktu (Sesi ${shift === 'siang' ? 'Siang' : 'Pagi'}, batas ${cutoffStr})`;
+
       if (student.kelas !== activeClass) {
         showToast(
           cloudSynced
-            ? `✓ ${student.nama} (${student.kelas}) tersimpan ${statusLabel} (${formatTanggalIndo(activeDate, false)})`
-            : `✓ ${student.nama} (${student.kelas}) tersimpan lokal & masuk antrean sinkronisasi cloud.`,
+            ? `✓ ${student.nama} (${student.kelas}) tersimpan ${statusLabel} • ${timingInfo}`
+            : `✓ ${student.nama} (${student.kelas}) tersimpan lokal • ${timingInfo}`,
           'success'
         );
       } else {
         showToast(
           cloudSynced
-            ? `✓ ${student.nama} tercatat ${statusLabel} & tersinkron ke Kalender Pendidikan!`
-            : `✓ ${student.nama} tercatat ${statusLabel} di perangkat (antrean sinkronisasi cloud aktif).`,
+            ? `✓ ${student.nama} tercatat ${statusLabel} • ${timingInfo}!`
+            : `✓ ${student.nama} tercatat ${statusLabel} • ${timingInfo} (antrean cloud aktif).`,
           'success'
         );
       }
@@ -2145,6 +2178,15 @@ export const AbsensiTab: React.FC<Props> = ({
             className="bg-sky-600 hover:bg-sky-700 text-white font-display font-extrabold px-3.5 py-2 rounded-xl text-xs transition flex items-center gap-1.5 cursor-pointer shadow-xs"
           >
             <Clock className="w-4 h-4" /> Buka Laporan Kehadiran
+          </button>
+          <button
+            type="button"
+            onClick={() => setIsScheduleModalOpen(true)}
+            className="bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white font-display font-extrabold px-3.5 py-2 rounded-xl text-xs transition flex items-center gap-1.5 cursor-pointer shadow-xs"
+            title="Atur jadwal masuk per rombel: Sesi Pagi (07:00) vs Sesi Siang (11:30)"
+          >
+            <Sunrise className="w-4 h-4" />
+            <span>Jadwal Masuk ({getClassShift(activeClass, classSchedule) === 'siang' ? 'Siang 11:30' : 'Pagi 07:00'})</span>
           </button>
         </div>
       </div>
@@ -4516,6 +4558,20 @@ export const AbsensiTab: React.FC<Props> = ({
         onClose={() => setIsFaceGuidanceOpen(false)}
         minFaceMatchPercent={minFaceMatchPercent}
       />
+
+      {/* Modal Pengaturan Jadwal Masuk Kelas Pagi (07:00) vs Siang (11:30) */}
+      {isScheduleModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+          <div className="w-full max-w-4xl my-8">
+            <AttendanceSchedulePanel
+              npsn={schoolNpsn}
+              adminName={activeUser?.name || 'Admin'}
+              showToast={showToast}
+              onClose={() => setIsScheduleModalOpen(false)}
+            />
+          </div>
+        </div>
+      )}
     </section>
   );
 };

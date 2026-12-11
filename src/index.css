@@ -271,8 +271,8 @@
 /* A4 & F4 Rapor Sheets */
 .a4-rapor-sheet {
   width: 210mm;
-  min-height: auto;
-  padding: 10mm 14mm 18mm 14mm;
+  min-height: 297mm;
+  padding: 12mm 14mm 14mm 14mm;
   margin: 0 auto;
   background: #ffffff;
   box-sizing: border-box;
@@ -281,12 +281,21 @@
 
 .f4-rapor-sheet {
   width: 215mm;
-  min-height: auto;
-  padding: 10mm 14mm 18mm 14mm;
+  min-height: 330mm;
+  padding: 12mm 14mm 14mm 14mm;
   margin: 0 auto;
   background: #ffffff;
   box-sizing: border-box;
   position: relative;
+}
+
+.rapor-sheet-scale-wrap {
+  position: relative;
+  margin: 0 auto;
+}
+
+.rapor-sheet-scaler {
+  transform-origin: top left;
 }
 
 .sig-name-line {
@@ -295,6 +304,49 @@
   padding-bottom: 3px;
   margin-bottom: 5px;
   line-height: 1.25;
+}
+
+.rapor-watermark-layer {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 0;
+  pointer-events: none;
+  user-select: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  -webkit-print-color-adjust: exact !important;
+  print-color-adjust: exact !important;
+}
+
+.rapor-watermark-layer--a4 {
+  width: 95mm;
+  height: 95mm;
+}
+
+.rapor-watermark-layer--f4 {
+  width: 102mm;
+  height: 102mm;
+}
+
+.rapor-watermark-layer__img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  -webkit-print-color-adjust: exact !important;
+  print-color-adjust: exact !important;
+}
+
+.rapor-watermark-layer--warna .rapor-watermark-layer__img {
+  opacity: 0.09;
+  filter: saturate(0.88);
+}
+
+.rapor-watermark-layer--grayscale .rapor-watermark-layer__img {
+  opacity: 0.08;
+  filter: grayscale(100%) contrast(95%);
 }
 
 .print-only {
@@ -344,6 +396,16 @@
     break-inside: avoid !important;
     page-break-inside: avoid !important;
   }
+  .rapor-sheet-scale-wrap {
+    width: 100% !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
+  .rapor-sheet-scaler {
+    transform: none !important;
+    width: 100% !important;
+    height: auto !important;
+  }
   .a4-rapor-sheet, .f4-rapor-sheet, .lkpd-print-sheet {
     box-shadow: none !important;
     border: none !important;
@@ -352,6 +414,12 @@
     max-height: none !important;
     overflow: visible !important;
     background: #ffffff !important;
+  }
+  .a4-rapor-sheet {
+    min-height: 268mm !important;
+  }
+  .f4-rapor-sheet {
+    min-height: 301mm !important;
   }
 }
 

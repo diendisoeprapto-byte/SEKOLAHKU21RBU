@@ -21,6 +21,7 @@ import {
   SlidersHorizontal,
   RotateCcw,
   UserCheck,
+  Sunrise,
 } from 'lucide-react';
 import { Student, KaldikDay, Teacher, SchoolProfile } from '../../types';
 import { AttendanceRecordItem } from '../../utils/storage';
@@ -42,6 +43,12 @@ import {
   AttendanceThresholdsConfig,
   DEFAULT_ATTENDANCE_THRESHOLDS,
 } from '../kebiasaan/BestStudentsHighlightPanel';
+import {
+  ClassScheduleMap,
+  getStoredClassSchedule,
+  subscribeClassSchedule,
+} from '../../utils/attendanceSchedule';
+import { AttendanceSchedulePanel } from '../AttendanceSchedulePanel';
 
 interface Props {
   students: Student[];
@@ -105,6 +112,20 @@ export const LaporanAbsensiTab: React.FC<Props> = ({
       // ignore storage errors
     }
   }, [attendanceThresholds]);
+
+  const schoolNpsn = profile?.npsn || '20100673';
+  const [classSchedule, setClassSchedule] = useState<ClassScheduleMap>(() =>
+    getStoredClassSchedule(schoolNpsn)
+  );
+  const [isScheduleModalOpen, setIsScheduleModalOpen] = useState(false);
+
+  useEffect(() => {
+    const unsub = subscribeClassSchedule(schoolNpsn, (cfg) => {
+      setClassSchedule(cfg.schedule);
+    });
+    return () => unsub();
+  }, [schoolNpsn]);
+
   const [selectedPiagam, setSelectedPiagam] = useState<{
     student: Student;
     rank: number;
@@ -292,6 +313,7 @@ export const LaporanAbsensiTab: React.FC<Props> = ({
       activeSemester,
       classFilter: scopeClass,
       monthFilter: rankingPeriod === 'bulan' ? selectedMonth : '',
+      classSchedule,
     });
     const ranked = evaluateAttendanceRanking(evalInputs, rankingEffectiveDays, {
       minRate: attendanceThresholds.minAttendanceRate,
@@ -629,6 +651,18 @@ export const LaporanAbsensiTab: React.FC<Props> = ({
                   >
                     <span className="w-3 h-3 rounded-full bg-white shadow-2xs" />
                   </span>
+                </button>
+              )}
+
+              {!isReadOnly && (
+                <button
+                  type="button"
+                  onClick={() => setIsScheduleModalOpen(true)}
+                  title="Atur jam masuk tiap rombel: Sesi Pagi (07:00) vs Sesi Siang (11:30)"
+                  className="px-3 py-1.5 rounded-2xl text-xs font-display font-black border flex items-center gap-1.5 transition cursor-pointer shadow-2xs bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300"
+                >
+                  <Sunrise className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                  <span>Jadwal Masuk (Pagi / Siang)</span>
                 </button>
               )}
 
@@ -1560,6 +1594,20 @@ export const LaporanAbsensiTab: React.FC<Props> = ({
           </div>
         </div>
       </div>
+
+      {/* Modal Pengaturan Jadwal Masuk Kelas Pagi (07:00) vs Siang (11:30) */}
+      {isScheduleModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto no-print">
+          <div className="w-full max-w-4xl my-8">
+            <AttendanceSchedulePanel
+              npsn={schoolNpsn}
+              adminName="Guru"
+              showToast={showToast}
+              onClose={() => setIsScheduleModalOpen(false)}
+            />
+          </div>
+        </div>
+      )}
     </section>
   );
 };

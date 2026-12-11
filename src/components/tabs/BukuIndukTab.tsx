@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   Search,
@@ -15,6 +15,8 @@ import {
   ChevronRight,
   ChevronDown,
   ChevronUp,
+  Image as ImageIcon,
+  RotateCcw,
 } from 'lucide-react';
 import {
   ActiveUser,
@@ -40,6 +42,17 @@ import {
 } from '../../utils/bukuIndukFirestore';
 import { formatNipLabel, resolveKepalaSekolah } from '../../utils/teacherSync';
 import { loadAllFinalGradesForClassFromCloud } from '../../utils/finalGradeFirestore';
+import { RaporWatermarkLayer } from '../RaporWatermarkLayer';
+import {
+  RAPOR_WATERMARK_CHANGED_EVENT,
+  RaporWatermarkMode,
+  compressWatermarkImageFile,
+  getStoredCustomRaporWatermarkUrl,
+  getStoredRaporWatermarkMode,
+  resolveEffectiveWatermarkUrl,
+  setStoredCustomRaporWatermarkUrl,
+  setStoredRaporWatermarkMode,
+} from '../../utils/raporWatermark';
 
 interface Props {
   profile: SchoolProfile;
@@ -82,9 +95,68 @@ export const BukuIndukTab: React.FC<Props> = ({
   const [cloudMap, setCloudMap] = useState<Record<string, BukuIndukRecord>>({});
   const [selectedStudentId, setSelectedStudentId] = useState<string>('');
   const [paperSize, setPaperSize] = useState<'A4' | 'F4'>('A4');
+  const [watermarkMode, setWatermarkMode] = useState<RaporWatermarkMode>(() =>
+    getStoredRaporWatermarkMode()
+  );
+  const [customWatermarkUrl, setCustomWatermarkUrl] = useState<string>(() =>
+    getStoredCustomRaporWatermarkUrl()
+  );
+  const watermarkInputRef = useRef<HTMLInputElement>(null);
   const [expandedSlotKey, setExpandedSlotKey] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [isSyncingSemester, setIsSyncingSemester] = useState(false);
+  const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
+
+  useEffect(() => {
+    const syncWatermarkState = () => {
+      setWatermarkMode(getStoredRaporWatermarkMode());
+      setCustomWatermarkUrl(getStoredCustomRaporWatermarkUrl());
+    };
+    window.addEventListener(RAPOR_WATERMARK_CHANGED_EVENT, syncWatermarkState);
+    window.addEventListener('storage', syncWatermarkState);
+    return () => {
+      window.removeEventListener(RAPOR_WATERMARK_CHANGED_EVENT, syncWatermarkState);
+      window.removeEventListener('storage', syncWatermarkState);
+    };
+  }, []);
+
+  const effectiveWatermarkUrl = useMemo(
+    () => resolveEffectiveWatermarkUrl(profile.logoSekolahUrl, customWatermarkUrl),
+    [profile.logoSekolahUrl, customWatermarkUrl]
+  );
+
+  const handleChangeWatermarkMode = (nextMode: RaporWatermarkMode) => {
+    setWatermarkMode(nextMode);
+    setStoredRaporWatermarkMode(nextMode);
+  };
+
+  const handleUploadCustomWatermark = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      showToast('Pilih berkas gambar PNG, JPG, WebP, atau SVG untuk watermark.', 'error');
+      return;
+    }
+    try {
+      const compressed = await compressWatermarkImageFile(file);
+      setStoredCustomRaporWatermarkUrl(compressed);
+      setCustomWatermarkUrl(compressed);
+      if (watermarkMode === 'none') {
+        setWatermarkMode('warna');
+        setStoredRaporWatermarkMode('warna');
+      }
+      showToast('Gambar watermark kustom berhasil diterapkan.', 'success');
+    } catch (err: any) {
+      showToast(err?.message || 'Gagal memproses gambar watermark kustom.', 'error');
+    }
+  };
+
+  const handleResetCustomWatermark = () => {
+    setStoredCustomRaporWatermarkUrl(null);
+    setCustomWatermarkUrl('');
+    showToast('Watermark dikembalikan ke logo resmi sekolah.', 'success');
+  };
 
   // Debounce pencarian 250ms agar perpindahan & ketikan ringan di HP/laptop
   useEffect(() => {
@@ -272,17 +344,43 @@ export const BukuIndukTab: React.FC<Props> = ({
   const buildCohortRecords = (): BukuIndukRecord[] =>
     filteredStudents.map((st) => buildInitialBukuIndukFromStudent(st, profile.npsn, cloudMap[st.id]));
 
-  const handleDownloadPdfSingle = () => {
+  const handleDownloadPdfSingle = async () => {
     if (!draftRecord) return;
-    downloadBukuIndukPdf({ records: [draftRecord], profile, paperSize });
-    showToast(`PDF Buku Induk (${paperSize}) untuk ${draftRecord.nama} diunduh.`, 'success');
+    setIsDownloadingPdf(true);
+    try {
+      await downloadBukuIndukPdf({
+        records: [draftRecord],
+        profile,
+        paperSize,
+        watermarkMode,
+        watermarkUrl: effectiveWatermarkUrl,
+      });
+      showToast(`PDF Buku Induk (${paperSize}) untuk ${draftRecord.nama} diunduh.`, 'success');
+    } catch (err: any) {
+      showToast(`Gagal mengunduh PDF Buku Induk: ${err?.message || 'Coba lagi'}`, 'error');
+    } finally {
+      setIsDownloadingPdf(false);
+    }
   };
 
-  const handleDownloadPdfCohort = () => {
+  const handleDownloadPdfCohort = async () => {
     const records = buildCohortRecords();
     if (records.length === 0) return;
-    downloadBukuIndukPdf({ records, profile, paperSize });
-    showToast(`PDF Buku Induk massal (${records.length} siswa, ${paperSize}) diunduh.`, 'success');
+    setIsDownloadingPdf(true);
+    try {
+      await downloadBukuIndukPdf({
+        records,
+        profile,
+        paperSize,
+        watermarkMode,
+        watermarkUrl: effectiveWatermarkUrl,
+      });
+      showToast(`PDF Buku Induk massal (${records.length} siswa, ${paperSize}) diunduh.`, 'success');
+    } catch (err: any) {
+      showToast(`Gagal mengunduh PDF Buku Induk: ${err?.message || 'Coba lagi'}`, 'error');
+    } finally {
+      setIsDownloadingPdf(false);
+    }
   };
 
   const handleDownloadExcelSingle = () => {
@@ -340,6 +438,52 @@ export const BukuIndukTab: React.FC<Props> = ({
               <option value="F4">Kertas: F4 / Folio (215×330 mm)</option>
             </select>
 
+            <div className="flex flex-wrap items-center gap-1.5">
+              <select
+                aria-label="Watermark Kertas Rapor"
+                title="Watermark Kertas Rapor"
+                value={watermarkMode}
+                onChange={(e) => handleChangeWatermarkMode(e.target.value as RaporWatermarkMode)}
+                className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-display font-extrabold text-slate-800 dark:text-slate-100 cursor-pointer"
+              >
+                <option value="warna">Watermark: Berwarna (Pastel Lembut)</option>
+                <option value="grayscale">Watermark: Hitam Putih (Grayscale)</option>
+                <option value="none">Watermark: Tanpa Watermark (Polos)</option>
+              </select>
+
+              {!isReadOnly && (
+                <>
+                  <input
+                    ref={watermarkInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                    onChange={(e) => void handleUploadCustomWatermark(e)}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => watermarkInputRef.current?.click()}
+                    title="Unggah Gambar Watermark Kustom (Opsional)"
+                    className="px-2.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1 cursor-pointer transition"
+                  >
+                    <ImageIcon className="w-3.5 h-3.5 text-indigo-600" />
+                    <span>{customWatermarkUrl ? 'Ganti Watermark' : 'Watermark Kustom'}</span>
+                  </button>
+                  {customWatermarkUrl && (
+                    <button
+                      type="button"
+                      onClick={handleResetCustomWatermark}
+                      title="Kembalikan ke Logo Sekolah Resmi"
+                      className="px-2 py-2 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-bold flex items-center gap-1 cursor-pointer transition"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>Reset</span>
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+
             <button
               type="button"
               onClick={() => window.print()}
@@ -352,22 +496,22 @@ export const BukuIndukTab: React.FC<Props> = ({
 
             <button
               type="button"
-              onClick={handleDownloadPdfSingle}
-              disabled={!draftRecord}
+              onClick={() => void handleDownloadPdfSingle()}
+              disabled={!draftRecord || isDownloadingPdf}
               className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-display font-black text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
               <FileDown className="w-4 h-4" />
-              <span>PDF Siswa ({paperSize})</span>
+              <span>{isDownloadingPdf ? 'Menyiapkan...' : `PDF Siswa (${paperSize})`}</span>
             </button>
 
             <button
               type="button"
-              onClick={handleDownloadPdfCohort}
-              disabled={filteredStudents.length === 0}
+              onClick={() => void handleDownloadPdfCohort()}
+              disabled={filteredStudents.length === 0 || isDownloadingPdf}
               className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-display font-black text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
               <FileDown className="w-4 h-4" />
-              <span>PDF Angkatan ({filteredStudents.length})</span>
+              <span>{isDownloadingPdf ? 'Menyiapkan...' : `PDF Angkatan (${filteredStudents.length})`}</span>
             </button>
 
             <button
@@ -951,7 +1095,17 @@ export const BukuIndukTab: React.FC<Props> = ({
 
       {/* FORMAL BLACK & WHITE PRINT AREA (window.print) */}
       {draftRecord && (
-        <div className="hidden print:block text-black bg-white p-2 font-sans text-xs">
+        <div
+          className={`hidden print:flex flex-col relative text-black bg-white p-2 font-sans text-xs ${
+            paperSize === 'F4' ? 'min-h-[301mm]' : 'min-h-[268mm]'
+          }`}
+        >
+          <RaporWatermarkLayer
+            mode={watermarkMode}
+            paperSize={paperSize}
+            imageUrl={effectiveWatermarkUrl}
+          />
+          <div className="relative z-10 bg-transparent">
           {/* Kop Resmi Hitam Putih */}
           <div className="flex items-center justify-between border-b-4 border-black pb-2 mb-3">
             {profile.logoKemendikbudUrl && (
@@ -980,7 +1134,7 @@ export const BukuIndukTab: React.FC<Props> = ({
           {/* Bagian A Print Table */}
           <table className="w-full border-collapse border border-black text-[10.5px] mb-3">
             <thead>
-              <tr className="bg-gray-100">
+              <tr className="bg-gray-100/80">
                 <th colSpan={2} className="border border-black p-1.5 text-left font-black uppercase">
                   BAGIAN A — IDENTITAS INDUK, MUTASI MASUK &amp; KELULUSAN
                 </th>
@@ -1042,7 +1196,7 @@ export const BukuIndukTab: React.FC<Props> = ({
           {/* Bagian B Print Table */}
           <table className="w-full border-collapse border border-black text-[9.5px] mb-4">
             <thead>
-              <tr className="bg-gray-100">
+              <tr className="bg-gray-100/80">
                 <th className="border border-black p-1 text-center w-8">Sem</th>
                 <th className="border border-black p-1 text-left w-28">Jenjang / Sem</th>
                 <th className="border border-black p-1 text-center w-16">Rombel</th>
@@ -1090,6 +1244,7 @@ export const BukuIndukTab: React.FC<Props> = ({
               <div className="font-bold underline">{kepsek.nama || 'Darti Isyanti, M.Pd'}</div>
               <div>{formatNipLabel(kepsek.status || 'PNS', kepsek.nip || '197710102017082001')}</div>
             </div>
+          </div>
           </div>
         </div>
       )}

@@ -110,6 +110,7 @@ export interface Teacher {
   tempatLahir: string;
   tanggalLahir: string;
   tmtPertama: string;
+  tmt?: string;
   statusPernikahan: 'Menikah' | 'Belum Menikah' | 'Janda' | 'Duda';
   penugasan: string; // e.g. "Kelas 6A", "Guru PAIBP", "Kepala Sekolah"
   username: string;

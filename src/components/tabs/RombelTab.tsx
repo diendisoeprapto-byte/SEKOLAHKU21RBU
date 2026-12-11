@@ -2,6 +2,7 @@ import React from 'react';
 import { School, Users, CheckCircle, ArrowRight } from 'lucide-react';
 import { Student, Teacher } from '../../types';
 import { CLASSES_LIST } from '../../utils/storage';
+import { resolveWaliKelas } from '../../utils/teacherSync';
 import { TabId } from '../Sidebar';
 
 interface Props {
@@ -46,7 +47,7 @@ export const RombelTab: React.FC<Props> = ({
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
           {CLASSES_LIST.map((cls) => {
             const count = students.filter((s) => s.kelas === cls).length;
-            const wali = teachers.find((t) => t.penugasan === cls);
+            const wali = resolveWaliKelas(teachers, cls);
             const isSelected = cls === activeClass;
 
             return (
