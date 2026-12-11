@@ -20,13 +20,16 @@ import { isEndiSoepraptoUser } from '../../utils/sarahAttachments';
 import { guardReadOnlyFirestore } from '../../utils/firebase';
 import {
   downloadFinalGradeTemplateXlsx,
+  formatAutoRaporDescription,
+  getStudentNickname,
   parseFinalGradeExcel,
 } from '../../utils/finalGradeImportExport';
 import {
   FinalGradeItem,
   FinalGradeLockDoc,
+  loadBundledCpTpFromCloud,
   loadFinalGradesFromCloud,
-  saveFinalGradeItem,
+  saveFinalGradesBatchWithNestedMerge,
   clearFinalGradesForSubjectClass,
   loadFinalGradeLockStatus,
   saveFinalGradeLockStatus,
@@ -42,6 +45,7 @@ import {
 import { APP_VERSION } from '../../utils/appVersion';
 import {
   InklusiCpTpItem,
+  getLocalInklusiCpTpItems,
   resolveAdaptiveCurriculumForStudent,
   subscribeToInklusiCurriculum,
 } from '../../utils/inklusiCurriculumFirestore';
@@ -123,12 +127,14 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [isResetConfirmOpen, setIsResetConfirmOpen] = useState<boolean>(false);
-  const [inklusiItems, setInklusiItems] = useState<InklusiCpTpItem[]>([]);
+  const [inklusiItems, setInklusiItems] = useState<InklusiCpTpItem[]>(() => getLocalInklusiCpTpItems());
+  const [bundledCpTpDoc, setBundledCpTpDoc] = useState<Record<string, any> | null>(null);
 
-  // State Import Excel Nilai Akhir
+  // State Import & Unduh Template Excel Nilai Akhir
   const [isImportModalOpen, setIsImportModalOpen] = useState<boolean>(false);
   const [importFile, setImportFile] = useState<File | null>(null);
   const [isImporting, setIsImporting] = useState<boolean>(false);
+  const [isDownloadingTemplate, setIsDownloadingTemplate] = useState<boolean>(false);
   const excelInputRef = useRef<HTMLInputElement>(null);
 
   // Scoped Firestore listener khusus tab Input Nilai Akhir (auto-unsubscribe saat pindah menu)
@@ -138,6 +144,9 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
       () => {},
       profile.npsn
     );
+    void loadBundledCpTpFromCloud(profile.npsn).then((docData) => {
+      if (docData) setBundledCpTpDoc(docData);
+    });
     return () => unsub();
   }, [profile.npsn]);
 
@@ -196,6 +205,36 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
     };
   }, [selectedYear, selectedSemester, selectedClass, selectedSubjectId, profile.npsn]);
 
+  // Resolve master TP Reguler dari state kurikulum + opsional bundled/cp_tp Firestore
+  const effectiveSelectedSubject = useMemo(() => {
+    if (!selectedSubject) return selectedSubject;
+    const bundledList: Subject[] | undefined =
+      bundledCpTpDoc?.subjectsByClass?.[selectedClass] ||
+      bundledCpTpDoc?.[selectedClass];
+    const bundledSub = Array.isArray(bundledList)
+      ? bundledList.find(
+          (b) =>
+            b.id === selectedSubject.id ||
+            (b.name || '').toLowerCase() === (selectedSubject.name || '').toLowerCase()
+        )
+      : undefined;
+    const bundledTps = Array.isArray(bundledSub?.tujuanPembelajaran)
+      ? bundledSub!.tujuanPembelajaran.filter(Boolean)
+      : [];
+    const localTps = Array.isArray(selectedSubject.tujuanPembelajaran)
+      ? selectedSubject.tujuanPembelajaran.filter(Boolean)
+      : [];
+    if (localTps.length === 0 && bundledTps.length > 0) {
+      return { ...selectedSubject, tujuanPembelajaran: bundledTps };
+    }
+    return selectedSubject;
+  }, [selectedSubject, bundledCpTpDoc, selectedClass]);
+
+  const effectiveInklusiItems = useMemo(
+    () => (inklusiItems.length > 0 ? inklusiItems : getLocalInklusiCpTpItems()),
+    [inklusiItems]
+  );
+
   // Ensure local state for each filtered student (including adaptive TP for Inklusi/PDBK)
   const studentRows = useMemo(() => {
     return filteredStudents.map((st) => {
@@ -203,10 +242,10 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
       const existing = gradesMap[docKey];
       const adaptive = resolveAdaptiveCurriculumForStudent({
         student: st,
-        subject: selectedSubject,
+        subject: effectiveSelectedSubject,
         className: selectedClass,
         semester: selectedSemester,
-        inklusiItems,
+        inklusiItems: effectiveInklusiItems,
       });
       return {
         student: st,
@@ -215,28 +254,47 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
         nilaiAkhir: existing?.nilaiAkhir !== undefined ? existing.nilaiAkhir : '',
         tpTerbaik: existing?.tpTerbaik || [],
         tpKurang: existing?.tpKurang || [],
+        deskripsiManual: existing?.deskripsiManual || '',
         deskripsiOtomatis: existing?.deskripsiOtomatis || '',
       };
     });
-  }, [filteredStudents, gradesMap, selectedYear, selectedSemester, selectedClass, selectedSubjectId, selectedSubject, inklusiItems]);
+  }, [
+    filteredStudents,
+    gradesMap,
+    selectedYear,
+    selectedSemester,
+    selectedClass,
+    selectedSubjectId,
+    effectiveSelectedSubject,
+    effectiveInklusiItems,
+  ]);
 
-  const [rowEdits, setRowEdits] = useState<Record<string, { nilaiAkhir: number | ''; tpTerbaik: number[]; tpKurang: number[] }>>({});
+  const [rowEdits, setRowEdits] = useState<
+    Record<
+      string,
+      { nilaiAkhir: number | ''; tpTerbaik: number[]; tpKurang: number[]; deskripsiManual?: string }
+    >
+  >({});
 
   useEffect(() => {
-    const nextEdits: Record<string, { nilaiAkhir: number | ''; tpTerbaik: number[]; tpKurang: number[] }> = {};
+    const nextEdits: Record<
+      string,
+      { nilaiAkhir: number | ''; tpTerbaik: number[]; tpKurang: number[]; deskripsiManual?: string }
+    > = {};
     studentRows.forEach((r) => {
       nextEdits[r.student.id] = {
         nilaiAkhir: r.nilaiAkhir,
         tpTerbaik: [...r.tpTerbaik],
         tpKurang: [...r.tpKurang],
+        deskripsiManual: r.deskripsiManual || '',
       };
     });
     setRowEdits(nextEdits);
   }, [studentRows]);
 
   const getTpList = (): string[] => {
-    if (selectedSubject?.tujuanPembelajaran && selectedSubject.tujuanPembelajaran.length > 0) {
-      return selectedSubject.tujuanPembelajaran;
+    if (effectiveSelectedSubject?.tujuanPembelajaran && effectiveSelectedSubject.tujuanPembelajaran.length > 0) {
+      return effectiveSelectedSubject.tujuanPembelajaran;
     }
     return [
       'Memahami konsep dasar materi dan mengaplikasikannya dalam kehidupan sehari-hari.',
@@ -251,25 +309,24 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
   const generateAutoDescription = (
     tpBest: number[],
     tpWorst: number[],
-    studentTpList: string[] = tpList
+    studentTpList: string[] = tpList,
+    student?: Student | null,
+    deskripsiManual?: string
   ): string => {
-    const bestTexts = tpBest.map((idx) => studentTpList[idx - 1]).filter(Boolean);
-    const worstTexts = tpWorst.map((idx) => studentTpList[idx - 1]).filter(Boolean);
-
-    let parts: string[] = [];
-    if (bestTexts.length > 0) {
-      parts.push(`Ananda menunjukkan penguasaan yang sangat baik dalam ${bestTexts.join(', ')}.`);
-    }
-    if (worstTexts.length > 0) {
-      parts.push(`Perlu bimbingan dan penguatan lebih lanjut dalam ${worstTexts.join(', ')}.`);
-    }
-    if (parts.length === 0) {
-      parts.push('Menunjukkan keaktifan dan pemahaman yang baik dalam pencapaian kompetensi semester ini.');
-    }
-    return parts.join(' ');
+    return formatAutoRaporDescription({
+      student,
+      tpTerbaik: tpBest,
+      tpKurang: tpWorst,
+      tpList: studentTpList,
+      deskripsiManual,
+    });
   };
 
-  const handleFieldChange = (studentId: string, field: 'nilaiAkhir' | 'tpTerbaik' | 'tpKurang', val: any) => {
+  const handleFieldChange = (
+    studentId: string,
+    field: 'nilaiAkhir' | 'tpTerbaik' | 'tpKurang' | 'deskripsiManual',
+    val: any
+  ) => {
     if (isFormDisabled) {
       showToast(
         isReadOnlyUser
@@ -281,7 +338,12 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
     }
 
     setRowEdits((prev) => {
-      const current = prev[studentId] || { nilaiAkhir: '', tpTerbaik: [], tpKurang: [] };
+      const current = prev[studentId] || {
+        nilaiAkhir: '',
+        tpTerbaik: [],
+        tpKurang: [],
+        deskripsiManual: '',
+      };
       let nextBest = [...current.tpTerbaik];
       let nextWorst = [...current.tpKurang];
 
@@ -307,7 +369,16 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
         ...prev,
         [studentId]: {
           ...current,
-          [field]: field === 'nilaiAkhir' ? (val === '' ? '' : Math.max(0, Math.min(100, Number(val)))) : field === 'tpTerbaik' ? nextBest : nextWorst,
+          [field]:
+            field === 'nilaiAkhir'
+              ? val === ''
+                ? ''
+                : Math.max(0, Math.min(100, Number(val)))
+              : field === 'deskripsiManual'
+              ? String(val ?? '')
+              : field === 'tpTerbaik'
+              ? nextBest
+              : nextWorst,
         },
       };
     });
@@ -403,9 +474,20 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
     });
   };
 
-  const handleDownloadExcelTemplate = () => {
+  const handleDownloadExcelTemplate = async () => {
+    if (!effectiveSelectedSubject) return;
+    setIsDownloadingTemplate(true);
     try {
-      const adaptiveByStudentId: Record<string, { isInklusi: boolean; jenisInklusi: string; ambangKktp: number; tps: string[] }> = {};
+      // Pastikan menyertakan master CP & TP terbaru (termasuk opsional bundled/cp_tp)
+      let latestBundled = bundledCpTpDoc;
+      if (!latestBundled) {
+        latestBundled = await loadBundledCpTpFromCloud(profile.npsn);
+        if (latestBundled) setBundledCpTpDoc(latestBundled);
+      }
+      const adaptiveByStudentId: Record<
+        string,
+        { isInklusi: boolean; jenisInklusi: string; ambangKktp: number; tps: string[] }
+      > = {};
       studentRows.forEach((r) => {
         adaptiveByStudentId[r.student.id] = {
           isInklusi: r.adaptive.isInklusi,
@@ -414,52 +496,144 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
           tps: r.adaptive.tps,
         };
       });
-      const fileName = downloadFinalGradeTemplateXlsx({
+      const fileName = await downloadFinalGradeTemplateXlsx({
         students: filteredStudents,
-        subject: selectedSubject,
+        subject: effectiveSelectedSubject,
+        allClassSubjects: availableSubjects,
         activeClass: selectedClass,
         activeYear: selectedYear,
         activeSemester: selectedSemester,
         tpList,
+        inklusiItems: effectiveInklusiItems,
         adaptiveByStudentId,
+        existingEdits: rowEdits,
       });
-      showToast(`Template Excel ${fileName} berhasil diunduh.`, 'success');
+      showToast(
+        `Template Excel Nilai (${fileName}) dengan dropdown TP Reguler & Inklusi berhasil diunduh.`,
+        'success'
+      );
     } catch (err: any) {
       showToast(`Gagal mengunduh template: ${err?.message || ''}`, 'error');
+    } finally {
+      setIsDownloadingTemplate(false);
     }
   };
 
   const handleExecuteImportExcel = async () => {
     if (!importFile) return;
+    if (isFormDisabled) {
+      showToast('Form Input Nilai Akhir terkunci.', 'error');
+      return;
+    }
     setIsImporting(true);
     try {
-      const adaptiveByStudentId: Record<string, { ambangKktp: number; maxTpCount: number }> = {};
+      const adaptiveByStudentId: Record<
+        string,
+        { isInklusi: boolean; ambangKktp: number; maxTpCount: number; tps: string[] }
+      > = {};
       studentRows.forEach((r) => {
         adaptiveByStudentId[r.student.id] = {
+          isInklusi: r.adaptive.isInklusi,
           ambangKktp: r.adaptive.ambangKktp,
           maxTpCount: r.adaptive.tps.length,
+          tps: r.adaptive.tps,
         };
       });
+
       const res = await parseFinalGradeExcel({
         file: importFile,
         students: filteredStudents,
+        tpList,
         maxTpCount: tpList.length,
         adaptiveByStudentId,
       });
 
-      setRowEdits((prev) => {
-        const next = { ...prev };
-        Object.entries(res.parsedEdits).forEach(([stId, edit]) => {
-          next[stId] = {
-            nilaiAkhir: edit.nilaiAkhir,
-            tpTerbaik: edit.tpTerbaik,
-            tpKurang: edit.tpKurang,
-          };
-        });
-        return next;
+      const nextEdits: Record<
+        string,
+        { nilaiAkhir: number | ''; tpTerbaik: number[]; tpKurang: number[]; deskripsiManual?: string }
+      > = { ...rowEdits };
+
+      Object.entries(res.parsedEdits).forEach(([stId, edit]) => {
+        nextEdits[stId] = {
+          nilaiAkhir: edit.nilaiAkhir,
+          tpTerbaik: edit.tpTerbaik,
+          tpKurang: edit.tpKurang,
+          deskripsiManual: edit.deskripsiManual ?? '',
+        };
+      });
+      setRowEdits(nextEdits);
+
+      // Susun item lengkap & langsung simpan aman via Nested Field Merge
+      const itemsToPersist: FinalGradeItem[] = [];
+      const nextMap: Record<string, FinalGradeItem> = { ...gradesMap };
+      const importedStudentsForInduk: Student[] = [];
+
+      studentRows.forEach((r) => {
+        const importedEdit = res.parsedEdits[r.student.id];
+        if (!importedEdit) return;
+        if (
+          importedEdit.nilaiAkhir === '' &&
+          importedEdit.tpTerbaik.length === 0 &&
+          importedEdit.tpKurang.length === 0 &&
+          !importedEdit.deskripsiManual
+        ) {
+          return;
+        }
+        const desc = generateAutoDescription(
+          importedEdit.tpTerbaik,
+          importedEdit.tpKurang,
+          r.adaptive.tps,
+          r.student,
+          importedEdit.deskripsiManual
+        );
+        const item: FinalGradeItem = {
+          id: r.docKey,
+          studentId: r.student.id,
+          className: selectedClass,
+          subjectId: selectedSubjectId,
+          academicYear: selectedYear,
+          semester: selectedSemester,
+          nilaiAkhir: importedEdit.nilaiAkhir,
+          tpTerbaik: importedEdit.tpTerbaik,
+          tpKurang: importedEdit.tpKurang,
+          deskripsiOtomatis: desc,
+          ...(importedEdit.deskripsiManual
+            ? { deskripsiManual: importedEdit.deskripsiManual }
+            : {}),
+          inputMode: 'manual_final',
+          updatedAt: new Date().toISOString(),
+          updatedBy: activeUser.name,
+        };
+        nextMap[r.docKey] = item;
+        itemsToPersist.push(item);
+        importedStudentsForInduk.push(r.student);
       });
 
-      showToast(res.summaryMessage, 'success');
+      if (itemsToPersist.length > 0) {
+        await saveFinalGradesBatchWithNestedMerge(itemsToPersist, profile.npsn);
+        setGradesMap(nextMap);
+        try {
+          await Promise.allSettled(
+            importedStudentsForInduk.map((st) =>
+              syncRaporSemesterToBukuInduk({
+                student: st,
+                academicYear: selectedYear,
+                semester: selectedSemester,
+                className: selectedClass,
+                subjects: availableSubjects,
+                npsn: profile.npsn,
+              })
+            )
+          );
+        } catch {
+          // Sinkronisasi Buku Induk non-blocking
+        }
+      }
+
+      showToast(
+        `${res.summaryMessage} Ceklis TP, narasi Nama Panggilan, dan simpan Nested Field Merge berhasil diterapkan.`,
+        'success'
+      );
       setIsImportModalOpen(false);
       setImportFile(null);
     } catch (err: any) {
@@ -483,17 +657,33 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
 
     setIsSaving(true);
     try {
-      const promises: Array<Promise<void>> = [];
+      const itemsToSave: FinalGradeItem[] = [];
       const nextMap: Record<string, FinalGradeItem> = { ...gradesMap };
 
       const updatedStudentsForInduk: Student[] = [];
       studentRows.forEach((r) => {
-        const edit = rowEdits[r.student.id] || { nilaiAkhir: '', tpTerbaik: [], tpKurang: [] };
-        if (edit.nilaiAkhir === '' && edit.tpTerbaik.length === 0 && edit.tpKurang.length === 0) {
+        const edit = rowEdits[r.student.id] || {
+          nilaiAkhir: '',
+          tpTerbaik: [],
+          tpKurang: [],
+          deskripsiManual: '',
+        };
+        if (
+          edit.nilaiAkhir === '' &&
+          edit.tpTerbaik.length === 0 &&
+          edit.tpKurang.length === 0 &&
+          !edit.deskripsiManual?.trim()
+        ) {
           return;
         }
 
-        const desc = generateAutoDescription(edit.tpTerbaik, edit.tpKurang, r.adaptive.tps);
+        const desc = generateAutoDescription(
+          edit.tpTerbaik,
+          edit.tpKurang,
+          r.adaptive.tps,
+          r.student,
+          edit.deskripsiManual
+        );
         const item: FinalGradeItem = {
           id: r.docKey,
           studentId: r.student.id,
@@ -505,17 +695,20 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
           tpTerbaik: edit.tpTerbaik,
           tpKurang: edit.tpKurang,
           deskripsiOtomatis: desc,
+          ...(edit.deskripsiManual?.trim()
+            ? { deskripsiManual: edit.deskripsiManual.trim() }
+            : {}),
           inputMode: 'manual_final',
           updatedAt: new Date().toISOString(),
           updatedBy: activeUser.name,
         };
 
         nextMap[r.docKey] = item;
-        promises.push(saveFinalGradeItem(item, profile.npsn));
+        itemsToSave.push(item);
         updatedStudentsForInduk.push(r.student);
       });
 
-      await Promise.all(promises);
+      await saveFinalGradesBatchWithNestedMerge(itemsToSave, profile.npsn);
       setGradesMap(nextMap);
 
       // Rekam otomatis ke Buku Induk siswa dalam try/catch tanpa menimpa semester terdahulu
@@ -536,7 +729,10 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
         // Sinkronisasi Buku Induk non-blocking
       }
 
-      showToast('Semua Nilai Akhir Rapor berhasil disimpan, disinkronkan ke e-Rapor, Leger & Buku Induk!', 'success');
+      showToast(
+        'Semua Nilai Akhir Rapor berhasil disimpan (Nested Field Merge), disinkronkan ke e-Rapor, Leger & Buku Induk!',
+        'success'
+      );
     } catch (err: any) {
       showToast(`Gagal menyimpan nilai akhir: ${err?.message || 'Kesalahan sistem'}`, 'error');
     } finally {
@@ -571,9 +767,17 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
         profile.npsn
       );
       setGradesMap({});
-      const resetEdits: Record<string, { nilaiAkhir: number | ''; tpTerbaik: number[]; tpKurang: number[] }> = {};
+      const resetEdits: Record<
+        string,
+        { nilaiAkhir: number | ''; tpTerbaik: number[]; tpKurang: number[]; deskripsiManual?: string }
+      > = {};
       studentRows.forEach((r) => {
-        resetEdits[r.student.id] = { nilaiAkhir: '', tpTerbaik: [], tpKurang: [] };
+        resetEdits[r.student.id] = {
+          nilaiAkhir: '',
+          tpTerbaik: [],
+          tpKurang: [],
+          deskripsiManual: '',
+        };
       });
       setRowEdits(resetEdits);
       showToast('Nilai akhir berhasil dikosongkan. Kembali ke perhitungan reguler.', 'success');
@@ -640,23 +844,24 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
               <>
                 <button
                   type="button"
-                  onClick={handleDownloadExcelTemplate}
-                  title="Unduh format template Excel untuk pengisian nilai akhir & pilihan TP rombel ini"
-                  className="px-3.5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-800 dark:text-slate-200 font-display font-black text-xs flex items-center gap-1.5 transition cursor-pointer"
+                  disabled={isDownloadingTemplate}
+                  onClick={() => void handleDownloadExcelTemplate()}
+                  title="Unduh Template Excel Nilai (.xlsx) dengan dropdown TP Reguler & TP Inklusi langsung dari master CP & TP"
+                  className="px-3.5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-60 text-slate-800 font-display font-black text-xs flex items-center gap-1.5 transition cursor-pointer"
                 >
                   <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
-                  <span>Format Excel</span>
+                  <span>{isDownloadingTemplate ? 'Menyiapkan...' : 'Template Excel Nilai (.xlsx)'}</span>
                 </button>
 
                 <button
                   type="button"
                   disabled={isFormDisabled}
                   onClick={() => setIsImportModalOpen(true)}
-                  title="Import nilai akhir dan pilihan TP dari file Excel (.xlsx / .xls)"
+                  title="Impor nilai akhir, dropdown TP Reguler/Inklusi, dan deskripsi manual dari Excel (.xlsx / .xls)"
                   className="px-3.5 py-2.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 font-display font-black text-xs flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
                 >
                   <Upload className="w-4 h-4 text-emerald-600" />
-                  <span>Import Excel</span>
+                  <span>Impor Excel Nilai</span>
                 </button>
 
                 <button
@@ -852,9 +1057,21 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {studentRows.map((row, index) => {
-                  const edit = rowEdits[row.student.id] || { nilaiAkhir: '', tpTerbaik: [], tpKurang: [] };
+                  const edit = rowEdits[row.student.id] || {
+                    nilaiAkhir: '',
+                    tpTerbaik: [],
+                    tpKurang: [],
+                    deskripsiManual: '',
+                  };
                   const rowTps = row.adaptive.tps;
-                  const previewDesc = generateAutoDescription(edit.tpTerbaik, edit.tpKurang, rowTps);
+                  const studentNickname = getStudentNickname(row.student);
+                  const previewDesc = generateAutoDescription(
+                    edit.tpTerbaik,
+                    edit.tpKurang,
+                    rowTps,
+                    row.student,
+                    edit.deskripsiManual
+                  );
                   const numericScore = edit.nilaiAkhir === '' ? null : Number(edit.nilaiAkhir);
                   const kktpResult =
                     numericScore !== null ? classifyKktpScore(numericScore, row.adaptive.ambangKktp) : null;
@@ -970,7 +1187,8 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
                             <option value="">+ Tambah TP Terbaik (Teks Lengkap)...</option>
                             {rowTps.map((tText, tIdx) => (
                               <option key={tIdx} value={tIdx + 1}>
-                                {edit.tpTerbaik.includes(tIdx + 1) ? '✓ ' : ''}[TP {tIdx + 1}] {tText.slice(0, 55)}...
+                                {edit.tpTerbaik.includes(tIdx + 1) ? '✓ ' : ''}
+                                {row.adaptive.isInklusi ? `[TP-Ad ${tIdx + 1}]` : `[TP ${tIdx + 1}]`} {tText.slice(0, 55)}...
                               </option>
                             ))}
                           </select>
@@ -1028,7 +1246,8 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
                             <option value="">+ Tambah TP Kurang (Teks Lengkap)...</option>
                             {rowTps.map((tText, tIdx) => (
                               <option key={tIdx} value={tIdx + 1}>
-                                {edit.tpKurang.includes(tIdx + 1) ? '✓ ' : ''}[TP {tIdx + 1}] {tText.slice(0, 55)}...
+                                {edit.tpKurang.includes(tIdx + 1) ? '✓ ' : ''}
+                                {row.adaptive.isInklusi ? `[TP-Ad ${tIdx + 1}]` : `[TP ${tIdx + 1}]`} {tText.slice(0, 55)}...
                               </option>
                             ))}
                           </select>
@@ -1044,10 +1263,29 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
                           )}
                         </div>
                       </td>
-                      <td className="p-3.5">
+                      <td className="p-3.5 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[10px] font-bold text-indigo-700">
+                            Panggilan: {studentNickname || '-'}
+                          </span>
+                          {edit.deskripsiManual?.trim() && (
+                            <span className="text-[9.5px] font-black px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300">
+                              Deskripsi Manual
+                            </span>
+                          )}
+                        </div>
                         <p className="text-[11px] text-slate-600 italic bg-slate-50 p-2.5 rounded-xl border border-slate-200/80 leading-relaxed">
-                          "{previewDesc}"
+                          &ldquo;{previewDesc}&rdquo;
                         </p>
+                        {edit.deskripsiManual?.trim() && !isFormDisabled && (
+                          <button
+                            type="button"
+                            onClick={() => handleFieldChange(row.student.id, 'deskripsiManual', '')}
+                            className="text-[10px] font-bold text-rose-600 hover:underline cursor-pointer"
+                          >
+                            Hapus Deskripsi Manual (kembali otomatis)
+                          </button>
+                        )}
                       </td>
                     </tr>
                   );
@@ -1135,9 +1373,9 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
             </div>
 
             <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 space-y-1">
-              <div className="font-black">Panduan Cepat Import Nilai &amp; TP Otomatis:</div>
+              <div className="font-black">Panduan Cepat Template Dropdown TP &amp; Impor Nilai:</div>
               <p className="text-[11px] text-emerald-800 leading-relaxed">
-                Unduh template terlebih dahulu agar NISN, nama siswa, dan daftar TP (termasuk TP Adaptif bagi siswa Inklusi/PDBK) sudah tersedia. Jika kolom TP dikosongkan pada Excel, sistem otomatis menyarankan TP Terbaik/Kurang sesuai KKTP siswa.
+                Template Excel menyediakan dropdown otomatis pada kolom <strong>TP Terbaik 1/2</strong> dan <strong>TP Kurang 1/2</strong> yang terhubung langsung ke master <strong>CP &amp; TP Reguler</strong> maupun <strong>CP &amp; TP Inklusi</strong> di sheet <code>Referensi_TP</code>. Saat diimpor, tombol TP, narasi Nama Panggilan, dan simpan cloud Nested Field Merge langsung aktif.
               </p>
             </div>
 
@@ -1145,11 +1383,12 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
               <span className="font-bold text-slate-700">Belum punya template kelas ini?</span>
               <button
                 type="button"
-                onClick={handleDownloadExcelTemplate}
-                className="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-emerald-700 font-display font-black text-xs flex items-center gap-1.5 cursor-pointer"
+                disabled={isDownloadingTemplate}
+                onClick={() => void handleDownloadExcelTemplate()}
+                className="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 disabled:opacity-60 border border-slate-300 text-emerald-700 font-display font-black text-xs flex items-center gap-1.5 cursor-pointer"
               >
                 <FileSpreadsheet className="w-3.5 h-3.5" />
-                <span>Unduh Template Excel</span>
+                <span>{isDownloadingTemplate ? 'Menyiapkan...' : 'Template Excel Nilai (.xlsx)'}</span>
               </button>
             </div>
 

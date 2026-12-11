@@ -37,7 +37,12 @@ import {
 import { LOGO_JAYA_RAYA_DEFAULT } from '../../data/defaultData';
 import { getStoredPenilaianEkskul } from './PenilaianEkskulTab';
 import { getCatatanWaliOtomatisByRank } from './CatatanWaliTab';
-import { formatNipLabel, resolveKepalaSekolah, resolveWaliKelas } from '../../utils/teacherSync';
+import {
+  formatNipLabel,
+  formatSignatureNipLabel,
+  resolveKepalaSekolah,
+  resolveWaliKelas,
+} from '../../utils/teacherSync';
 import { isDateInSemester, isSemesterOneLabel } from '../../utils/semesterUtils';
 import { getEffectiveSubjectGrade, loadAllFinalGradesForClassFromCloud } from '../../utils/finalGradeFirestore';
 import { isEndiSoepraptoUser } from '../../utils/sarahAttachments';
@@ -653,6 +658,7 @@ export const ERaporTab: React.FC<Props> = ({
           activeClass,
           kepsek,
           wali,
+          teachers,
           paperSize: chosenSize,
           kokurikulerConfig,
           withKop,
@@ -1312,7 +1318,13 @@ export const ERaporTab: React.FC<Props> = ({
       {/* SUBMENU 2: RAPOR NILAI & CAPAIAN MERDEKA (2 HALAMAN SESUAI FORMAT PDF UNDUHAN) */}
       {submenu === 'nilai' && (
         <div className="space-y-8 bg-slate-200/60 dark:bg-slate-800/40 p-3 sm:p-6 lg:p-8 rounded-3xl print:p-0 print:bg-transparent print:rounded-none">
-          {renderedBundles.map((bundle, bIdx) => (
+          {renderedBundles.map((bundle, bIdx) => {
+            const bundleWali = resolveWaliKelas(teachers, bundle.student.kelas || activeClass);
+            const bundleWaliNama = (bundleWali?.nama || '').trim();
+            const bundleWaliNip = bundleWali
+              ? formatSignatureNipLabel(bundleWali.statusPegawai, bundleWali.nip)
+              : '';
+            return (
             <div key={bundle.student.id} className="space-y-6 print:space-y-0">
               {printScope === 'rombel' && (
                 <div className="no-print text-center text-xs font-black text-slate-600 dark:text-slate-300 uppercase">
@@ -1640,10 +1652,10 @@ export const ERaporTab: React.FC<Props> = ({
                       </p>
                       <div style={{ height: '2.2cm' }} />
                       <div className="sig-name-line w-48 mx-auto font-black text-slate-900">
-                        {wali?.nama || 'Endi Soeprapto, S.Pd., Gr.'}
+                        {bundleWaliNama}
                       </div>
-                      <p className="text-[10px] font-mono text-slate-600">
-                        {formatNipLabel(wali?.statusPegawai || 'PPPK', wali?.nip || '198901022022211013')}
+                      <p className="text-[10px] font-mono text-slate-600 min-h-[15px]">
+                        {bundleWaliNip}
                       </p>
                     </div>
                   </div>
@@ -1676,7 +1688,8 @@ export const ERaporTab: React.FC<Props> = ({
                 </div>
               </RaporPaperSheet>
             </div>
-          ))}
+            );
+          })}
         </div>
       )}
 

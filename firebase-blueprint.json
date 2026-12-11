@@ -926,6 +926,10 @@
       "schema": "AppSetting",
       "description": "Nilai akhir rapor & capaian kompetensi terpusat per NPSN sekolah"
     },
+    "/schools/{npsn}/bundled/{bundleId}": {
+      "schema": "AppSetting",
+      "description": "Dokumen gabungan per rombel (nilai akhir grades_{kelas}_{semester}, absensi, master cp_tp) dengan Nested Field Merge"
+    },
     "/schools/{npsn}/assessments/{assessmentId}": {
       "schema": "AppSetting",
       "description": "Nilai formatif & sumatif per kelas/mapel terpusat per NPSN sekolah"

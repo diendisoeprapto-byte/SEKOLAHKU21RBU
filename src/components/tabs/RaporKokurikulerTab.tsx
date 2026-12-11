@@ -1,7 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import { Printer, Sprout, UserCheck } from 'lucide-react';
 import { SchoolProfile, Student, Teacher } from '../../types';
-import { formatNipLabel, resolveKepalaSekolah, resolveWaliKelas } from '../../utils/teacherSync';
+import {
+  formatNipLabel,
+  formatSignatureNipLabel,
+  resolveKepalaSekolah,
+  resolveWaliKelas,
+} from '../../utils/teacherSync';
 import { isSemesterOneLabel } from '../../utils/semesterUtils';
 
 import {
@@ -208,10 +213,10 @@ export const RaporKokurikulerTab: React.FC<Props> = ({
                 <p className="font-medium text-slate-700">Mengetahui,<br />Wali Kelas</p>
                 <div style={{ height: '4cm' }} />
                 <div className="sig-name-line w-44 mx-auto font-black text-slate-900">
-                  {wali?.nama || 'Belum Ditugaskan'}
+                  {wali?.nama || ''}
                 </div>
-                <p className="text-[10px] font-mono text-slate-600">
-                  {formatNipLabel(wali?.statusPegawai, wali?.nip)}
+                <p className="text-[10px] font-mono text-slate-600 min-h-[15px]">
+                  {wali ? formatSignatureNipLabel(wali.statusPegawai, wali.nip) : ''}
                 </p>
               </div>
             </div>

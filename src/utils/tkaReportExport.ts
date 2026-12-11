@@ -329,8 +329,12 @@ const buildIndividualReportSectionHtml = (
         <td style="width:33%;vertical-align:top;">
           <div>${escapeHtml(tanggalCetak)}<br/>Wali Kelas ${escapeHtml(record.kelas)}</div>
           ${WORD_SIGNATURE_SPACER}
-          <div style="font-weight:bold;text-decoration:underline;">${escapeHtml(wali.nama)}</div>
-          <div style="font-size:8.5pt;color:#475569;">${escapeHtml(wali.nipLabel)}</div>
+          ${
+            wali.nama
+              ? `<div style="font-weight:bold;text-decoration:underline;">${escapeHtml(wali.nama)}</div>
+                 <div style="font-size:8.5pt;color:#475569;">${escapeHtml(wali.nipLabel)}</div>`
+              : `<div style="border-bottom:1px solid #0f172a;width:140px;margin:0 auto 3px auto;"></div>`
+          }
         </td>
       </tr>
     </table>
@@ -398,7 +402,8 @@ export const exportClassTkaReportToWord = (
 
   const isSingleSpecificClass =
     classLabel !== 'Semua Kelas 6' && !classLabel.toLowerCase().includes('semua');
-  const wali = isSingleSpecificClass ? options.getWaliKelas(classLabel) : null;
+  const rawWali = isSingleSpecificClass ? options.getWaliKelas(classLabel) : null;
+  const wali = rawWali && rawWali.nama ? rawWali : null;
   const tanggalCetak = options.tanggalCetak || `Jakarta, ${formatTodayIndonesianDate()}`;
 
   const mapelHeadersHtml = options.activeTestedMapels
@@ -719,11 +724,17 @@ const renderIndividualTkaPdfPage = (
   doc.setFontSize(8.8);
   doc.setFont('helvetica', 'bold');
   doc.setTextColor(15, 23, 42);
-  doc.text(wali.nama, cx3, sigY, { align: 'center' });
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8);
-  doc.setTextColor(71, 85, 105);
-  doc.text(wali.nipLabel, cx3, sigY + 4, { align: 'center' });
+  if (wali.nama) {
+    doc.text(wali.nama, cx3, sigY, { align: 'center' });
+    if (wali.nipLabel) {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8);
+      doc.setTextColor(71, 85, 105);
+      doc.text(wali.nipLabel, cx3, sigY + 4, { align: 'center' });
+    }
+  } else {
+    doc.line(cx3 - 20, sigY, cx3 + 20, sigY);
+  }
 
   doc.setFontSize(7.2);
   doc.setTextColor(100, 116, 139);
@@ -868,7 +879,8 @@ export const exportClassTkaReportToPdf = async (
 
   const isSingleSpecificClass =
     classLabel !== 'Semua Kelas 6' && !classLabel.toLowerCase().includes('semua');
-  const wali = isSingleSpecificClass ? options.getWaliKelas(classLabel) : null;
+  const rawWali = isSingleSpecificClass ? options.getWaliKelas(classLabel) : null;
+  const wali = rawWali && rawWali.nama ? rawWali : null;
   const tanggalCetak = options.tanggalCetak || `Jakarta, ${formatTodayIndonesianDate()}`;
 
   doc.setFontSize(9);

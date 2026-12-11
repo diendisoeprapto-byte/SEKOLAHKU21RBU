@@ -12,7 +12,7 @@ import {
   KokurikulerTermConfig,
   getPredikatLabel,
 } from './kokurikulerStorage';
-import { formatNipLabel } from './teacherSync';
+import { formatNipLabel, formatSignatureNipLabel, resolveWaliKelas } from './teacherSync';
 import { isSemesterOneLabel } from './semesterUtils';
 import { computeKktpIntervals } from './kktpInterval';
 import {
@@ -408,6 +408,7 @@ export async function downloadERaporNilaiPdf(params: {
   activeClass: string;
   kepsek: { nama: string; status: string; nip: string };
   wali: Teacher | undefined;
+  teachers?: Teacher[];
   paperSize: 'A4' | 'F4';
   kokurikulerConfig: KokurikulerTermConfig;
   withKop?: boolean;
@@ -424,6 +425,7 @@ export async function downloadERaporNilaiPdf(params: {
     activeClass,
     kepsek,
     wali,
+    teachers,
     paperSize,
     kokurikulerConfig,
     withKop = true,
@@ -482,11 +484,6 @@ export async function downloadERaporNilaiPdf(params: {
     (kepsek.status as any) || 'PNS',
     kepsek.nip || '197710102017082001'
   );
-  const waliNama = wali?.nama || 'Endi Soeprapto, S.Pd., Gr.';
-  const waliNip = formatNipLabel(
-    wali?.statusPegawai || 'PPPK',
-    wali?.nip || '198901022022211013'
-  );
 
   interface PageFooterMeta {
     pdfPageNo: number;
@@ -522,6 +519,14 @@ export async function downloadERaporNilaiPdf(params: {
   bundles.forEach((b, bIdx) => {
     if (bIdx > 0) docPdf.addPage(format, 'portrait');
     ensureCurrentPageWatermark();
+
+    const effectiveWali = teachers
+      ? resolveWaliKelas(teachers, b.student.kelas || activeClass)
+      : wali;
+    const waliNama = (effectiveWali?.nama || '').trim();
+    const waliNip = effectiveWali
+      ? formatSignatureNipLabel(effectiveWali.statusPegawai, effectiveWali.nip)
+      : '';
 
     let studentPageNo = 1;
     const registerCurrentPage = (): number => {
@@ -1026,13 +1031,17 @@ export async function downloadERaporNilaiPdf(params: {
     docPdf.setFont('helvetica', 'bold');
     docPdf.setFontSize(8.5);
     docPdf.setTextColor(15, 23, 42);
-    docPdf.text(waliNama, rightCenterX, y + 22.8, { align: 'center' });
-    const waliNameW = Math.max(42, docPdf.getTextWidth(waliNama) + 4);
+    if (waliNama) {
+      docPdf.text(waliNama, rightCenterX, y + 22.8, { align: 'center' });
+    }
+    const waliNameW = waliNama ? Math.max(42, docPdf.getTextWidth(waliNama) + 4) : 42;
     docPdf.line(rightCenterX - waliNameW / 2, y + 23.8, rightCenterX + waliNameW / 2, y + 23.8);
-    docPdf.setFont('helvetica', 'normal');
-    docPdf.setFontSize(7.6);
-    docPdf.setTextColor(71, 85, 105);
-    docPdf.text(waliNip, rightCenterX, y + 27.4, { align: 'center' });
+    if (waliNip) {
+      docPdf.setFont('helvetica', 'normal');
+      docPdf.setFontSize(7.6);
+      docPdf.setTextColor(71, 85, 105);
+      docPdf.text(waliNip, rightCenterX, y + 27.4, { align: 'center' });
+    }
 
     // Tingkat Bawah (jarak 2cm / 20mm di bawah baris tanda tangan atas, rata tengah)
     const tier2Y = y + 48;

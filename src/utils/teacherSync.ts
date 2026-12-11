@@ -287,15 +287,30 @@ export function sortTeachersByHierarchy(list: Teacher[]): Teacher[] {
 
 export const sortByJabatanHierarchy = sortTeachersByHierarchy;
 
+function normalizeKelasAssignment(raw?: string): string {
+  const s = String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+  if (!s) return '';
+  const stripped = s
+    .replace(/^(wali\s+kelas|guru\s+kelas|wali|kelas)\s*[:\-]?\s+/i, '')
+    .replace(/^kelas\s+/i, '')
+    .trim();
+  return stripped.replace(/\s+/g, '');
+}
+
 export function resolveWaliKelas(teachers: Teacher[] = [], kelas?: string): Teacher | undefined {
   if (!kelas) return undefined;
   const target = kelas.trim().toLowerCase();
-  const targetNoPrefix = target.replace(/^kelas\s+/, '');
+  const targetNorm = normalizeKelasAssignment(kelas);
+  if (!targetNorm) return undefined;
+
   // 1. Cek guru dengan penugasan utama sebagai wali kelas tersebut
   const primary = teachers.find((t) => {
     const p = (t.penugasan || '').trim().toLowerCase();
     if (!p) return false;
-    return p === target || p.replace(/^kelas\s+/, '') === targetNoPrefix;
+    return p === target || normalizeKelasAssignment(p) === targetNorm;
   });
   if (primary) return primary;
 
@@ -303,7 +318,7 @@ export function resolveWaliKelas(teachers: Teacher[] = [], kelas?: string): Teac
   return teachers.find((t) => {
     const tt = (t.tugasTambahanKelas || '').trim().toLowerCase();
     if (!tt) return false;
-    return tt === target || tt.replace(/^kelas\s+/, '') === targetNoPrefix;
+    return tt === target || normalizeKelasAssignment(tt) === targetNorm;
   });
 }
 
@@ -323,6 +338,11 @@ export function formatNomorKepegawaian(
 
 export function formatNipLabel(status?: string, nip?: string): string {
   return formatNomorKepegawaian(status, nip);
+}
+
+export function formatSignatureNipLabel(status?: string, nip?: string): string {
+  const formatted = formatNomorKepegawaian(status, nip);
+  return formatted === '-' ? '' : formatted;
 }
 
 export function syncProfileKepsekWithTeachers(

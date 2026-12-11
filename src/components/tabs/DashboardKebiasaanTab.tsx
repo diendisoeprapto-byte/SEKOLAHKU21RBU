@@ -34,7 +34,12 @@ import { db, guardReadOnlyFirestore } from '../../utils/firebase';
 import { KebiasaanReportItem, TUJUH_KEBIASAAN_LIST, Student, SchoolProfile, Teacher, KaldikDay, ActiveUser, isReadOnlyRole } from '../../types';
 import { CLASSES_LIST } from '../../utils/storage';
 import { getLocalTodayStr } from '../../utils/dateUtils';
-import { formatNipLabel, resolveKepalaSekolah, resolveWaliKelas } from '../../utils/teacherSync';
+import {
+  formatNipLabel,
+  formatSignatureNipLabel,
+  resolveKepalaSekolah,
+  resolveWaliKelas,
+} from '../../utils/teacherSync';
 import { getDefaultMonthForSemester, isDateInSemester } from '../../utils/semesterUtils';
 import { KebiasaanIndicatorAnalysis } from '../kebiasaan/KebiasaanIndicatorAnalysis';
 import {
@@ -734,9 +739,9 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
   const waliTeacher = useMemo(() => {
     if (!teachers || teachers.length === 0) return null;
     if (printClass !== 'Semua Kelas') {
-      return resolveWaliKelas(teachers, printClass) || teachers[0];
+      return resolveWaliKelas(teachers, printClass) || null;
     }
-    return teachers.find((t) => t.penugasan?.includes('Kelas')) || teachers[0];
+    return teachers.find((t) => t.penugasan?.includes('Kelas')) || null;
   }, [teachers, printClass]);
 
   const kepsekInfo = useMemo(
@@ -2142,12 +2147,21 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
                     </div>
                     <div style={{ height: '4cm' }} />
                     <div>
-                      <p className="font-bold underline tracking-tight text-slate-900">
-                        {waliTeacher?.nama || 'Belum Ditugaskan'}
-                      </p>
-                      <p className="text-[11px] font-mono text-slate-700">
-                        {formatNipLabel(waliTeacher?.statusPegawai, waliTeacher?.nip)}
-                      </p>
+                      {waliTeacher?.nama ? (
+                        <>
+                          <p className="font-bold underline tracking-tight text-slate-900">
+                            {waliTeacher.nama}
+                          </p>
+                          <p className="text-[11px] font-mono text-slate-700 min-h-[16px]">
+                            {formatSignatureNipLabel(waliTeacher.statusPegawai, waliTeacher.nip)}
+                          </p>
+                        </>
+                      ) : (
+                        <>
+                          <div className="w-40 border-b border-slate-700 mx-auto mb-1" />
+                          <p className="text-[11px] font-mono text-slate-700 min-h-[16px]" />
+                        </>
+                      )}
                     </div>
                   </div>
                 </div>

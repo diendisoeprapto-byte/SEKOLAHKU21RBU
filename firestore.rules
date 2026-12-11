@@ -749,6 +749,10 @@ service cloud.firestore {
         allow list: if isValidTenantId(npsn);
         allow get, create, update, delete: if isValidTenantId(npsn) && isValidDocKey(gradeId, 240);
       }
+      match /bundled/{bundleId} {
+        allow list: if isValidTenantId(npsn);
+        allow get, create, update, delete: if isValidTenantId(npsn) && isValidDocKey(bundleId, 240);
+      }
       match /assessments/{assessmentId} {
         allow list: if isValidTenantId(npsn);
         allow get, create, update, delete: if isValidTenantId(npsn) && isValidDocKey(assessmentId, 240);

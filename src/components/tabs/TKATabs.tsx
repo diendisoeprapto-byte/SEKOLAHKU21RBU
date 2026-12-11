@@ -170,7 +170,12 @@ import {
 } from '../../utils/tkaDocxImporter';
 import { TkaDocxPreviewModal } from '../modals/TkaDocxPreviewModal';
 import { compressQuestionImage } from '../../utils/imageUtils';
-import { formatNipLabel, resolveKepalaSekolah, resolveWaliKelas } from '../../utils/teacherSync';
+import {
+  formatNipLabel,
+  formatSignatureNipLabel,
+  resolveKepalaSekolah,
+  resolveWaliKelas,
+} from '../../utils/teacherSync';
 import { exportTkaAnalisisToPdf } from '../../utils/analisisReportExport';
 import { QuestionContent } from '../QuestionContent';
 import { ManualTkaScoreModal, ManualTkaModalSeed } from './ManualTkaScoreModal';
@@ -8256,8 +8261,8 @@ export const TKATabs: React.FC<Props> = ({
           getWaliKelas: (cls: string) => {
             const wali = resolveWaliKelas(teachers, cls);
             return {
-              nama: wali?.nama || 'Belum Ditugaskan',
-              nipLabel: formatNipLabel(wali?.statusPegawai, wali?.nip),
+              nama: (wali?.nama || '').trim(),
+              nipLabel: wali ? formatSignatureNipLabel(wali.statusPegawai, wali.nip) : '',
             };
           },
           activeTestedMapels: activeTestedMapels.map((d) => ({
@@ -11997,12 +12002,21 @@ export const TKATabs: React.FC<Props> = ({
                       Jakarta, {tglRapor}<br />Wali Kelas {selectedHasilStudent.kelas}
                     </p>
                     <div style={{ height: '4cm' }} />
-                    <p className="font-black text-slate-800 underline">
-                      {waliRaporTka?.nama || 'Belum Ditugaskan'}
-                    </p>
-                    <p className="text-[10px] font-mono text-slate-500 tabular-nums">
-                      {formatNipLabel(waliRaporTka?.statusPegawai, waliRaporTka?.nip)}
-                    </p>
+                    {waliRaporTka?.nama ? (
+                      <>
+                        <p className="font-black text-slate-800 underline">
+                          {waliRaporTka.nama}
+                        </p>
+                        <p className="text-[10px] font-mono text-slate-500 tabular-nums min-h-[15px]">
+                          {formatSignatureNipLabel(waliRaporTka.statusPegawai, waliRaporTka.nip)}
+                        </p>
+                      </>
+                    ) : (
+                      <>
+                        <div className="w-36 border-b border-slate-400 mx-auto mb-1" />
+                        <p className="text-[10px] font-mono text-slate-500 tabular-nums min-h-[15px]" />
+                      </>
+                    )}
                   </div>
                 </div>
               );
@@ -12055,8 +12069,8 @@ export const TKATabs: React.FC<Props> = ({
                     getWaliKelas: (cls: string) => {
                       const wali = resolveWaliKelas(teachers, cls);
                       return {
-                        nama: wali?.nama || 'Belum Ditugaskan',
-                        nipLabel: formatNipLabel(wali?.statusPegawai, wali?.nip),
+                        nama: (wali?.nama || '').trim(),
+                        nipLabel: wali ? formatSignatureNipLabel(wali.statusPegawai, wali.nip) : '',
                       };
                     },
                     activeTestedMapels: [],
@@ -12106,8 +12120,8 @@ export const TKATabs: React.FC<Props> = ({
                     getWaliKelas: (cls: string) => {
                       const wali = resolveWaliKelas(teachers, cls);
                       return {
-                        nama: wali?.nama || 'Belum Ditugaskan',
-                        nipLabel: formatNipLabel(wali?.statusPegawai, wali?.nip),
+                        nama: (wali?.nama || '').trim(),
+                        nipLabel: wali ? formatSignatureNipLabel(wali.statusPegawai, wali.nip) : '',
                       };
                     },
                     activeTestedMapels: [],
