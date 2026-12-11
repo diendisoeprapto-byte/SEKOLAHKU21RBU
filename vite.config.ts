@@ -147,6 +147,10 @@ export default defineConfig(() => {
       alias: {
         '@': path.resolve(__dirname, '.'),
       },
+      dedupe: ['react', 'react-dom'],
+    },
+    optimizeDeps: {
+      entries: ['index.html'],
     },
     build: {
       chunkSizeWarningLimit: 1200,
