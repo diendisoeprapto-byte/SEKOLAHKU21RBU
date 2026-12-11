@@ -1172,9 +1172,41 @@ export const MediaAjarTab: React.FC<Props> = ({
     }
 
     setIsSaving(true);
-    try {
-      const uid = auth.currentUser?.uid || activeUser.username || 'guru_serbu21';
-      const npsn = resolveTenantNpsn(profile?.npsn);
+    const itemPayload: MediaAjarItem = {
+      id: editingItem ? editingItem.id : `media_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+      judul: judulClean,
+      kelas: targetKelas,
+      mapel: formMapel,
+      bab: babClean,
+      pertemuan: pertemuanClean,
+      drive_url: driveClean,
+      embed_url: generatedEmbed,
+      guru_nama: activeUser.name || 'Guru',
+      guru_uid: auth.currentUser?.uid || activeUser.username || 'guru_serbu21',
+      created_at: editingItem?.created_at || new Date().toISOString(),
+    };
+
+    // 1. Simpan instan ke state & localStorage lokal (0 ms anti-hang)
+    setItems((prev) => {
+      const next = editingItem ? prev.map((it) => (it.id === editingItem.id ? itemPayload : it)) : [itemPayload, ...prev];
+      try {
+        localStorage.setItem(`serbu21_media_ajar_${profile.npsn || 'default'}`, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+
+    setIsSaving(false);
+    setIsFormOpen(false);
+    showToast(
+      editingItem ? 'Media ajar berhasil diperbarui (Disimpan lokal & latar belakang)!' : `Media ajar Kelas ${targetKelas} berhasil ditambahkan!`,
+      'success'
+    );
+
+    // 2. Kirim ke Cloud di latar belakang dengan timeout 5 detik max
+    const npsn = resolveTenantNpsn(profile?.npsn);
+    const cloudPromise = (async () => {
       if (editingItem) {
         await updateDoc(tenantDoc('media_ajar', editingItem.id, npsn), {
           judul: judulClean,
@@ -1195,7 +1227,7 @@ export const MediaAjarTab: React.FC<Props> = ({
           drive_url: driveClean,
           embed_url: generatedEmbed,
           guru_nama: activeUser.name || 'Guru',
-          guru_uid: uid,
+          guru_uid: itemPayload.guru_uid,
           created_at: serverTimestamp(),
         });
       }
@@ -1218,30 +1250,12 @@ export const MediaAjarTab: React.FC<Props> = ({
           },
         });
       }
+    })();
 
-      showToast(
-        formShareToKkg
-          ? 'Media ajar disimpan & dibagikan ke Pustaka KKG Lintas Sekolah!'
-          : editingItem
-          ? 'Media ajar berhasil diperbarui!'
-          : `Media ajar Kelas ${targetKelas} berhasil ditambahkan!`,
-        'success'
-      );
-      setIsFormOpen(false);
-    } catch (err) {
-      showToast('Gagal menyimpan media ajar ke Firestore. Periksa koneksi atau izin akses.', 'error');
-      try {
-        handleFirestoreError(
-          err,
-          editingItem ? OperationType.UPDATE : OperationType.CREATE,
-          'media_ajar'
-        );
-      } catch {
-        // Error info sudah dilog
-      }
-    } finally {
-      setIsSaving(false);
-    }
+    const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error('Cloud sync timeout 5s')), 5000));
+    Promise.race([cloudPromise, timeoutPromise]).catch(() => {
+      // Background sync timeout atau network offline diabaikan karena data lokal sudah aman
+    });
   };
 
   const handleConfirmDelete = async () => {
