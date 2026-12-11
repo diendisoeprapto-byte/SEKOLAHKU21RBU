@@ -1,5 +1,5 @@
 import { SchoolProfile, Teacher, Student, Subject, KaldikDay, AssessmentData, CBTExam, CBTExamResult, ExamResultsResetMeta, ExamDeletionLogEntry, ActiveUser, StudentReportNotes, TKACpTp, TKAQuestion } from '../types';
-import { DEFAULT_SCHOOL_PROFILE, DEFAULT_TEACHERS, DEFAULT_STUDENTS, DEFAULT_SUBJECTS, DEFAULT_KALDIK_HOLIDAYS, DEFAULT_CBT_EXAM, DEFAULT_TKA_CP_TP, DEFAULT_TKA_QUESTIONS } from '../data/defaultData';
+import { DEFAULT_SCHOOL_PROFILE, DEFAULT_SUBJECTS, DEFAULT_KALDIK_HOLIDAYS, DEFAULT_CBT_EXAM, DEFAULT_TKA_CP_TP, DEFAULT_TKA_QUESTIONS } from '../data/defaultData';
 import { getDefaultSubjectsForGrade, getGradeNumberFromClass } from '../data/classCurriculumData';
 import { getLocalTodayStr } from './dateUtils';
 import { idbGet, idbRemove, idbSet } from './idbStorage';
@@ -7,34 +7,97 @@ import { isSemesterOneLabel } from './semesterUtils';
 import { extractSubjectReligion } from './religionUtils';
 import { APP_VERSION, APP_VERSION_FOOTER_TEXT } from './appVersion';
 
-const STORAGE_KEYS = {
-  PROFILE: 'sekolahku_school_profile',
-  TEACHERS: 'sekolahku_teachers',
-  STUDENTS: 'sekolahku_students',
-  SUBJECTS: 'sekolahku_subjects',
-  SUBJECTS_BY_CLASS: 'sekolahku_subjects_by_class',
-  KALDIK: 'sekolahku_kaldik_holidays',
-  ATTENDANCE: 'sekolahku_attendance_records',
-  ASSESSMENTS: 'sekolahku_assessments_data',
-  AS_COUNT: 'sekolahku_assessment_counts', // subject/class -> number of AS columns
-  NOTES: 'sekolahku_report_notes',
-  CBT_EXAMS: 'sekolahku_cbt_exams',
-  CBT_DURATIONS: 'sekolahku_cbt_durations',
-  CBT_ACTIVE_PACKAGES: 'sekolahku_cbt_active_packages',
-  CBT_RESULTS: 'sekolahku_cbt_results',
-  TKA_CP_TP: 'sekolahku_tka_cp_tp',
-  TKA_QUESTIONS: 'sekolahku_tka_questions',
-  TKA_DURATIONS: 'sekolahku_tka_durations',
-  TKA_ACTIVE_PACKAGES: 'sekolahku_tka_active_packages',
-  TKA_RESULTS: 'sekolahku_tka_results',
-  TKA_SUBMISSIONS: 'sekolahku_tka_submissions',
-  EXAM_RESET_META: 'sekolahku_exam_results_reset_meta',
-  EXAM_DELETION_LOG: 'sekolahku_exam_deletion_log',
+export const STORAGE_KEYS = {
+  PROFILE: 'serbu21_data_school_profile',
+  TEACHERS: 'serbu21_data_teachers',
+  STUDENTS: 'serbu21_data_students',
+  SUBJECTS: 'serbu21_data_subjects',
+  SUBJECTS_BY_CLASS: 'serbu21_data_subjects_by_class',
+  KALDIK: 'serbu21_data_kaldik_holidays',
+  ATTENDANCE: 'serbu21_data_attendance_records',
+  ASSESSMENTS: 'serbu21_data_assessments_data',
+  AS_COUNT: 'serbu21_data_assessment_counts', // subject/class -> number of AS columns
+  NOTES: 'serbu21_data_report_notes',
+  CBT_EXAMS: 'serbu21_data_cbt_exams',
+  CBT_DURATIONS: 'serbu21_data_cbt_durations',
+  CBT_ACTIVE_PACKAGES: 'serbu21_data_cbt_active_packages',
+  CBT_RESULTS: 'serbu21_data_cbt_results',
+  TKA_CP_TP: 'serbu21_data_tka_cp_tp',
+  TKA_QUESTIONS: 'serbu21_data_tka_questions',
+  TKA_DURATIONS: 'serbu21_data_tka_durations',
+  TKA_ACTIVE_PACKAGES: 'serbu21_data_tka_active_packages',
+  TKA_RESULTS: 'serbu21_data_tka_results',
+  TKA_SUBMISSIONS: 'serbu21_data_tka_submissions',
+  EXAM_RESET_META: 'serbu21_data_exam_results_reset_meta',
+  EXAM_DELETION_LOG: 'serbu21_data_exam_deletion_log',
   ACTIVE_USER: 'sekolahku_active_user',
   ACTIVE_YEAR: 'sekolahku_active_year',
   ACTIVE_SEMESTER: 'sekolahku_active_semester',
   ACTIVE_CLASS: 'sekolahku_active_class',
   ADMIN_PASSWORD: 'sekolahku_admin_password',
+};
+
+const LEGACY_KEY_MAP: Record<string, string[]> = {
+  serbu21_data_school_profile: ['sekolahku_school_profile', 'sekolahku_profile_v1'],
+  serbu21_data_teachers: ['sekolahku_teachers'],
+  serbu21_data_students: ['sekolahku_students'],
+  serbu21_data_subjects: ['sekolahku_subjects'],
+  serbu21_data_subjects_by_class: ['sekolahku_subjects_by_class'],
+  serbu21_data_kaldik_holidays: ['sekolahku_kaldik_holidays'],
+  serbu21_data_attendance_records: ['sekolahku_attendance_records'],
+  serbu21_data_assessment_counts: ['sekolahku_assessment_counts'],
+  serbu21_data_report_notes: ['sekolahku_report_notes'],
+  serbu21_data_cbt_exams: ['sekolahku_cbt_exams'],
+  serbu21_data_cbt_durations: ['sekolahku_cbt_durations'],
+  serbu21_data_cbt_active_packages: ['sekolahku_cbt_active_packages'],
+  serbu21_data_cbt_results: ['sekolahku_cbt_results'],
+  serbu21_data_tka_cp_tp: ['sekolahku_tka_cp_tp'],
+  serbu21_data_tka_questions: ['sekolahku_tka_questions'],
+  serbu21_data_tka_durations: ['sekolahku_tka_durations'],
+  serbu21_data_tka_active_packages: ['sekolahku_tka_active_packages'],
+  serbu21_data_tka_results: ['sekolahku_tka_results'],
+  serbu21_data_tka_submissions: ['sekolahku_tka_submissions'],
+  serbu21_data_exam_results_reset_meta: ['sekolahku_exam_results_reset_meta'],
+  serbu21_data_exam_deletion_log: ['sekolahku_exam_deletion_log'],
+};
+
+const REVERSE_LEGACY_TO_CANONICAL: Record<string, string> = Object.entries(LEGACY_KEY_MAP).reduce(
+  (acc, [canonical, legacyList]) => {
+    legacyList.forEach((leg) => {
+      acc[leg] = canonical;
+    });
+    return acc;
+  },
+  {} as Record<string, string>
+);
+
+export const normalizeImmutableStorageKey = (key: string): string => {
+  if (!key) return key;
+  if (REVERSE_LEGACY_TO_CANONICAL[key]) return REVERSE_LEGACY_TO_CANONICAL[key];
+  if (key.startsWith('sekolahku_assessments_data_')) {
+    return key.replace(/^sekolahku_assessments_data_/, `${STORAGE_KEYS.ASSESSMENTS}_`);
+  }
+  if (key.startsWith('sekolahku_report_notes_')) {
+    return key.replace(/^sekolahku_report_notes_/, `${STORAGE_KEYS.NOTES}_`);
+  }
+  if (key.startsWith('sekolahku_manual_attendance_v1_')) {
+    return key.replace(/^sekolahku_manual_attendance_v1_/, 'serbu21_data_manual_attendance_');
+  }
+  if (key.startsWith('sekolahku_kokurikuler_v7_')) {
+    return key.replace(/^sekolahku_kokurikuler_v7_kokurikuler_v7_/, 'serbu21_data_kokurikuler_')
+      .replace(/^sekolahku_kokurikuler_v7_/, 'serbu21_data_kokurikuler_');
+  }
+  if (key === 'sekolahku_final_grades_v1') return 'serbu21_data_final_grades';
+  if (key === 'sekolahku_final_grade_lock_v1') return 'serbu21_data_final_grade_lock';
+  if (key === 'sekolahku_inklusi_cp_tp_v1') return 'serbu21_data_inklusi_cp_tp';
+  if (key === 'sekolahku_buku_induk_v1') return 'serbu21_data_buku_induk';
+  if (key.startsWith('serbu21_media_ajar_')) {
+    return key.replace(/^serbu21_media_ajar_/, 'serbu21_data_media_ajar_');
+  }
+  if (key.startsWith('serbu21_perpustakaan_')) {
+    return key.replace(/^serbu21_perpustakaan_/, 'serbu21_data_perpustakaan_');
+  }
+  return key;
 };
 
 export const MAX_QUESTIONS_PER_PACKAGE = 50;
@@ -115,18 +178,41 @@ const saveHeavyCollection = <T>(key: string, value: T): boolean => {
   return true;
 };
 
+export const getMigratedLocalStorageItem = (canonicalKey: string, extraLegacyKeys: string[] = []): string | null => {
+  try {
+    const direct = localStorage.getItem(canonicalKey);
+    if (direct !== null) return direct;
+    const legacyCandidates = [...(LEGACY_KEY_MAP[canonicalKey] || []), ...extraLegacyKeys];
+    for (const legacyKey of legacyCandidates) {
+      if (!legacyKey || legacyKey === canonicalKey) continue;
+      const val = localStorage.getItem(legacyKey);
+      if (val !== null) {
+        safeSetLocalStorage(canonicalKey, val);
+        return val;
+      }
+    }
+  } catch {
+    // ignore storage read errors
+  }
+  return null;
+};
+
 const getHeavyCollection = <T>(key: string, fallback: T | (() => T), emptyIfOffloaded: T): T => {
   if (Object.prototype.hasOwnProperty.call(inMemoryLargeCache, key)) {
     return inMemoryLargeCache[key] as T;
   }
   try {
-    const raw = localStorage.getItem(key);
+    const raw = getMigratedLocalStorageItem(key);
     if (raw !== null) {
       const parsed = JSON.parse(raw) as T;
       inMemoryLargeCache[key] = parsed;
       return parsed;
     }
-    if (localStorage.getItem(idbMarkerForKey(key)) === 'true') {
+    const legacyCandidates = LEGACY_KEY_MAP[key] || [];
+    if (
+      localStorage.getItem(idbMarkerForKey(key)) === 'true' ||
+      legacyCandidates.some((leg) => localStorage.getItem(idbMarkerForKey(leg)) === 'true')
+    ) {
       return emptyIfOffloaded;
     }
   } catch {
@@ -136,22 +222,24 @@ const getHeavyCollection = <T>(key: string, fallback: T | (() => T), emptyIfOffl
 };
 
 export const markLargeCollectionHydratedFromCloud = (key: string) => {
-  cloudHydratedLargeKeys.add(key);
+  cloudHydratedLargeKeys.add(normalizeImmutableStorageKey(key));
 };
 
 export const hasStoredTKAQuestionsLocal = (): boolean => {
   return (
     Object.prototype.hasOwnProperty.call(inMemoryLargeCache, STORAGE_KEYS.TKA_QUESTIONS) ||
-    localStorage.getItem(STORAGE_KEYS.TKA_QUESTIONS) !== null ||
-    localStorage.getItem(idbMarkerForKey(STORAGE_KEYS.TKA_QUESTIONS)) === 'true'
+    getMigratedLocalStorageItem(STORAGE_KEYS.TKA_QUESTIONS) !== null ||
+    localStorage.getItem(idbMarkerForKey(STORAGE_KEYS.TKA_QUESTIONS)) === 'true' ||
+    localStorage.getItem(idbMarkerForKey('sekolahku_tka_questions')) === 'true'
   );
 };
 
 export const hasStoredCBTExamsLocal = (): boolean => {
   return (
     Object.prototype.hasOwnProperty.call(inMemoryLargeCache, STORAGE_KEYS.CBT_EXAMS) ||
-    localStorage.getItem(STORAGE_KEYS.CBT_EXAMS) !== null ||
-    localStorage.getItem(idbMarkerForKey(STORAGE_KEYS.CBT_EXAMS)) === 'true'
+    getMigratedLocalStorageItem(STORAGE_KEYS.CBT_EXAMS) !== null ||
+    localStorage.getItem(idbMarkerForKey(STORAGE_KEYS.CBT_EXAMS)) === 'true' ||
+    localStorage.getItem(idbMarkerForKey('sekolahku_cbt_exams')) === 'true'
   );
 };
 
@@ -165,14 +253,29 @@ export interface HydrateIDBCallbacks {
 }
 
 export const hydrateLargeCollectionsFromIDB = async (callbacks?: HydrateIDBCallbacks): Promise<void> => {
-  const results = await Promise.all(LARGE_COLLECTION_KEYS.map((key) => idbGet<any>(key)));
+  const results = await Promise.all(
+    LARGE_COLLECTION_KEYS.map(async (key) => {
+      const val = await idbGet<any>(key);
+      if (val !== null && val !== undefined) return val;
+      for (const leg of LEGACY_KEY_MAP[key] || []) {
+        const legacyVal = await idbGet<any>(leg);
+        if (legacyVal !== null && legacyVal !== undefined) {
+          void idbSet(key, legacyVal);
+          return legacyVal;
+        }
+      }
+      return null;
+    })
+  );
 
   LARGE_COLLECTION_KEYS.forEach((key, idx) => {
     const idbVal = results[idx];
     if (idbVal === null || idbVal === undefined) return;
     if (cloudHydratedLargeKeys.has(key)) return;
 
-    const isOffloaded = localStorage.getItem(idbMarkerForKey(key)) === 'true';
+    const isOffloaded =
+      localStorage.getItem(idbMarkerForKey(key)) === 'true' ||
+      (LEGACY_KEY_MAP[key] || []).some((leg) => localStorage.getItem(idbMarkerForKey(leg)) === 'true');
     const hasMemory = Object.prototype.hasOwnProperty.call(inMemoryLargeCache, key);
     if (hasMemory && !isOffloaded) return;
 
@@ -268,7 +371,7 @@ export const resetStoredAdminPassword = () => {
 };
 
 export const getStoredProfile = (): SchoolProfile => {
-  const data = localStorage.getItem(STORAGE_KEYS.PROFILE);
+  const data = getMigratedLocalStorageItem(STORAGE_KEYS.PROFILE);
   if (!data) return DEFAULT_SCHOOL_PROFILE;
   try {
     const parsed = JSON.parse(data) as SchoolProfile;
@@ -286,16 +389,24 @@ export const saveStoredProfile = (profile: SchoolProfile) => {
   safeSetLocalStorage(STORAGE_KEYS.PROFILE, JSON.stringify(profile));
 };
 
+/**
+ * Mengembalikan daftar guru dari penyimpanan lokal (`serbu21_data_teachers`).
+ * Tidak pernah melakukan auto-seed data dummy agar data asli sekolah di Cloud tidak tertimpa.
+ */
 export const getStoredTeachers = (): Teacher[] => {
-  return getHeavyCollection<Teacher[]>(STORAGE_KEYS.TEACHERS, DEFAULT_TEACHERS, []);
+  return getHeavyCollection<Teacher[]>(STORAGE_KEYS.TEACHERS, [], []);
 };
 
 export const saveStoredTeachers = (teachers: Teacher[]) => {
   saveHeavyCollection(STORAGE_KEYS.TEACHERS, teachers);
 };
 
+/**
+ * Mengembalikan daftar murid dari penyimpanan lokal (`serbu21_data_students`).
+ * Tidak pernah melakukan auto-seed data dummy agar data asli sekolah di Cloud tidak tertimpa.
+ */
 export const getStoredStudents = (): Student[] => {
-  return getHeavyCollection<Student[]>(STORAGE_KEYS.STUDENTS, DEFAULT_STUDENTS, []);
+  return getHeavyCollection<Student[]>(STORAGE_KEYS.STUDENTS, [], []);
 };
 
 export const saveStoredStudents = (students: Student[]) => {
@@ -503,7 +614,7 @@ const cloneSubjectsForClass = (subjects: Subject[], kelasName: string): Subject[
   }));
 
 export const getStoredSubjectsByClass = (): Record<string, Subject[]> => {
-  const data = localStorage.getItem(STORAGE_KEYS.SUBJECTS_BY_CLASS);
+  const data = getMigratedLocalStorageItem(STORAGE_KEYS.SUBJECTS_BY_CLASS);
   if (data) {
     try {
       return JSON.parse(data);
@@ -650,7 +761,7 @@ export const saveStoredSubjects = (subjects: Subject[], kelasName?: string) => {
 };
 
 export const getStoredKaldik = (): KaldikDay[] => {
-  const data = localStorage.getItem(STORAGE_KEYS.KALDIK);
+  const data = getMigratedLocalStorageItem(STORAGE_KEYS.KALDIK);
   if (!data) return DEFAULT_KALDIK_HOLIDAYS;
   try {
     return JSON.parse(data);
@@ -672,29 +783,10 @@ export interface AttendanceRecordItem {
   updatedAt?: string;
 }
 
-const buildInitialAttendance = (): Record<string, AttendanceRecordItem> => {
-  if (localStorage.getItem('sekolahku_attendance_seeded') === 'true') {
-    return {};
-  }
-  const today = getLocalTodayStr();
-  const initial: Record<string, AttendanceRecordItem> = {};
-  DEFAULT_STUDENTS.forEach((s, idx) => {
-    const status = idx === 3 ? 'S' : idx === 5 ? 'I' : 'H';
-    initial[`${today}_${s.id}`] = {
-      id: `${today}_${s.id}`,
-      studentId: s.id,
-      date: today,
-      status,
-      time: '06:45',
-    };
-  });
-  return initial;
-};
-
 export const getStoredAttendance = (): Record<string, AttendanceRecordItem> => {
   return getHeavyCollection<Record<string, AttendanceRecordItem>>(
     STORAGE_KEYS.ATTENDANCE,
-    buildInitialAttendance,
+    {},
     {}
   );
 };
@@ -705,7 +797,7 @@ export const saveStoredAttendance = (records: Record<string, AttendanceRecordIte
 
 // Assessment counts map: key is `${year}_${semester}_${kelas}_${subjectId}`, value is number of AS (default 4)
 export const getAssessmentCount = (key: string): number => {
-  const data = localStorage.getItem(STORAGE_KEYS.AS_COUNT);
+  const data = getMigratedLocalStorageItem(STORAGE_KEYS.AS_COUNT);
   if (!data) return 4;
   try {
     const parsed = JSON.parse(data);
@@ -716,7 +808,7 @@ export const getAssessmentCount = (key: string): number => {
 };
 
 export const setAssessmentCount = (key: string, count: number) => {
-  const data = localStorage.getItem(STORAGE_KEYS.AS_COUNT);
+  const data = getMigratedLocalStorageItem(STORAGE_KEYS.AS_COUNT);
   let parsed: Record<string, number> = {};
   if (data) {
     try {
@@ -732,33 +824,10 @@ export const setAssessmentCount = (key: string, count: number) => {
 
 // Assessment data: key is `${year}_${semester}_${kelas}_${subjectId}`
 export const getStoredAssessments = (key: string): AssessmentData => {
-  const data = localStorage.getItem(`${STORAGE_KEYS.ASSESSMENTS}_${key}`);
+  const data = getMigratedLocalStorageItem(`${STORAGE_KEYS.ASSESSMENTS}_${key}`, [
+    `sekolahku_assessments_data_${key}`,
+  ]);
   if (!data) {
-    const parts = String(key || '').split('_');
-    const yearPart = parts[0] || '';
-    const semPart = parts[1] || '';
-    // Generate default sample grades ONLY for the initial default term (2026/2027 Semester 1)
-    if (yearPart === '2026/2027' && isSemesterOneLabel(semPart)) {
-      const initial: AssessmentData = {};
-      DEFAULT_STUDENTS.forEach((s, idx) => {
-        const base = 78 + (idx % 12);
-        initial[s.id] = {
-          sumatif: {
-            1: base + 2,
-            2: base,
-            3: Math.max(70, base - 3),
-            4: base + 4,
-          },
-          remedial: {
-            3: base >= 75 ? 0 : 75,
-          },
-          asts: base + 1,
-          asas: base + 3,
-          catatan: 'Menunjukkan penguasaan materi yang sangat baik.',
-        };
-      });
-      return initial;
-    }
     return {};
   }
   try {
@@ -776,26 +845,9 @@ export const saveStoredAssessments = (key: string, data: AssessmentData) => {
 
 // Report notes per student
 export const getStoredReportNotes = (): Record<string, StudentReportNotes> => {
-  const data = localStorage.getItem(STORAGE_KEYS.NOTES);
+  const data = getMigratedLocalStorageItem(STORAGE_KEYS.NOTES);
   if (!data) {
-    const initial: Record<string, StudentReportNotes> = {};
-    DEFAULT_STUDENTS.forEach((s) => {
-      initial[s.id] = {
-        studentId: s.id,
-        catatanWali: 'Pertahankan prestasi belajar, sikap disiplin dan budi pekerti yang luhur.',
-        keputusanKenaikan: 'Naik ke Kelas VII (Tujuh) SMP',
-        ekskul: [
-          { nama: 'Pramuka Siaga/Penggalang', predikat: 'Sangat Baik', keterangan: 'Aktif dalam kegiatan regu dan kepanduan' },
-          { nama: 'Seni Tari Betawi', predikat: 'Baik', keterangan: 'Mampu menampilkan tarian daerah dengan gemulai' },
-        ],
-        p5: [
-          { dimensi: 'Beriman, Bertakwa kepada Tuhan YME', elemen: 'Akhlak Pribadi', capaian: 'SB', catatan: 'Selalu menjaga amanah dan berakhlak mulia' },
-          { dimensi: 'Gotong Royong', elemen: 'Kolaborasi', capaian: 'BSH', catatan: 'Mampu bekerja sama dalam proyek rekayasa teknologi' },
-          { dimensi: 'Bernalar Kritis', elemen: 'Memperoleh dan memproses informasi', capaian: 'BSH', catatan: 'Kritis dalam menganalisis data lingkungan hidup' },
-        ],
-      };
-    });
-    return initial;
+    return {};
   }
   try {
     return JSON.parse(data);
@@ -814,7 +866,9 @@ export const getStoredReportNotesForTerm = (
   semester: string = 'Semester 1'
 ): Record<string, StudentReportNotes> => {
   const termKey = `${STORAGE_KEYS.NOTES}_${year}_${semester}`;
-  const termRaw = localStorage.getItem(termKey);
+  const termRaw = getMigratedLocalStorageItem(termKey, [
+    `sekolahku_report_notes_${year}_${semester}`,
+  ]);
   if (termRaw) {
     try {
       return JSON.parse(termRaw);
@@ -855,7 +909,7 @@ export const saveStoredCBTExams = (exams: CBTExam[]): boolean => {
 };
 
 export const getStoredCBTActivePackages = (): Record<string, boolean> => {
-  const data = localStorage.getItem(STORAGE_KEYS.CBT_ACTIVE_PACKAGES);
+  const data = getMigratedLocalStorageItem(STORAGE_KEYS.CBT_ACTIVE_PACKAGES);
   if (!data) return {};
   try {
     const parsed = JSON.parse(data);
@@ -874,7 +928,7 @@ export const saveStoredCBTActivePackages = (activeMap: Record<string, boolean>) 
 };
 
 export const getStoredCBTDurations = (): Record<string, number> => {
-  const data = localStorage.getItem(STORAGE_KEYS.CBT_DURATIONS);
+  const data = getMigratedLocalStorageItem(STORAGE_KEYS.CBT_DURATIONS);
   if (!data) return {};
   try {
     const parsed = JSON.parse(data);
@@ -1005,7 +1059,7 @@ export const doesExamResultMatchTarget = (
 
 export const getStoredExamResultsResetMeta = (): ExamResultsResetMeta => {
   try {
-    const raw = localStorage.getItem(STORAGE_KEYS.EXAM_RESET_META);
+    const raw = getMigratedLocalStorageItem(STORAGE_KEYS.EXAM_RESET_META);
     if (!raw) return {};
     const parsed = JSON.parse(raw);
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
@@ -1066,7 +1120,7 @@ const makeLeanCbtSnapshot = (res: CBTExamResult): CBTExamResult => ({
 
 export const getStoredExamDeletionLog = (): ExamDeletionLogEntry[] => {
   try {
-    const raw = localStorage.getItem(STORAGE_KEYS.EXAM_DELETION_LOG);
+    const raw = getMigratedLocalStorageItem(STORAGE_KEYS.EXAM_DELETION_LOG);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : [];
@@ -1468,7 +1522,7 @@ export const saveStoredCBTResults = (results: CBTExamResult[]) => {
 };
 
 export const getStoredTKACpTp = (): TKACpTp[] => {
-  const data = localStorage.getItem(STORAGE_KEYS.TKA_CP_TP);
+  const data = getMigratedLocalStorageItem(STORAGE_KEYS.TKA_CP_TP);
   if (!data) return DEFAULT_TKA_CP_TP;
   try {
     const parsed: TKACpTp[] = JSON.parse(data);
@@ -1540,7 +1594,7 @@ export const saveStoredTKAQuestions = (questions: TKAQuestion[]): boolean => {
 };
 
 export const getStoredTKADurations = (): Record<string, number> => {
-  const data = localStorage.getItem(STORAGE_KEYS.TKA_DURATIONS);
+  const data = getMigratedLocalStorageItem(STORAGE_KEYS.TKA_DURATIONS);
   if (!data) return {};
   try {
     const parsed = JSON.parse(data);
@@ -1585,7 +1639,7 @@ export const getTKADurationMinutes = (
 };
 
 export const getStoredTKAActivePackages = (): Record<string, boolean> => {
-  const data = localStorage.getItem(STORAGE_KEYS.TKA_ACTIVE_PACKAGES);
+  const data = getMigratedLocalStorageItem(STORAGE_KEYS.TKA_ACTIVE_PACKAGES);
   if (!data) return {};
   try {
     const parsed = JSON.parse(data);
@@ -2381,11 +2435,16 @@ export const exportFullSystemJSON = () => {
   const backupData: Record<string, any> = {};
   for (let i = 0; i < localStorage.length; i++) {
     const key = localStorage.key(i);
-    if (key && key.startsWith('sekolahku_') && !key.endsWith('_in_idb')) {
+    if (
+      key &&
+      (key.startsWith('serbu21_data_') || key.startsWith('sekolahku_')) &&
+      !key.endsWith('_in_idb')
+    ) {
+      const normalizedKey = normalizeImmutableStorageKey(key);
       try {
-        backupData[key] = JSON.parse(localStorage.getItem(key) || 'null');
+        backupData[normalizedKey] = JSON.parse(localStorage.getItem(key) || 'null');
       } catch {
-        backupData[key] = localStorage.getItem(key);
+        backupData[normalizedKey] = localStorage.getItem(key);
       }
     }
   }
@@ -2398,7 +2457,7 @@ export const exportFullSystemJSON = () => {
   backupData[STORAGE_KEYS.TKA_SUBMISSIONS] = getStoredTKASubmissions();
   backupData[STORAGE_KEYS.CBT_RESULTS] = getStoredCBTResults();
   backupData[STORAGE_KEYS.TKA_RESULTS] = getStoredTKAResults();
-  backupData.sekolahku_backup_metadata = {
+  backupData.serbu21_data_backup_metadata = {
     appName: 'SERBU 21',
     schoolName: 'SDN Rawa Badak Utara 21',
     npsn: '20100673',
@@ -2419,40 +2478,48 @@ export const exportFullSystemJSON = () => {
 export const restoreFullSystemJSON = (jsonString: string) => {
   try {
     const data = JSON.parse(jsonString);
-    Object.keys(data).forEach((key) => {
-      if (key.endsWith('_in_idb') || key === 'sekolahku_backup_metadata') return;
-      if (key === STORAGE_KEYS.TKA_QUESTIONS && Array.isArray(data[key])) {
-        saveHeavyCollection(key, data[key]);
+    Object.keys(data).forEach((rawKey) => {
+      if (
+        rawKey.endsWith('_in_idb') ||
+        rawKey === 'sekolahku_backup_metadata' ||
+        rawKey === 'serbu21_data_backup_metadata'
+      ) {
         return;
       }
-      if (key === STORAGE_KEYS.CBT_EXAMS && Array.isArray(data[key])) {
-        saveHeavyCollection(key, data[key]);
+      const key = normalizeImmutableStorageKey(rawKey);
+      const val = data[rawKey];
+      if (key === STORAGE_KEYS.TKA_QUESTIONS && Array.isArray(val)) {
+        saveHeavyCollection(key, val);
         return;
       }
-      if (key === STORAGE_KEYS.STUDENTS && Array.isArray(data[key])) {
-        saveHeavyCollection(key, data[key]);
+      if (key === STORAGE_KEYS.CBT_EXAMS && Array.isArray(val)) {
+        saveHeavyCollection(key, val);
         return;
       }
-      if (key === STORAGE_KEYS.TEACHERS && Array.isArray(data[key])) {
-        saveHeavyCollection(key, data[key]);
+      if (key === STORAGE_KEYS.STUDENTS && Array.isArray(val)) {
+        saveHeavyCollection(key, val);
         return;
       }
-      if (key === STORAGE_KEYS.ATTENDANCE && data[key] && typeof data[key] === 'object') {
-        saveHeavyCollection(key, data[key]);
+      if (key === STORAGE_KEYS.TEACHERS && Array.isArray(val)) {
+        saveHeavyCollection(key, val);
         return;
       }
-      if (key === STORAGE_KEYS.TKA_SUBMISSIONS && Array.isArray(data[key])) {
-        saveHeavyCollection(key, sanitizeTkaSubmissionsList(data[key]));
+      if (key === STORAGE_KEYS.ATTENDANCE && val && typeof val === 'object') {
+        saveHeavyCollection(key, val);
         return;
       }
-      if ((key === STORAGE_KEYS.CBT_RESULTS || key === STORAGE_KEYS.TKA_RESULTS) && Array.isArray(data[key])) {
-        saveHeavyCollection(key, data[key]);
+      if (key === STORAGE_KEYS.TKA_SUBMISSIONS && Array.isArray(val)) {
+        saveHeavyCollection(key, sanitizeTkaSubmissionsList(val));
         return;
       }
-      if (typeof data[key] === 'object') {
-        safeSetLocalStorage(key, JSON.stringify(data[key]));
+      if ((key === STORAGE_KEYS.CBT_RESULTS || key === STORAGE_KEYS.TKA_RESULTS) && Array.isArray(val)) {
+        saveHeavyCollection(key, val);
+        return;
+      }
+      if (typeof val === 'object') {
+        safeSetLocalStorage(key, JSON.stringify(val));
       } else {
-        safeSetLocalStorage(key, String(data[key]));
+        safeSetLocalStorage(key, String(val));
       }
     });
     return true;

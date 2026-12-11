@@ -431,7 +431,9 @@ function readStoredSemesterGradesForStudent(
         for (const targetSem of candidateSemesters) {
           for (const subId of candidateIds) {
             const key = `${targetYear}_${targetSem}_${targetKelas}_${subId}`;
-            const raw = localStorage.getItem(`sekolahku_assessments_data_${key}`);
+            const raw =
+              localStorage.getItem(`serbu21_data_assessments_data_${key}`) ??
+              localStorage.getItem(`sekolahku_assessments_data_${key}`);
             if (!raw) continue;
             try {
               const parsed = JSON.parse(raw);

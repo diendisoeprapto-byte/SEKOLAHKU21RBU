@@ -8,6 +8,13 @@ import {
   markFirestoreQuotaPaused,
   tenantDoc,
 } from './firebase';
+import {
+  IMMUTABLE_BUNDLE_IDS,
+  IMMUTABLE_LOCAL_KEYS,
+  readLocalJsonWithMigration,
+  safeMergeBundledField,
+  writeImmutableLocalJson,
+} from './immutableStorage';
 
 export const LOGIN_BG_CACHE_KEY = 'serbu21_login_bg_cache';
 export const ADMIN_LOCKOUT_CACHE_KEY = 'serbu21_admin_lockout';
@@ -64,7 +71,7 @@ export async function ensureFirebaseSessionUser(user: ActiveUser): Promise<strin
       return uid;
     }
 
-    const payload = {
+    const bundleUserEntry = {
       uid,
       role: user.role,
       username,
@@ -73,6 +80,22 @@ export async function ensureFirebaseSessionUser(user: ActiveUser): Promise<strin
       nisn,
       detail: String(user.detail || '').trim().slice(0, 160),
       updatedAt: new Date().toISOString(),
+    };
+
+    try {
+      const existingUsers = readLocalJsonWithMigration<Record<string, any>>(
+        IMMUTABLE_LOCAL_KEYS.USERS,
+        ['sekolahku_users'],
+        {}
+      );
+      writeImmutableLocalJson(IMMUTABLE_LOCAL_KEYS.USERS, {
+        ...existingUsers,
+        [uid]: bundleUserEntry,
+      });
+    } catch {}
+
+    const payload = {
+      ...bundleUserEntry,
       serverTime: serverTimestamp(),
     };
 
@@ -80,6 +103,12 @@ export async function ensureFirebaseSessionUser(user: ActiveUser): Promise<strin
       const results = await Promise.allSettled([
         setDoc(tenantDoc('users', uid), payload, { merge: true }),
         setDoc(doc(db, 'users', uid), payload, { merge: true }),
+        safeMergeBundledField({
+          bundleId: IMMUTABLE_BUNDLE_IDS.USERS,
+          rootField: 'usersById',
+          entryKey: uid,
+          entryValue: bundleUserEntry,
+        }),
       ]);
 
       const quotaErr = results.find(
@@ -89,6 +118,13 @@ export async function ensureFirebaseSessionUser(user: ActiveUser): Promise<strin
         markFirestoreQuotaPaused(quotaErr.reason);
         return uid;
       }
+    } else if (!isFirestoreQuotaPaused()) {
+      void safeMergeBundledField({
+        bundleId: IMMUTABLE_BUNDLE_IDS.USERS,
+        rootField: 'usersById',
+        entryKey: uid,
+        entryValue: bundleUserEntry,
+      });
     }
 
     lastSyncedSessionSig = sig;

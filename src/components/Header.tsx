@@ -343,17 +343,17 @@ export const Header: React.FC<Props> = ({
             {!isStudentTakingExam && (
               <div className="flex flex-wrap items-center justify-end gap-1.5">
                 <span
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border text-[10px] font-extrabold whitespace-nowrap shadow-2xs ${
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border text-[10px] font-extrabold whitespace-nowrap shadow-2xs transition-colors ${
                     cloudConnectionState === 'offline'
-                      ? 'bg-rose-950/60 border-rose-300/50 text-rose-100'
+                      ? 'bg-orange-950/70 border-orange-300/65 text-orange-100'
                       : cloudConnectionState === 'syncing'
-                      ? 'bg-amber-950/50 border-amber-300/60 text-amber-100'
-                      : 'bg-emerald-950/45 border-emerald-300/50 text-emerald-100'
+                      ? 'bg-amber-950/60 border-amber-300/70 text-amber-100'
+                      : 'bg-emerald-950/50 border-emerald-300/55 text-emerald-100'
                   }`}
-                  title="Status koneksi database Firebase Cloud Firestore"
+                  title="Status koneksi & sinkronisasi real-time Firebase Cloud Firestore"
                 >
                   {cloudConnectionState === 'offline' ? (
-                    <CloudOff className="w-3 h-3 text-rose-300 shrink-0" />
+                    <CloudOff className="w-3 h-3 text-orange-300 shrink-0" />
                   ) : cloudConnectionState === 'syncing' ? (
                     <RefreshCw className="w-3 h-3 text-amber-300 animate-spin shrink-0" />
                   ) : (
@@ -361,17 +361,17 @@ export const Header: React.FC<Props> = ({
                   )}
                   <span className="hidden md:inline">
                     {cloudConnectionState === 'offline'
-                      ? 'Offline / Mode Lokal'
+                      ? 'Mode Lokal / Offline'
                       : cloudConnectionState === 'syncing'
-                      ? 'Menyinkronkan...'
+                      ? 'Menyimpan ke Cloud...'
                       : 'Live Cloud Connected'}
                   </span>
                   <span className="md:hidden">
                     {cloudConnectionState === 'offline'
-                      ? 'Lokal'
+                      ? 'Mode Lokal'
                       : cloudConnectionState === 'syncing'
-                      ? 'Sync...'
-                      : 'Cloud'}
+                      ? 'Menyimpan...'
+                      : 'Live Cloud'}
                   </span>
                 </span>
                 <PWAInstallButton variant="header" />

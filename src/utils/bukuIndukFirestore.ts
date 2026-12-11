@@ -27,6 +27,14 @@ import {
   loadWatermarkDataUrlForPdf,
   resolveEffectiveWatermarkUrl,
 } from './raporWatermark';
+import {
+  IMMUTABLE_BUNDLE_IDS,
+  IMMUTABLE_LOCAL_KEYS,
+  readLocalRawWithMigration,
+  safeMergeBundledField,
+  stripUndefinedDeep,
+  subscribeToBundledDoc,
+} from './immutableStorage';
 
 export interface BukuIndukMutationInfo {
   sekolahAsal: string;
@@ -117,7 +125,8 @@ export const BUKU_INDUK_SEMESTER_SLOTS: CanonicalSemesterSlot[] = [
   { slotKey: 'Kelas 6|Semester 2', gradeNumber: 6, semesterNumber: 2, shortLabel: 'K6 • S2', fullLabel: 'Kelas 6 Sem 2' },
 ];
 
-const BUKU_INDUK_LOCAL_KEY = 'sekolahku_buku_induk_v1';
+const BUKU_INDUK_LOCAL_KEY = IMMUTABLE_LOCAL_KEYS.BUKU_INDUK;
+const LEGACY_BUKU_INDUK_KEYS = ['sekolahku_buku_induk_v1'];
 
 export function extractGradeNumber(className: string): number {
   const match = String(className || '').match(/[1-6]/);
@@ -199,7 +208,7 @@ export function buildInitialBukuIndukFromStudent(
 
 export function getLocalBukuIndukMap(): Record<string, BukuIndukRecord> {
   try {
-    const raw = localStorage.getItem(BUKU_INDUK_LOCAL_KEY);
+    const raw = readLocalRawWithMigration(BUKU_INDUK_LOCAL_KEY, LEGACY_BUKU_INDUK_KEYS);
     if (!raw) return {};
     const parsed = JSON.parse(raw);
     return parsed && typeof parsed === 'object' ? parsed : {};
@@ -230,7 +239,7 @@ export function subscribeToBukuIndukCollection(
   const colRef = collection(db, 'schools', tenant, 'buku_induk');
   const q = query(colRef, orderBy('nama'), limit(500));
 
-  return onSnapshot(
+  const unsubCol = onSnapshot(
     q,
     (snapshot) => {
       const merged: Record<string, BukuIndukRecord> = { ...getLocalBukuIndukMap() };
@@ -254,6 +263,41 @@ export function subscribeToBukuIndukCollection(
       onError?.(err);
     }
   );
+
+  const unsubBundled = subscribeToBundledDoc<Record<string, any>>({
+    bundleId: IMMUTABLE_BUNDLE_IDS.BUKU_INDUK,
+    npsn: tenant,
+    onData: (bundleData) => {
+      const bucket = bundleData?.recordsById;
+      if (!bucket || typeof bucket !== 'object') return;
+      const merged: Record<string, BukuIndukRecord> = { ...getLocalBukuIndukMap() };
+      let changed = false;
+      Object.values(bucket).forEach((raw: any) => {
+        if (!raw || typeof raw !== 'object') return;
+        const id = raw.studentId || raw.id;
+        if (!id) return;
+        const existing = merged[id];
+        if (!existing || String(raw.updatedAt || '') >= String(existing.updatedAt || '')) {
+          merged[id] = {
+            ...raw,
+            id,
+            studentId: id,
+            semesters: { ...(existing?.semesters || {}), ...(raw.semesters || {}) },
+          };
+          changed = true;
+        }
+      });
+      if (changed) {
+        setLocalBukuIndukMap(merged);
+        onChange(merged);
+      }
+    },
+  });
+
+  return () => {
+    unsubCol();
+    unsubBundled();
+  };
 }
 
 export async function saveBukuIndukRecord(
@@ -262,12 +306,12 @@ export async function saveBukuIndukRecord(
 ): Promise<BukuIndukRecord> {
   guardReadOnlyFirestore('Simpan Data Buku Induk');
   const tenant = getActiveSchoolNpsn(npsn);
-  const cleanRecord: BukuIndukRecord = {
+  const cleanRecord: BukuIndukRecord = stripUndefinedDeep({
     ...record,
     id: record.studentId,
     npsn: tenant,
     updatedAt: new Date().toISOString(),
-  };
+  });
 
   const local = getLocalBukuIndukMap();
   local[cleanRecord.studentId] = cleanRecord;
@@ -283,8 +327,16 @@ export async function saveBukuIndukRecord(
       },
       { merge: true }
     );
+    await safeMergeBundledField({
+      bundleId: IMMUTABLE_BUNDLE_IDS.BUKU_INDUK,
+      npsn: tenant,
+      rootField: 'recordsById',
+      entryKey: cleanRecord.studentId,
+      entryValue: cleanRecord,
+    });
     notifyCloudSyncState('connected');
   } catch (err) {
+    notifyCloudSyncState('offline');
     console.warn('Gagal menyinkronkan Buku Induk ke Firestore:', err);
     throw err;
   }

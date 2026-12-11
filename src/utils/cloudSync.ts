@@ -14,6 +14,7 @@ import {
   isFirestoreQuotaPaused,
   isQuotaExhaustedError,
   markFirestoreQuotaPaused,
+  notifyCloudSyncState,
   tenantDoc,
 } from './firebase';
 import {
@@ -72,9 +73,13 @@ import {
   runWithoutStorageSync,
   safeSetLocalStorage,
   safeRemoveLocalStorage,
+  STORAGE_KEYS,
+  getMigratedLocalStorageItem,
+  normalizeImmutableStorageKey,
   AttendanceRecordItem,
   TKASubmissionItem,
 } from './storage';
+import { isEmptyCorePayload } from './immutableStorage';
 import {
   replaceStudentsInFirestore,
   fetchStudentsFromFirestore,
@@ -212,6 +217,12 @@ const SESSION_ONLY_KEYS = new Set([
   'sekolahku_cbt_exams_seeded',
   'sekolahku_separated_exams_synced_v1',
 ]);
+
+function isPersistentAppStorageKey(key: string | null | undefined): key is string {
+  if (!key) return false;
+  if (SESSION_ONLY_KEYS.has(key) || key.endsWith('_in_idb')) return false;
+  return key.startsWith('serbu21_data_') || key.startsWith('sekolahku_');
+}
 
 function dispatchCloudSyncEvents() {
   if (typeof window !== 'undefined') {
@@ -368,13 +379,21 @@ export async function pullSnapshotChunksFromCloud(
 }
 
 /**
- * Mengumpulkan seluruh key persistent `sekolahku_*` dari localStorage
+ * Mengumpulkan seluruh key persistent (`serbu21_data_*` & `sekolahku_*`) dari localStorage
  */
 export function collectPersistentLocalBackup(options?: {
   excludeLargeCollections?: boolean;
 }): Record<string, any> {
   const backupData: Record<string, any> = {};
   const largeKeys = new Set([
+    STORAGE_KEYS.STUDENTS,
+    STORAGE_KEYS.TEACHERS,
+    STORAGE_KEYS.ATTENDANCE,
+    STORAGE_KEYS.CBT_EXAMS,
+    STORAGE_KEYS.TKA_QUESTIONS,
+    STORAGE_KEYS.TKA_SUBMISSIONS,
+    STORAGE_KEYS.CBT_RESULTS,
+    STORAGE_KEYS.TKA_RESULTS,
     'sekolahku_students',
     'sekolahku_teachers',
     'sekolahku_attendance_records',
@@ -396,30 +415,42 @@ export function collectPersistentLocalBackup(options?: {
 
   for (let i = 0; i < localStorage.length; i++) {
     const key = localStorage.key(i);
-    if (!key || !key.startsWith('sekolahku_') || SESSION_ONLY_KEYS.has(key) || key.endsWith('_in_idb')) {
+    if (!isPersistentAppStorageKey(key)) {
       continue;
     }
-    if (options?.excludeLargeCollections && (largeKeys.has(key) || key.startsWith('sekolahku_pending_'))) {
+    const normalized = normalizeImmutableStorageKey(key);
+    if (
+      options?.excludeLargeCollections &&
+      (largeKeys.has(key) ||
+        largeKeys.has(normalized) ||
+        key.startsWith('sekolahku_pending_') ||
+        key.includes('_pending_'))
+    ) {
       continue;
     }
     const raw = localStorage.getItem(key);
     if (raw === null) continue;
+    let parsedVal: any = raw;
     try {
-      backupData[key] = JSON.parse(raw);
+      parsedVal = JSON.parse(raw);
     } catch {
-      backupData[key] = raw;
+      parsedVal = raw;
+    }
+    // Prioritaskan key kanonik `serbu21_data_*` bila sudah ada
+    if (key === normalized || backupData[normalized] === undefined) {
+      backupData[normalized] = parsedVal;
     }
   }
 
   if (!options?.excludeLargeCollections) {
-    backupData.sekolahku_cbt_results = getStoredCBTResults();
-    backupData.sekolahku_tka_results = getStoredTKAResults();
-    backupData.sekolahku_students = getStoredStudents();
-    backupData.sekolahku_teachers = getStoredTeachers();
-    backupData.sekolahku_attendance_records = getStoredAttendance();
-    backupData.sekolahku_cbt_exams = getStoredCBTExams();
-    backupData.sekolahku_tka_questions = getStoredTKAQuestions();
-    backupData.sekolahku_tka_submissions = getStoredTKASubmissions();
+    backupData[STORAGE_KEYS.CBT_RESULTS] = getStoredCBTResults();
+    backupData[STORAGE_KEYS.TKA_RESULTS] = getStoredTKAResults();
+    backupData[STORAGE_KEYS.STUDENTS] = getStoredStudents();
+    backupData[STORAGE_KEYS.TEACHERS] = getStoredTeachers();
+    backupData[STORAGE_KEYS.ATTENDANCE] = getStoredAttendance();
+    backupData[STORAGE_KEYS.CBT_EXAMS] = getStoredCBTExams();
+    backupData[STORAGE_KEYS.TKA_QUESTIONS] = getStoredTKAQuestions();
+    backupData[STORAGE_KEYS.TKA_SUBMISSIONS] = getStoredTKASubmissions();
   }
 
   return backupData;
@@ -507,13 +538,23 @@ export function applyBackupMapToLocalStorage(
 ): number {
   if (!dataMap || typeof dataMap !== 'object') return 0;
   return runWithoutStorageSync(() => {
+    const normalizedIncoming = new Map<string, any>();
+    Object.entries(dataMap).forEach(([rawKey, val]) => {
+      if (!isPersistentAppStorageKey(rawKey)) return;
+      const canonical = normalizeImmutableStorageKey(rawKey);
+      if (rawKey === canonical || !normalizedIncoming.has(canonical)) {
+        normalizedIncoming.set(canonical, val);
+      }
+    });
+
     if (options?.replaceAllNonSession) {
       const keysToRemove: string[] = [];
       for (let i = 0; i < localStorage.length; i++) {
         const k = localStorage.key(i);
-        if (!k || !k.startsWith('sekolahku_') || SESSION_ONLY_KEYS.has(k) || k.endsWith('_in_idb')) continue;
-        if (k === 'sekolahku_admin_password' && dataMap[k] === undefined) continue;
-        if (dataMap[k] === undefined) {
+        if (!isPersistentAppStorageKey(k)) continue;
+        if (k === STORAGE_KEYS.ADMIN_PASSWORD) continue;
+        const canonical = normalizeImmutableStorageKey(k);
+        if (!normalizedIncoming.has(canonical) && dataMap[k] === undefined) {
           keysToRemove.push(k);
         }
       }
@@ -526,17 +567,20 @@ export function applyBackupMapToLocalStorage(
     const cbtExamsSeeded = localStorage.getItem('sekolahku_cbt_exams_seeded') === 'true';
 
     // Gabungkan & terapkan reset metadata TERLEBIH DAHULU sebelum memproses array hasil ujian
+    const rawIncomingResetMeta =
+      normalizedIncoming.get(STORAGE_KEYS.EXAM_RESET_META) ??
+      dataMap.sekolahku_exam_results_reset_meta;
     const incomingResetMeta =
-      dataMap.sekolahku_exam_results_reset_meta &&
-      typeof dataMap.sekolahku_exam_results_reset_meta === 'object' &&
-      !Array.isArray(dataMap.sekolahku_exam_results_reset_meta)
-        ? (dataMap.sekolahku_exam_results_reset_meta as ExamResultsResetMeta)
+      rawIncomingResetMeta &&
+      typeof rawIncomingResetMeta === 'object' &&
+      !Array.isArray(rawIncomingResetMeta)
+        ? (rawIncomingResetMeta as ExamResultsResetMeta)
         : undefined;
     const effectiveResetMeta = isPartialRealtimeSync
       ? mergeExamResultsResetMeta(getStoredExamResultsResetMeta(), incomingResetMeta)
       : incomingResetMeta || {};
     if (Object.keys(effectiveResetMeta).length > 0) {
-      safeSetLocalStorage('sekolahku_exam_results_reset_meta', JSON.stringify(effectiveResetMeta));
+      safeSetLocalStorage(STORAGE_KEYS.EXAM_RESET_META, JSON.stringify(effectiveResetMeta));
       // Pangkas langsung hasil lokal lama yang sudah di-reset dari perangkat lain
       try {
         const localCbt = getStoredCBTResults();
@@ -551,17 +595,16 @@ export function applyBackupMapToLocalStorage(
     }
 
     let count = 0;
-    Object.keys(dataMap).forEach((key) => {
-      if (!key.startsWith('sekolahku_') || SESSION_ONLY_KEYS.has(key) || key.endsWith('_in_idb')) return;
-      if (key === 'sekolahku_exam_results_reset_meta' && isPartialRealtimeSync) return;
-      const val = dataMap[key];
+    normalizedIncoming.forEach((val, key) => {
+      if (!isPersistentAppStorageKey(key)) return;
+      if (key === STORAGE_KEYS.EXAM_RESET_META && isPartialRealtimeSync) return;
       if (val === undefined || val === null) return;
 
       if (isPartialRealtimeSync) {
         // Koleksi dedicated Firestore tetap menjadi single source of truth
-        if (key === 'sekolahku_tka_submissions' && tkaSubmissionsSeeded) return;
-        if (key === 'sekolahku_tka_questions' && tkaQuestionsSeeded) return;
-        if (key === 'sekolahku_cbt_exams' && cbtExamsSeeded) return;
+        if (key === STORAGE_KEYS.TKA_SUBMISSIONS && tkaSubmissionsSeeded) return;
+        if (key === STORAGE_KEYS.TKA_QUESTIONS && tkaQuestionsSeeded) return;
+        if (key === STORAGE_KEYS.CBT_EXAMS && cbtExamsSeeded) return;
 
         // Gabungkan draft ujian per studentId agar siswa lain yang sedang ujian tidak terganggu
         if (
@@ -590,10 +633,10 @@ export function applyBackupMapToLocalStorage(
         // Gabungkan hasil ujian CBT & TKA agar submit bersamaan tidak saling menimpa,
         // namun tetap mematuhi stempel waktu pengosongan data (effectiveResetMeta)
         if (
-          (key === 'sekolahku_cbt_results' || key === 'sekolahku_tka_results') &&
+          (key === STORAGE_KEYS.CBT_RESULTS || key === STORAGE_KEYS.TKA_RESULTS) &&
           Array.isArray(val)
         ) {
-          const isTkaKey = key === 'sekolahku_tka_results';
+          const isTkaKey = key === STORAGE_KEYS.TKA_RESULTS;
           const localArr = isTkaKey ? getStoredTKAResults() : getStoredCBTResults();
           const catHint = isTkaKey ? 'tka' : undefined;
           const cleanLocal = filterExamResultsByResetMeta(localArr, catHint, effectiveResetMeta);
@@ -610,13 +653,15 @@ export function applyBackupMapToLocalStorage(
 
         // Gabungkan nilai asesmen per studentId agar submit mapel yang sama oleh siswa berbeda tetap utuh
         if (
-          key.startsWith('sekolahku_assessments_data_') &&
+          key.startsWith(`${STORAGE_KEYS.ASSESSMENTS}_`) &&
           typeof val === 'object' &&
           !Array.isArray(val)
         ) {
           let localAssess: Record<string, any> = {};
           try {
-            const rawLocal = localStorage.getItem(key);
+            const rawLocal = getMigratedLocalStorageItem(key, [
+              key.replace(/^serbu21_data_assessments_data_/, 'sekolahku_assessments_data_'),
+            ]);
             if (rawLocal) localAssess = JSON.parse(rawLocal) || {};
           } catch {}
           const mergedAssess: Record<string, any> = { ...localAssess };
@@ -639,7 +684,7 @@ export function applyBackupMapToLocalStorage(
           return;
         }
 
-        if (key === 'sekolahku_exam_deletion_log' && Array.isArray(val)) {
+        if (key === STORAGE_KEYS.EXAM_DELETION_LOG && Array.isArray(val)) {
           const mergedLog = mergeExamDeletionLogArrays(getStoredExamDeletionLog(), val);
           saveStoredExamDeletionLog(mergedLog);
           count++;
@@ -647,7 +692,7 @@ export function applyBackupMapToLocalStorage(
         }
       }
 
-      if (key === 'sekolahku_tka_questions' && Array.isArray(val)) {
+      if (key === STORAGE_KEYS.TKA_QUESTIONS && Array.isArray(val)) {
         const isStaffSession = (() => {
           try {
             const raw = localStorage.getItem('sekolahku_active_user');
@@ -662,7 +707,7 @@ export function applyBackupMapToLocalStorage(
         count++;
         return;
       }
-      if (key === 'sekolahku_cbt_exams' && Array.isArray(val)) {
+      if (key === STORAGE_KEYS.CBT_EXAMS && Array.isArray(val)) {
         const isStaffSession = (() => {
           try {
             const raw = localStorage.getItem('sekolahku_active_user');
@@ -677,40 +722,48 @@ export function applyBackupMapToLocalStorage(
         count++;
         return;
       }
-      if (key === 'sekolahku_students' && Array.isArray(val)) {
-        saveStoredStudents(val);
-        count++;
+      if (key === STORAGE_KEYS.STUDENTS && Array.isArray(val)) {
+        if (val.length > 0) {
+          saveStoredStudents(val);
+          count++;
+        }
         return;
       }
-      if (key === 'sekolahku_teachers' && Array.isArray(val)) {
-        saveStoredTeachers(val);
-        count++;
+      if (key === STORAGE_KEYS.TEACHERS && Array.isArray(val)) {
+        if (val.length > 0) {
+          saveStoredTeachers(val);
+          count++;
+        }
         return;
       }
-      if (key === 'sekolahku_attendance_records' && typeof val === 'object') {
-        saveStoredAttendance(val);
-        count++;
+      if (key === STORAGE_KEYS.ATTENDANCE && typeof val === 'object') {
+        if (!isEmptyCorePayload(val)) {
+          saveStoredAttendance(val);
+          count++;
+        }
         return;
       }
-      if (key === 'sekolahku_tka_submissions' && Array.isArray(val)) {
+      if (key === STORAGE_KEYS.TKA_SUBMISSIONS && Array.isArray(val)) {
         saveStoredTKASubmissions(val);
         count++;
         return;
       }
-      if (key === 'sekolahku_cbt_results' && Array.isArray(val)) {
+      if (key === STORAGE_KEYS.CBT_RESULTS && Array.isArray(val)) {
         saveStoredCBTResults(val);
         count++;
         return;
       }
-      if (key === 'sekolahku_tka_results' && Array.isArray(val)) {
+      if (key === STORAGE_KEYS.TKA_RESULTS && Array.isArray(val)) {
         saveStoredTKAResults(val);
         count++;
         return;
       }
 
-      if (key === 'sekolahku_subjects_by_class' && val && typeof val === 'object' && !Array.isArray(val)) {
-        safeSetLocalStorage(key, JSON.stringify(syncSubjectsByClassPerGrade(val)));
-        count++;
+      if (key === STORAGE_KEYS.SUBJECTS_BY_CLASS && val && typeof val === 'object' && !Array.isArray(val)) {
+        if (!isEmptyCorePayload(val)) {
+          safeSetLocalStorage(key, JSON.stringify(syncSubjectsByClassPerGrade(val)));
+          count++;
+        }
         return;
       }
 
@@ -771,8 +824,35 @@ export async function pushAllDataToCloud(
 ): Promise<boolean> {
   if (isCurrentSessionReadOnly() || isFirestoreQuotaPaused()) return false;
   try {
-    const fragmentKeys = Object.keys(payload || {}).sort().join(',');
-    const fragmentHash = computeStableHash(JSON.stringify(payload || {}));
+    // Write-Guard: blokir field inti yang kosong agar array/map kosong tidak pernah menimpa Cloud
+    const guardedPayload: Partial<CloudSyncPayload> = { ...(payload || {}) };
+    if (guardedPayload.students !== undefined && isEmptyCorePayload(guardedPayload.students)) {
+      delete guardedPayload.students;
+    }
+    if (guardedPayload.teachers !== undefined && isEmptyCorePayload(guardedPayload.teachers)) {
+      delete guardedPayload.teachers;
+    }
+    if (guardedPayload.subjects !== undefined && isEmptyCorePayload(guardedPayload.subjects)) {
+      delete guardedPayload.subjects;
+    }
+    if (guardedPayload.subjectsByClass !== undefined && isEmptyCorePayload(guardedPayload.subjectsByClass)) {
+      delete guardedPayload.subjectsByClass;
+    }
+    if (guardedPayload.kaldikDays !== undefined && isEmptyCorePayload(guardedPayload.kaldikDays)) {
+      delete guardedPayload.kaldikDays;
+    }
+    if (guardedPayload.attendance !== undefined && isEmptyCorePayload(guardedPayload.attendance)) {
+      delete guardedPayload.attendance;
+    }
+    if (guardedPayload.reportNotes !== undefined && isEmptyCorePayload(guardedPayload.reportNotes)) {
+      delete guardedPayload.reportNotes;
+    }
+
+    const fragmentKeys = Object.keys(guardedPayload).sort().join(',');
+    if (!fragmentKeys) {
+      return true;
+    }
+    const fragmentHash = computeStableHash(JSON.stringify(guardedPayload));
     if (fragmentKeys && lastPushFragmentHashes.get(fragmentKeys) === fragmentHash) {
       return true;
     }
@@ -780,13 +860,14 @@ export async function pushAllDataToCloud(
     const docRef = tenantDoc(PRIMARY_DOC_PATH, PRIMARY_DOC_ID);
     const nextVersion = Date.now();
     const safeBody = buildSizeSafePrimaryPayload({
-      ...payload,
+      ...guardedPayload,
       version: nextVersion,
       lastUpdated: new Date().toISOString(),
       updatedBy: username,
     });
 
     safeSetLocalStorage(LAST_PUSHED_VERSION_KEY, String(nextVersion));
+    notifyCloudSyncState('syncing');
 
     await setDoc(
       docRef,
@@ -804,10 +885,13 @@ export async function pushAllDataToCloud(
       lastPushFragmentHashes.set(fragmentKeys, fragmentHash);
     }
     safeSetLocalStorage('sekolahku_last_cloud_sync', new Date().toISOString());
+    notifyCloudSyncState('connected');
     return true;
   } catch (error) {
     if (isQuotaExhaustedError(error)) {
       markFirestoreQuotaPaused(error);
+    } else {
+      notifyCloudSyncState('offline');
     }
     console.error('Gagal mengirim data ke cloud:', error);
     return false;
@@ -993,7 +1077,7 @@ async function pushSnapshotAndPrimaryDocs(
 
     let subjectsByClass: any = {};
     try {
-      const sbc = localStorage.getItem('sekolahku_subjects_by_class');
+      const sbc = getMigratedLocalStorageItem(STORAGE_KEYS.SUBJECTS_BY_CLASS);
       if (sbc) subjectsByClass = syncSubjectsByClassPerGrade(JSON.parse(sbc));
     } catch {}
 
@@ -1003,15 +1087,9 @@ async function pushSnapshotAndPrimaryDocs(
     const tkaAcakJawaban = localStorage.getItem('sekolahku_tka_acak_jawaban') === 'true';
 
     const slimSnapshot = collectPersistentLocalBackup({ excludeLargeCollections: true });
-    const primaryStableCore = buildSizeSafePrimaryPayload({
+    // Empty-Payload Write-Guard pada metadata inti
+    const coreDraft: Record<string, any> = {
       profile,
-      teachers,
-      subjects,
-      subjectsByClass,
-      kaldikDays,
-      reportNotes,
-      ekskulList,
-      penilaianEkskul,
       cbtAcakSoal,
       cbtAcakJawaban,
       tkaAcakSoal,
@@ -1021,7 +1099,16 @@ async function pushSnapshotAndPrimaryDocs(
       cbtActivePackages,
       tkaActivePackages,
       examResultsResetMeta,
-    });
+    };
+    if (!isEmptyCorePayload(teachers)) coreDraft.teachers = teachers;
+    if (!isEmptyCorePayload(subjects)) coreDraft.subjects = subjects;
+    if (!isEmptyCorePayload(subjectsByClass)) coreDraft.subjectsByClass = subjectsByClass;
+    if (!isEmptyCorePayload(kaldikDays)) coreDraft.kaldikDays = kaldikDays;
+    if (!isEmptyCorePayload(reportNotes)) coreDraft.reportNotes = reportNotes;
+    if (!isEmptyCorePayload(ekskulList)) coreDraft.ekskulList = ekskulList;
+    if (!isEmptyCorePayload(penilaianEkskul)) coreDraft.penilaianEkskul = penilaianEkskul;
+
+    const primaryStableCore = buildSizeSafePrimaryPayload(coreDraft);
 
     const contentHash = computeStableHash(
       `${JSON.stringify(slimSnapshot)}||${JSON.stringify(primaryStableCore)}`
@@ -1039,6 +1126,7 @@ async function pushSnapshotAndPrimaryDocs(
       safeSetLocalStorage(LAST_RESTORE_VERSION_KEY, String(options.restoreVersion));
     }
 
+    notifyCloudSyncState('syncing');
     const snapshotChunkCount = await writeChunkedJsonDocs(
       PRIMARY_DOC_PATH,
       SNAPSHOT_CHUNK_PREFIX,
@@ -1071,6 +1159,7 @@ async function pushSnapshotAndPrimaryDocs(
 
     safeSetLocalStorage(LAST_SNAPSHOT_HASH_KEY, contentHash);
     safeSetLocalStorage('sekolahku_last_cloud_sync', new Date().toISOString());
+    notifyCloudSyncState('connected');
     return revision;
   });
 }
@@ -1082,14 +1171,18 @@ async function pushSnapshotAndPrimaryDocs(
 export async function syncAllLocalToCloud(username: string = 'admin'): Promise<boolean> {
   guardReadOnlyFirestore('Sinkronisasi Penuh ke Cloud');
   if (isFirestoreQuotaPaused()) return false;
+  notifyCloudSyncState('syncing');
   try {
     const fullBackupMap = collectPersistentLocalBackup();
     await writeCloudBackupDocs(fullBackupMap, username);
     await pushSnapshotAndPrimaryDocs(username, { force: true });
+    notifyCloudSyncState('connected');
     return true;
   } catch (err) {
     if (isQuotaExhaustedError(err)) {
       markFirestoreQuotaPaused(err);
+    } else {
+      notifyCloudSyncState('offline');
     }
     console.error('Gagal sinkron penuh ke cloud:', err);
     return false;
@@ -1168,19 +1261,21 @@ export async function restoreBackupJsonToCloudRealtime(
   });
 
   // 2. Ganti penuh koleksi 'students' di Firestore (hapus siswa usang + tulis siswa cadangan)
-  const restoredStudents: Student[] = Array.isArray(parsed.sekolahku_students)
-    ? parsed.sekolahku_students
+  const rawRestoredStudents = parsed[STORAGE_KEYS.STUDENTS] ?? parsed.sekolahku_students;
+  const restoredStudents: Student[] = Array.isArray(rawRestoredStudents)
+    ? rawRestoredStudents
     : getStoredStudents();
   await replaceStudentsInFirestore(restoredStudents, username);
 
   // 2b. Ganti penuh koleksi 'teachers' di Firestore (maksimal 60 guru/pegawai)
-  const restoredTeachers: Teacher[] = Array.isArray(parsed.sekolahku_teachers)
-    ? parsed.sekolahku_teachers
+  const rawRestoredTeachers = parsed[STORAGE_KEYS.TEACHERS] ?? parsed.sekolahku_teachers;
+  const restoredTeachers: Teacher[] = Array.isArray(rawRestoredTeachers)
+    ? rawRestoredTeachers
     : getStoredTeachers();
   await replaceTeachersInFirestore(restoredTeachers);
 
   // 3. Ganti penuh koleksi 'attendance' di Firestore (hapus absensi usang + tulis absensi cadangan)
-  const rawAttendance = parsed.sekolahku_attendance_records;
+  const rawAttendance = parsed[STORAGE_KEYS.ATTENDANCE] ?? parsed.sekolahku_attendance_records;
   let attendanceList: AttendanceRecordItem[] = [];
   if (rawAttendance && typeof rawAttendance === 'object' && !Array.isArray(rawAttendance)) {
     attendanceList = Object.entries(rawAttendance)
@@ -1199,26 +1294,30 @@ export async function restoreBackupJsonToCloudRealtime(
   }
 
   // 4. Sinkronkan Kaldik ke settings/kaldik_days
-  const restoredKaldik: KaldikDay[] = Array.isArray(parsed.sekolahku_kaldik_holidays)
-    ? parsed.sekolahku_kaldik_holidays
+  const rawRestoredKaldik = parsed[STORAGE_KEYS.KALDIK] ?? parsed.sekolahku_kaldik_holidays;
+  const restoredKaldik: KaldikDay[] = Array.isArray(rawRestoredKaldik)
+    ? rawRestoredKaldik
     : getStoredKaldik();
   await saveKaldikToFirestore(restoredKaldik);
 
   // 4b. Ganti penuh koleksi 'tka_questions' di Firestore agar Bank Soal TKA ikut realtime
-  const restoredTkaQuestions = Array.isArray(parsed.sekolahku_tka_questions)
-    ? parsed.sekolahku_tka_questions
+  const rawRestoredTkaQuestions = parsed[STORAGE_KEYS.TKA_QUESTIONS] ?? parsed.sekolahku_tka_questions;
+  const restoredTkaQuestions = Array.isArray(rawRestoredTkaQuestions)
+    ? rawRestoredTkaQuestions
     : getStoredTKAQuestions();
   await replaceTkaQuestionsInFirestore(restoredTkaQuestions);
 
   // 4c. Ganti penuh koleksi 'cbt_exams' di Firestore agar Paket Soal CBT ikut realtime
-  const restoredCbtExams = Array.isArray(parsed.sekolahku_cbt_exams)
-    ? parsed.sekolahku_cbt_exams
+  const rawRestoredCbtExams = parsed[STORAGE_KEYS.CBT_EXAMS] ?? parsed.sekolahku_cbt_exams;
+  const restoredCbtExams = Array.isArray(rawRestoredCbtExams)
+    ? rawRestoredCbtExams
     : getStoredCBTExams();
   await replaceCbtExamsInFirestore(restoredCbtExams);
 
   // 4d. Ganti penuh koleksi 'tka_submissions' di Firestore agar Rekap & Hasil TKA (120+ siswa) ikut realtime
-  const restoredTkaSubs = Array.isArray(parsed.sekolahku_tka_submissions)
-    ? parsed.sekolahku_tka_submissions
+  const rawRestoredTkaSubs = parsed[STORAGE_KEYS.TKA_SUBMISSIONS] ?? parsed.sekolahku_tka_submissions;
+  const restoredTkaSubs = Array.isArray(rawRestoredTkaSubs)
+    ? rawRestoredTkaSubs
     : getStoredTKASubmissions();
   await replaceTkaSubmissionsInFirestore(restoredTkaSubs);
 
@@ -1313,22 +1412,22 @@ export async function pullBackupFromCloudRealtime(): Promise<{
       restoredKeysCount += applyBackupMapToLocalStorage(primaryCloud.localStorageSnapshot);
     }
     if (primaryCloud?.profile) {
-      safeSetLocalStorage('sekolahku_school_profile', JSON.stringify(primaryCloud.profile));
+      safeSetLocalStorage(STORAGE_KEYS.PROFILE, JSON.stringify(primaryCloud.profile));
       restoredKeysCount++;
     }
-    if (primaryCloud?.teachers) {
+    if (Array.isArray(primaryCloud?.teachers) && primaryCloud.teachers.length > 0) {
       saveStoredTeachers(primaryCloud.teachers);
       restoredKeysCount++;
     }
-    if (primaryCloud?.subjectsByClass) {
+    if (primaryCloud?.subjectsByClass && !isEmptyCorePayload(primaryCloud.subjectsByClass)) {
       safeSetLocalStorage(
-        'sekolahku_subjects_by_class',
+        STORAGE_KEYS.SUBJECTS_BY_CLASS,
         JSON.stringify(syncSubjectsByClassPerGrade(primaryCloud.subjectsByClass))
       );
       restoredKeysCount++;
     }
-    if (primaryCloud?.reportNotes) {
-      safeSetLocalStorage('sekolahku_report_notes', JSON.stringify(primaryCloud.reportNotes));
+    if (primaryCloud?.reportNotes && !isEmptyCorePayload(primaryCloud.reportNotes)) {
+      safeSetLocalStorage(STORAGE_KEYS.NOTES, JSON.stringify(primaryCloud.reportNotes));
       restoredKeysCount++;
     }
     if (primaryCloud?.ekskulList) {
@@ -1997,7 +2096,7 @@ export function getStorageStats() {
   let totalBytes = 0;
   for (let i = 0; i < localStorage.length; i++) {
     const key = localStorage.key(i);
-    if (key && key.startsWith('sekolahku_')) {
+    if (key && (key.startsWith('serbu21_data_') || key.startsWith('sekolahku_'))) {
       const val = localStorage.getItem(key) || '';
       totalBytes += (key.length + val.length) * 2; // UTF-16 approx
     }

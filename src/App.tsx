@@ -70,8 +70,18 @@ import {
   safeSetLocalStorage,
   hydrateLargeCollectionsFromIDB,
   markLargeCollectionHydratedFromCloud,
+  STORAGE_KEYS,
+  normalizeImmutableStorageKey,
   AttendanceRecordItem,
 } from './utils/storage';
+import {
+  IMMUTABLE_BUNDLE_IDS,
+  IMMUTABLE_LOCAL_KEYS,
+  isEmptyCorePayload,
+  safeWriteBundledDoc,
+  subscribeToBundledDoc,
+  writeImmutableLocalJson,
+} from './utils/immutableStorage';
 import { DEFAULT_SCHOOL_PROFILE, DEFAULT_TEACHERS, DEFAULT_STUDENTS, DEFAULT_SUBJECTS, DEFAULT_KALDIK_HOLIDAYS } from './data/defaultData';
 import { getGradeNumberFromClass } from './data/classCurriculumData';
 
@@ -455,6 +465,15 @@ export default function App() {
     // Sinkronkan perubahan modul non-koleksi (Ekskul, Catatan, Durasi, Aktivasi) secara realtime ke cloud.
     // Koleksi & data berfrekuensi tinggi yang sudah memiliki koleksi/outbox sendiri dilewati agar hemat kuota tulis Firestore.
     const ISOLATED_STORAGE_KEYS = new Set<string>([
+      STORAGE_KEYS.TKA_QUESTIONS,
+      STORAGE_KEYS.CBT_EXAMS,
+      STORAGE_KEYS.TKA_SUBMISSIONS,
+      STORAGE_KEYS.CBT_RESULTS,
+      STORAGE_KEYS.TKA_RESULTS,
+      STORAGE_KEYS.EXAM_DELETION_LOG,
+      STORAGE_KEYS.STUDENTS,
+      STORAGE_KEYS.TEACHERS,
+      STORAGE_KEYS.ATTENDANCE,
       'sekolahku_tka_questions',
       'sekolahku_cbt_exams',
       'sekolahku_tka_submissions',
@@ -472,9 +491,12 @@ export default function App() {
     ]);
 
     registerStorageMutationHook((storageKey) => {
+      const normalized = normalizeImmutableStorageKey(storageKey);
       if (
         ISOLATED_STORAGE_KEYS.has(storageKey) ||
-        storageKey.startsWith('sekolahku_pending_')
+        ISOLATED_STORAGE_KEYS.has(normalized) ||
+        storageKey.startsWith('sekolahku_pending_') ||
+        storageKey.includes('_pending_')
       ) {
         return;
       }
@@ -544,11 +566,12 @@ export default function App() {
 
       // 2. Terapkan field dokumen utama dalam mode suppressed agar tidak memantul balik ke Firestore
       runWithoutStorageSync(() => {
+        const hasCloudTeachers = Array.isArray(cloudData.teachers) && cloudData.teachers.length > 0;
         const authoritativeTeachers =
-          cloudData.teachers && !teachersCollectionLoadedRef.current
+          hasCloudTeachers && !teachersCollectionLoadedRef.current
             ? sortTeachersAlphabetically(cloudData.teachers)
             : getStoredTeachers();
-        if (cloudData.teachers && !teachersCollectionLoadedRef.current) {
+        if (hasCloudTeachers && !teachersCollectionLoadedRef.current) {
           setTeachers(authoritativeTeachers);
           saveStoredTeachers(authoritativeTeachers);
         }
@@ -568,34 +591,34 @@ export default function App() {
               safeSetLocalStorage('sekolahku_active_user', JSON.stringify(updatedAdmin));
             }
           }
-        } else if (cloudData.teachers && !teachersCollectionLoadedRef.current) {
+        } else if (hasCloudTeachers && !teachersCollectionLoadedRef.current) {
           setProfile((prev) => {
             const synced = syncProfileKepsekWithTeachers(prev, authoritativeTeachers);
             if (synced.changed) saveStoredProfile(synced.profile);
             return synced.profile;
           });
         }
-        if (cloudData.students && !studentsCollectionLoadedRef.current) {
+        if (Array.isArray(cloudData.students) && cloudData.students.length > 0 && !studentsCollectionLoadedRef.current) {
           const sortedCloudStudents = sortStudentsAlphabetically(cloudData.students);
           setStudents(sortedCloudStudents);
           saveStoredStudents(sortedCloudStudents);
         }
-        if (cloudData.subjectsByClass) {
+        if (cloudData.subjectsByClass && !isEmptyCorePayload(cloudData.subjectsByClass)) {
           const syncedByClass = syncSubjectsByClassPerGrade(cloudData.subjectsByClass);
-          safeSetLocalStorage('sekolahku_subjects_by_class', JSON.stringify(syncedByClass));
+          safeSetLocalStorage(STORAGE_KEYS.SUBJECTS_BY_CLASS, JSON.stringify(syncedByClass));
           const currentClassSubjects = getStoredSubjectsForClass(activeClassRef.current);
           setSubjects(currentClassSubjects);
-        } else if (cloudData.subjects) {
+        } else if (Array.isArray(cloudData.subjects) && cloudData.subjects.length > 0) {
           setSubjects(cloudData.subjects);
           saveStoredSubjects(cloudData.subjects);
         } else if (didMutateFromRemote) {
           setSubjects(getStoredSubjectsForClass(activeClassRef.current));
         }
-        if (cloudData.kaldikDays && !kaldikDocLoadedRef.current) {
+        if (Array.isArray(cloudData.kaldikDays) && cloudData.kaldikDays.length > 0 && !kaldikDocLoadedRef.current) {
           setKaldikDays(cloudData.kaldikDays);
           saveStoredKaldik(cloudData.kaldikDays);
         }
-        if (cloudData.attendance && !attendanceCollectionLoadedRef.current) {
+        if (cloudData.attendance && !isEmptyCorePayload(cloudData.attendance) && !attendanceCollectionLoadedRef.current) {
           const mergedCloudAtt = applyPendingAttendanceOverlay(cloudData.attendance);
           setAttendanceRecords(mergedCloudAtt);
           saveStoredAttendance(mergedCloudAtt);
@@ -606,7 +629,7 @@ export default function App() {
         if (cloudData.penilaianEkskul) {
           safeSetLocalStorage('sekolahku_penilaian_ekskul', JSON.stringify(cloudData.penilaianEkskul));
         }
-        if (cloudData.reportNotes) {
+        if (cloudData.reportNotes && !isEmptyCorePayload(cloudData.reportNotes)) {
           saveStoredReportNotes(cloudData.reportNotes);
         }
         if (typeof cloudData.cbtAcakSoal === 'boolean') {
@@ -714,43 +737,36 @@ export default function App() {
       }
     });
 
-    // Realtime listener langsung untuk koleksi 'students' di Firestore (single source of truth)
+    // Realtime listener langsung untuk koleksi 'students' + bundled/students di Firestore (Anti-Reset Write-Guard)
     const unsubStudents = subscribeToStudentsCollection(async (firestoreStudents) => {
       await idbHydrationPromise;
       if (!isMounted) return;
-      const alreadySeeded = localStorage.getItem('sekolahku_students_seeded') === 'true';
 
       if (firestoreStudents.length > 0) {
         studentsCollectionLoadedRef.current = true;
-        markLargeCollectionHydratedFromCloud('sekolahku_students');
+        markLargeCollectionHydratedFromCloud(STORAGE_KEYS.STUDENTS);
         safeSetLocalStorage('sekolahku_students_seeded', 'true');
         setStudents(firestoreStudents);
         saveStoredStudents(firestoreStudents);
-      } else if (!studentsCollectionLoadedRef.current && !alreadySeeded) {
+      } else {
+        // Guarded Cloud-First Merge: pertahankan data lokal/IDB jika Cloud snapshot kosong (penghapusan tunggal lewat deleteStudentFromFirestore)
         const localStudents = getStoredStudents();
         if (localStudents.length > 0) {
           studentsCollectionLoadedRef.current = true;
           safeSetLocalStorage('sekolahku_students_seeded', 'true');
           setStudents(sortStudentsAlphabetically(localStudents));
         }
-      } else {
-        // Semua siswa telah dihapus oleh user -> kosongkan state agar tidak muncul kembali
-        studentsCollectionLoadedRef.current = true;
-        markLargeCollectionHydratedFromCloud('sekolahku_students');
-        setStudents([]);
-        saveStoredStudents([]);
       }
     });
 
-    // Realtime listener langsung untuk koleksi 'teachers' di Firestore (single source of truth hingga 60 guru/pegawai)
+    // Realtime listener langsung untuk koleksi 'teachers' + bundled/teachers di Firestore (Anti-Reset Write-Guard)
     const unsubTeachers = subscribeToTeachersCollection(async (firestoreTeachers) => {
       await idbHydrationPromise;
       if (!isMounted) return;
-      const alreadySeeded = localStorage.getItem('sekolahku_teachers_seeded') === 'true';
 
       if (firestoreTeachers.length > 0) {
         teachersCollectionLoadedRef.current = true;
-        markLargeCollectionHydratedFromCloud('sekolahku_teachers');
+        markLargeCollectionHydratedFromCloud(STORAGE_KEYS.TEACHERS);
         safeSetLocalStorage('sekolahku_teachers_seeded', 'true');
         setTeachers(firestoreTeachers);
         saveStoredTeachers(firestoreTeachers);
@@ -761,18 +777,13 @@ export default function App() {
           }
           return synced.profile;
         });
-      } else if (!teachersCollectionLoadedRef.current && !alreadySeeded) {
-        teachersCollectionLoadedRef.current = true;
-        safeSetLocalStorage('sekolahku_teachers_seeded', 'true');
+      } else {
         const localTeachers = getStoredTeachers();
         if (localTeachers.length > 0) {
+          teachersCollectionLoadedRef.current = true;
+          safeSetLocalStorage('sekolahku_teachers_seeded', 'true');
           setTeachers(sortTeachersAlphabetically(localTeachers));
         }
-      } else {
-        teachersCollectionLoadedRef.current = true;
-        markLargeCollectionHydratedFromCloud('sekolahku_teachers');
-        setTeachers([]);
-        saveStoredTeachers([]);
       }
     });
 
@@ -783,6 +794,61 @@ export default function App() {
         setKaldikDays(firestoreKaldik);
         saveStoredKaldik(firestoreKaldik);
       }
+    });
+
+    // Realtime listener dokumen bundled permanen CP & TP (Reguler) -> schools/{npsn}/bundled/cp_tp
+    const unsubCpTpBundle = subscribeToBundledDoc<{ subjectsByClass?: Record<string, Subject[]> }>({
+      bundleId: IMMUTABLE_BUNDLE_IDS.CP_TP,
+      npsn: getStoredProfile().npsn,
+      onData: (bundleData) => {
+        if (!isMounted) return;
+        const incomingByClass = bundleData?.subjectsByClass;
+        if (incomingByClass && typeof incomingByClass === 'object' && !isEmptyCorePayload(incomingByClass)) {
+          runWithoutStorageSync(() => {
+            const syncedByClass = syncSubjectsByClassPerGrade(incomingByClass);
+            safeSetLocalStorage(STORAGE_KEYS.SUBJECTS_BY_CLASS, JSON.stringify(syncedByClass));
+            setSubjects(getStoredSubjectsForClass(activeClassRef.current));
+          });
+        }
+      },
+    });
+
+    // Realtime listener dokumen bundled permanen KKTP -> schools/{npsn}/bundled/kktp_settings
+    const unsubKktpBundle = subscribeToBundledDoc<{
+      byClassAndSubject?: Record<string, { kelas?: string; subjectId?: string; kktp?: number }>;
+    }>({
+      bundleId: IMMUTABLE_BUNDLE_IDS.KKTP_SETTINGS,
+      npsn: getStoredProfile().npsn,
+      onData: (bundleData) => {
+        if (!isMounted) return;
+        const kktpMap = bundleData?.byClassAndSubject;
+        if (kktpMap && typeof kktpMap === 'object' && !isEmptyCorePayload(kktpMap)) {
+          runWithoutStorageSync(() => {
+            writeImmutableLocalJson(IMMUTABLE_LOCAL_KEYS.KKTP_SETTINGS, kktpMap);
+            const currentByClass = getStoredSubjectsByClass();
+            let changed = false;
+            Object.values(kktpMap).forEach((entry) => {
+              if (!entry?.kelas || !entry?.subjectId || typeof entry.kktp !== 'number') return;
+              const list = currentByClass[entry.kelas];
+              if (!Array.isArray(list)) return;
+              currentByClass[entry.kelas] = list.map((subj) => {
+                if (subj.id === entry.subjectId && subj.kktp !== entry.kktp) {
+                  changed = true;
+                  return { ...subj, kktp: entry.kktp! };
+                }
+                return subj;
+              });
+            });
+            if (changed) {
+              safeSetLocalStorage(
+                STORAGE_KEYS.SUBJECTS_BY_CLASS,
+                JSON.stringify(syncSubjectsByClassPerGrade(currentByClass))
+              );
+              setSubjects(getStoredSubjectsForClass(activeClassRef.current));
+            }
+          });
+        }
+      },
     });
 
     idbHydrationPromise.then(() => {
@@ -809,6 +875,8 @@ export default function App() {
       unsubStudents();
       unsubTeachers();
       unsubKaldik();
+      unsubCpTpBundle();
+      unsubKktpBundle();
     };
   }, []);
 
@@ -1030,30 +1098,24 @@ export default function App() {
 
         if (recordList.length > 0) {
           attendanceCollectionLoadedRef.current = true;
-          markLargeCollectionHydratedFromCloud('sekolahku_attendance_records');
+          markLargeCollectionHydratedFromCloud(STORAGE_KEYS.ATTENDANCE);
           safeSetLocalStorage('sekolahku_attendance_seeded', 'true');
           setAttendanceRecords(overlaidAttendance);
           saveStoredAttendance(overlaidAttendance);
-        } else if (!attendanceCollectionLoadedRef.current && !alreadySeeded) {
-          attendanceCollectionLoadedRef.current = true;
-          safeSetLocalStorage('sekolahku_attendance_seeded', 'true');
+        } else {
           const localAtt = applyPendingAttendanceOverlay(getStoredAttendance());
           const localList = Object.values(localAtt);
           if (localList.length > 0) {
+            attendanceCollectionLoadedRef.current = true;
+            safeSetLocalStorage('sekolahku_attendance_seeded', 'true');
             setAttendanceRecords(localAtt);
-            saveStoredAttendance(localAtt);
+            if (!meta?.fromCache) {
+              saveStoredAttendance(localAtt);
+            }
+          } else if (!attendanceCollectionLoadedRef.current && !alreadySeeded) {
+            attendanceCollectionLoadedRef.current = true;
+            safeSetLocalStorage('sekolahku_attendance_seeded', 'true');
           }
-        } else if (meta?.fromCache) {
-          const localAtt = applyPendingAttendanceOverlay(getStoredAttendance());
-          if (Object.keys(localAtt).length > 0) {
-            setAttendanceRecords(localAtt);
-          }
-        } else {
-          attendanceCollectionLoadedRef.current = true;
-          markLargeCollectionHydratedFromCloud('sekolahku_attendance_records');
-          const finalEmptyOverlay = applyPendingAttendanceOverlay({});
-          setAttendanceRecords(finalEmptyOverlay);
-          saveStoredAttendance(finalEmptyOverlay);
         }
       },
       (err) => {
@@ -2155,6 +2217,15 @@ export default function App() {
                             setSubjects(getStoredSubjectsForClass(activeClass));
                           }
                           const allByClass = getStoredSubjectsByClass();
+                          void safeWriteBundledDoc({
+                            bundleId: IMMUTABLE_BUNDLE_IDS.CP_TP,
+                            payload: {
+                              subjectsByClass: allByClass,
+                              updatedBy: activeUser?.name || 'admin',
+                            },
+                            guardNonEmptyTarget: allByClass,
+                            npsn: profile.npsn,
+                          });
                           pushAllDataToCloud({ subjects: updated, subjectsByClass: allByClass }, activeUser?.name || 'admin');
                         }
                   }
@@ -2256,6 +2327,15 @@ export default function App() {
                       setSubjects(getStoredSubjectsForClass(activeClass));
                     }
                     const allByClass = getStoredSubjectsByClass();
+                    void safeWriteBundledDoc({
+                      bundleId: IMMUTABLE_BUNDLE_IDS.CP_TP,
+                      payload: {
+                        subjectsByClass: allByClass,
+                        updatedBy: activeUser?.name || 'admin',
+                      },
+                      guardNonEmptyTarget: allByClass,
+                      npsn: profile.npsn,
+                    });
                     pushAllDataToCloud({ subjects: updated, subjectsByClass: allByClass }, activeUser?.name || 'admin');
                   }}
                   showToast={showToast}

@@ -72,6 +72,7 @@ export const TENANT_SUBCOLLECTIONS = [
   'kokurikuler',
   'kktp_settings',
   'attendance',
+  'bundled',
   'school_data',
   'backups',
   'settings',
@@ -468,19 +469,21 @@ export function parseAndPreviewBackupFile(jsonString: string): BackupFilePreview
     };
   }
 
-  // Fallback dukungan file JSON lama (flat map sekolahku_*)
-  const keys = Object.keys(parsed).filter((k) => k.startsWith('sekolahku_'));
+  // Fallback dukungan file JSON lama & map flat (serbu21_data_* / sekolahku_*)
+  const keys = Object.keys(parsed).filter(
+    (k) => k.startsWith('serbu21_data_') || k.startsWith('sekolahku_')
+  );
   if (keys.length === 0) {
     throw new Error(
       'Struktur file JSON tidak dikenali sebagai cadangan database SERBU 21.'
     );
   }
 
-  const profileObj = parsed.sekolahku_school_profile;
+  const profileObj = parsed.serbu21_data_school_profile || parsed.sekolahku_school_profile;
   const breakdown: BackupFilePreview['collectionBreakdown'] = keys
     .slice(0, 12)
     .map((k) => ({
-      name: k.replace('sekolahku_', ''),
+      name: k.replace(/^(serbu21_data_|sekolahku_)/, ''),
       count: Array.isArray(parsed[k])
         ? parsed[k].length
         : parsed[k] && typeof parsed[k] === 'object'

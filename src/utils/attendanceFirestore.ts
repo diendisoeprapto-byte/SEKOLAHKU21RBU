@@ -15,12 +15,20 @@ import {
   isFirestoreQuotaPaused,
   isQuotaExhaustedError,
   markFirestoreQuotaPaused,
+  notifyCloudSyncState,
   tenantCollection,
   tenantDoc,
   resolveTenantNpsn,
 } from './firebase';
 import { AttendanceRecordItem, saveStoredAttendance, safeSetLocalStorage } from './storage';
 import { KaldikDay } from '../types';
+import {
+  IMMUTABLE_BUNDLE_IDS,
+  isEmptyCorePayload,
+  safeMergeBundledField,
+  safeWriteBundledDoc,
+  sanitizeBundleSegment,
+} from './immutableStorage';
 
 export const ATTENDANCE_COLLECTION = 'attendance';
 export const KALDIK_DOC_COLLECTION = 'settings';
@@ -311,6 +319,7 @@ export async function saveSingleAttendanceToFirestore(
 
   safeSetLocalStorage('sekolahku_attendance_seeded', 'true');
   enqueuePendingAttendanceUpserts([cleanRecord]);
+  notifyCloudSyncState('syncing');
 
   try {
     const docRef = tenantDoc(ATTENDANCE_COLLECTION, docId);
@@ -333,9 +342,26 @@ export async function saveSingleAttendanceToFirestore(
     );
     if (ok) {
       removePendingAttendanceUpserts([docId, `${cleanRecord.date}_${cleanRecord.studentId}`]);
+      if (cleanRecord.date && cleanRecord.studentId) {
+        void safeMergeBundledField({
+          bundleId: IMMUTABLE_BUNDLE_IDS.ATTENDANCE,
+          rootField: 'scanByDate',
+          entryKey: cleanRecord.date,
+          entryValue: {
+            [sanitizeBundleSegment(cleanRecord.studentId)]: {
+              s: cleanRecord.status,
+              t: cleanRecord.time || '07:00',
+            },
+          },
+        });
+      }
+      notifyCloudSyncState('connected');
+    } else {
+      notifyCloudSyncState('offline');
     }
     return ok;
   } catch (error) {
+    notifyCloudSyncState('offline');
     console.warn('Gagal menyimpan kehadiran siswa ke Firestore:', error);
     return false;
   }
@@ -349,7 +375,10 @@ export async function saveBatchAttendanceToFirestore(
 ): Promise<boolean> {
   guardReadOnlyFirestore('Simpan Batch Kehadiran');
   safeSetLocalStorage('sekolahku_attendance_seeded', 'true');
-  if (!records || records.length === 0) return true;
+  if (isEmptyCorePayload(records)) {
+    console.warn('[Write-Guard] saveBatchAttendanceToFirestore diblokir karena daftar kehadiran kosong.');
+    return false;
+  }
 
   const nowIso = new Date().toISOString();
   const normalized = records.map((rec) => {
@@ -362,10 +391,33 @@ export async function saveBatchAttendanceToFirestore(
   });
 
   enqueuePendingAttendanceUpserts(normalized);
+  notifyCloudSyncState('syncing');
 
   try {
-    return await commitAttendanceUpsertChunks(normalized);
+    const ok = await commitAttendanceUpsertChunks(normalized);
+    if (ok) {
+      const scanByDate: Record<string, Record<string, { s: string; t: string }>> = {};
+      normalized.slice(-150).forEach((rec) => {
+        if (!rec.date || !rec.studentId) return;
+        const dk = sanitizeBundleSegment(rec.date);
+        const sk = sanitizeBundleSegment(rec.studentId);
+        if (!scanByDate[dk]) scanByDate[dk] = {};
+        scanByDate[dk][sk] = { s: rec.status, t: rec.time || '07:00' };
+      });
+      if (Object.keys(scanByDate).length > 0) {
+        void safeWriteBundledDoc({
+          bundleId: IMMUTABLE_BUNDLE_IDS.ATTENDANCE,
+          payload: { scanByDate },
+          merge: true,
+        });
+      }
+      notifyCloudSyncState('connected');
+    } else {
+      notifyCloudSyncState('offline');
+    }
+    return ok;
   } catch (error) {
+    notifyCloudSyncState('offline');
     console.warn('Gagal menyimpan batch kehadiran ke Firestore:', error);
     return false;
   }
@@ -422,11 +474,16 @@ export async function replaceAttendanceInFirestore(
   records: AttendanceRecordItem[]
 ): Promise<boolean> {
   guardReadOnlyFirestore('Sinkronisasi Koleksi Kehadiran');
+  if (isEmptyCorePayload(records)) {
+    console.warn('[Write-Guard] replaceAttendanceInFirestore diblokir agar tidak menghapus seluruh riwayat kehadiran di Cloud.');
+    return false;
+  }
+  notifyCloudSyncState('syncing');
   try {
     localStorage.removeItem(PENDING_ATTENDANCE_UPSERTS_KEY);
     localStorage.removeItem(PENDING_ATTENDANCE_DELETES_KEY);
     const colRef = tenantCollection(ATTENDANCE_COLLECTION);
-    const normalized = (records || []).map((rec) => ({
+    const normalized = records.map((rec) => ({
       ...rec,
       id: rec.id || `${rec.date}_${rec.studentId}`,
     }));
@@ -450,26 +507,26 @@ export async function replaceAttendanceInFirestore(
       }
     }
 
-    if (normalized.length > 0) {
-      const CHUNK_SIZE = 350;
-      for (let i = 0; i < normalized.length; i += CHUNK_SIZE) {
-        const chunk = normalized.slice(i, i + CHUNK_SIZE);
-        const batch = writeBatch(db);
-        chunk.forEach((rec) => {
-          const docRef = tenantDoc(ATTENDANCE_COLLECTION, rec.id);
-          batch.set(docRef, {
-            ...rec,
-            updatedAt: rec.updatedAt || new Date().toISOString(),
-            serverTime: serverTimestamp(),
-          });
+    const CHUNK_SIZE = 350;
+    for (let i = 0; i < normalized.length; i += CHUNK_SIZE) {
+      const chunk = normalized.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      chunk.forEach((rec) => {
+        const docRef = tenantDoc(ATTENDANCE_COLLECTION, rec.id);
+        batch.set(docRef, {
+          ...rec,
+          updatedAt: rec.updatedAt || new Date().toISOString(),
+          serverTime: serverTimestamp(),
         });
-        await batch.commit();
-      }
+      });
+      await batch.commit();
     }
 
     safeSetLocalStorage('sekolahku_attendance_seeded', 'true');
+    notifyCloudSyncState('connected');
     return true;
   } catch (error) {
+    notifyCloudSyncState('offline');
     console.error('Gagal mengganti koleksi kehadiran di Firestore:', error);
     throw error;
   }

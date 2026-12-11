@@ -70,7 +70,10 @@ export function resolveTenantNpsn(overrideNpsn?: string | null): string {
   }
 
   try {
-    const rawProfile = localStorage.getItem('sekolahku_profile_v1');
+    const rawProfile =
+      localStorage.getItem('serbu21_data_school_profile') ||
+      localStorage.getItem('sekolahku_school_profile') ||
+      localStorage.getItem('sekolahku_profile_v1');
     if (rawProfile) {
       const parsed = JSON.parse(rawProfile);
       const val = clean(parsed?.npsn);
@@ -443,6 +446,7 @@ export async function safeFirestoreWrite(
   }
   if (isFirestoreQuotaPaused()) {
     enqueueOutboxWrite(pathSegments, 'set', payload, merge);
+    notifyCloudSyncState('offline');
     return { ok: false, queued: true, error: 'quota-paused' };
   }
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -450,10 +454,12 @@ export async function safeFirestoreWrite(
     notifyCloudSyncState('offline');
     return { ok: false, queued: true, error: 'offline' };
   }
+  notifyCloudSyncState('syncing');
   try {
     const ref = doc(db, pathSegments[0], ...pathSegments.slice(1));
     await setDoc(ref, payload, { merge });
     clearFirestoreQuotaPause();
+    notifyCloudSyncState('connected');
     return { ok: true, queued: false };
   } catch (err) {
     if (isQuotaExhaustedError(err)) {
@@ -462,9 +468,13 @@ export async function safeFirestoreWrite(
       return { ok: false, queued: true, error: 'resource-exhausted' };
     }
     if (isPermissionDeniedError(err)) {
+      notifyCloudSyncState('offline');
       logFirestoreError(err, OperationType.WRITE, pathSegments.join('/'));
       return { ok: false, queued: false, error: formatFirestoreErrorSummary(err) };
     }
+    notifyCloudSyncState(
+      typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'connected'
+    );
     enqueueOutboxWrite(pathSegments, 'set', payload, merge);
     logFirestoreError(err, OperationType.WRITE, pathSegments.join('/'));
     return { ok: false, queued: true, error: formatFirestoreErrorSummary(err) };

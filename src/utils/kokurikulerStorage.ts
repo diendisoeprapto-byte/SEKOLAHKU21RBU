@@ -1,6 +1,15 @@
 import { doc, getDoc, setDoc } from 'firebase/firestore';
-import { db, guardReadOnlyFirestore, safeFirestoreWrite } from './firebase';
+import { db, guardReadOnlyFirestore, notifyCloudSyncState, safeFirestoreWrite } from './firebase';
 import { getActiveSchoolNpsn } from './examAnswerKeyFirestore';
+import {
+  IMMUTABLE_LOCAL_KEYS,
+  getImmutableKokurikulerBundleId,
+  readLocalRawWithMigration,
+  safeMergeBundledField,
+  sanitizeBundleSegment,
+  stripUndefinedDeep,
+  subscribeToBundledDoc,
+} from './immutableStorage';
 
 export interface KokurikulerDimensionDef {
   id: string;
@@ -99,7 +108,8 @@ export interface KokurikulerTermConfig {
   updatedBy?: string;
 }
 
-const LOCAL_PREFIX = 'sekolahku_kokurikuler_v7_';
+const LOCAL_PREFIX = IMMUTABLE_LOCAL_KEYS.KOKURIKULER_PREFIX;
+const LEGACY_LOCAL_PREFIX = 'sekolahku_kokurikuler_v7_';
 
 export const buildKokurikulerDocId = (
   academicYear: string,
@@ -150,8 +160,12 @@ export function getStoredKokurikulerConfig(
   className: string
 ): KokurikulerTermConfig {
   const docId = buildKokurikulerDocId(academicYear, semester, className);
+  const stableSuffix = `${sanitizeBundleSegment(academicYear)}_${sanitizeBundleSegment(semester)}_${sanitizeBundleSegment(className)}`;
   try {
-    const raw = localStorage.getItem(`${LOCAL_PREFIX}${docId}`);
+    const raw = readLocalRawWithMigration(`${LOCAL_PREFIX}${stableSuffix}`, [
+      `${LOCAL_PREFIX}${docId}`,
+      `${LEGACY_LOCAL_PREFIX}${docId}`,
+    ]);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<KokurikulerTermConfig>;
       const clampedIds = clampSelectedDimensions(
@@ -182,13 +196,30 @@ export async function loadKokurikulerConfigFromCloud(
   const localConfig = getStoredKokurikulerConfig(academicYear, semester, className);
   const tenant = getActiveSchoolNpsn(npsn);
   const docId = buildKokurikulerDocId(academicYear, semester, className);
+  const stableSuffix = `${sanitizeBundleSegment(academicYear)}_${sanitizeBundleSegment(semester)}_${sanitizeBundleSegment(className)}`;
+  const bundleId = getImmutableKokurikulerBundleId(className, semester);
+  const yearKey = sanitizeBundleSegment(academicYear);
+
   try {
-    let snap = await getDoc(doc(db, 'schools', tenant, 'kokurikuler', docId));
-    if (!snap.exists()) {
-      snap = await getDoc(doc(db, 'schools', tenant, 'settings', docId));
+    const bundleSnap = await getDoc(doc(db, 'schools', tenant, 'bundled', bundleId)).catch(() => null);
+    let remote: Partial<KokurikulerTermConfig> | null = null;
+    if (bundleSnap && bundleSnap.exists()) {
+      const entry = bundleSnap.data()?.byAcademicYear?.[yearKey];
+      if (entry && typeof entry === 'object') {
+        remote = entry as Partial<KokurikulerTermConfig>;
+      }
     }
-    if (snap.exists()) {
-      const remote = snap.data() as Partial<KokurikulerTermConfig>;
+    if (!remote) {
+      let snap = await getDoc(doc(db, 'schools', tenant, 'kokurikuler', docId));
+      if (!snap.exists()) {
+        snap = await getDoc(doc(db, 'schools', tenant, 'settings', docId));
+      }
+      if (snap.exists()) {
+        remote = snap.data() as Partial<KokurikulerTermConfig>;
+      }
+    }
+
+    if (remote) {
       const clampedIds = clampSelectedDimensions(
         Array.isArray(remote.selectedDimensionIds)
           ? remote.selectedDimensionIds
@@ -202,7 +233,7 @@ export async function loadKokurikulerConfigFromCloud(
         studentNotes: { ...(localConfig.studentNotes || {}), ...(remote.studentNotes || {}) },
       };
       try {
-        localStorage.setItem(`${LOCAL_PREFIX}${docId}`, JSON.stringify(merged));
+        localStorage.setItem(`${LOCAL_PREFIX}${stableSuffix}`, JSON.stringify(merged));
       } catch {
         // ignore quota
       }
@@ -219,37 +250,96 @@ export async function saveKokurikulerConfig(
   npsn?: string
 ): Promise<KokurikulerTermConfig> {
   const docId = buildKokurikulerDocId(config.academicYear, config.semester, config.className);
-  const normalized: KokurikulerTermConfig = {
+  const stableSuffix = `${sanitizeBundleSegment(config.academicYear)}_${sanitizeBundleSegment(config.semester)}_${sanitizeBundleSegment(config.className)}`;
+  const normalized: KokurikulerTermConfig = stripUndefinedDeep({
     ...config,
     id: docId,
     selectedDimensionIds: clampSelectedDimensions(config.selectedDimensionIds),
     updatedAt: new Date().toISOString(),
-  };
+  });
 
   try {
-    localStorage.setItem(`${LOCAL_PREFIX}${docId}`, JSON.stringify(normalized));
+    localStorage.setItem(`${LOCAL_PREFIX}${stableSuffix}`, JSON.stringify(normalized));
   } catch {
     // ignore localStorage quota
   }
 
   try {
     guardReadOnlyFirestore('Simpan Pengaturan Kokurikuler');
+    notifyCloudSyncState('syncing');
     const tenant = getActiveSchoolNpsn(npsn);
-    const res = await safeFirestoreWrite(
-      ['schools', tenant, 'kokurikuler', docId],
-      normalized,
-      true
-    );
+    const bundleId = getImmutableKokurikulerBundleId(config.className, config.semester);
+    const [res] = await Promise.all([
+      safeFirestoreWrite(['schools', tenant, 'kokurikuler', docId], normalized, true),
+      safeMergeBundledField({
+        bundleId,
+        npsn: tenant,
+        rootField: 'byAcademicYear',
+        entryKey: config.academicYear,
+        entryValue: normalized,
+        extraFields: {
+          className: config.className,
+          semester: config.semester,
+        },
+      }),
+    ]);
     if (res.ok) {
       void setDoc(doc(db, 'schools', tenant, 'settings', docId), normalized, { merge: true }).catch(
         () => {}
       );
+      notifyCloudSyncState('connected');
+    } else {
+      notifyCloudSyncState('offline');
     }
   } catch (err) {
+    notifyCloudSyncState('offline');
     console.warn('Simpan kokurikuler tersimpan lokal (cloud sync tertunda):', err);
   }
 
   return normalized;
+}
+
+export function subscribeToKokurikulerBundle(params: {
+  academicYear: string;
+  semester: string;
+  className: string;
+  npsn?: string;
+  onUpdate: (config: KokurikulerTermConfig) => void;
+}): () => void {
+  const tenant = getActiveSchoolNpsn(params.npsn);
+  const bundleId = getImmutableKokurikulerBundleId(params.className, params.semester);
+  const yearKey = sanitizeBundleSegment(params.academicYear);
+  const stableSuffix = `${sanitizeBundleSegment(params.academicYear)}_${sanitizeBundleSegment(params.semester)}_${sanitizeBundleSegment(params.className)}`;
+
+  return subscribeToBundledDoc<Record<string, any>>({
+    bundleId,
+    npsn: tenant,
+    onData: (bundleData) => {
+      const entry = bundleData?.byAcademicYear?.[yearKey] as Partial<KokurikulerTermConfig> | undefined;
+      if (!entry || typeof entry !== 'object') return;
+      const base = createDefaultKokurikulerConfig(
+        params.academicYear,
+        params.semester,
+        params.className
+      );
+      const clampedIds = clampSelectedDimensions(
+        Array.isArray(entry.selectedDimensionIds)
+          ? entry.selectedDimensionIds
+          : base.selectedDimensionIds
+      );
+      const merged: KokurikulerTermConfig = {
+        ...base,
+        ...entry,
+        selectedDimensionIds: clampedIds.length > 0 ? clampedIds : [...DEFAULT_THREE_DIMENSION_IDS],
+        ratings: entry.ratings || {},
+        studentNotes: entry.studentNotes || {},
+      };
+      try {
+        localStorage.setItem(`${LOCAL_PREFIX}${stableSuffix}`, JSON.stringify(merged));
+      } catch {}
+      params.onUpdate(merged);
+    },
+  });
 }
 
 export function getPredikatLabel(code?: string): string {

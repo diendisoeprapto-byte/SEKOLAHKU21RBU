@@ -89,9 +89,9 @@ export const RaporPaperSheet: React.FC<Props> = ({
         >
           <div
             ref={sheetRef}
-            className={`${
+            className={`rapor-page ${
               paperSize === 'A4' ? 'a4-rapor-sheet' : 'f4-rapor-sheet'
-            } bg-white text-slate-900 font-sans shadow-2xl border border-slate-300 flex flex-col ${sheetClassName}`}
+            } bg-white text-slate-900 shadow-2xl border border-slate-300 flex flex-col ${sheetClassName}`}
           >
             <RaporWatermarkLayer
               mode={watermarkMode}

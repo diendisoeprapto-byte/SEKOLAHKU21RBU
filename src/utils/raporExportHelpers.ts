@@ -193,9 +193,8 @@ export async function downloadRaporDepanPdf(params: {
   );
 
   students.forEach((student, stIdx) => {
-    // LEMBAR 1: COVER
+    // LEMBAR 1: COVER (tanpa watermark resmi)
     if (stIdx > 0) docPdf.addPage(format, 'portrait');
-    drawPdfCenteredWatermark(docPdf, watermarkDataUrl, paperSize);
 
     // Logo 1 Kemendikbud / Jaya Raya sesuai pengaturan Logo 1 di profil sekolah
     const topLogo = logoKemendikbud || logoJayaRaya;
@@ -315,32 +314,61 @@ export async function downloadRaporDepanPdf(params: {
       ],
     });
 
-    // Jarak vertikal 4cm (40mm) di bawah baris 11.c. Alamat Wali, tetap muat 1 halaman di Halaman 3
+    // Tata letak 2 kolom presisi: Pas Foto 3x4 (kiri) & Blok Tanda Tangan Kepala Sekolah (kanan)
     const rawIdentitasFinalY = (docPdf as any).lastAutoTable?.finalY || 192;
-    const afterIdentitasY = Math.min(rawIdentitasFinalY + 40, pageH - 42);
-    // Kotak Pas Foto 3x4 (terkoneksi data foto siswa; biarkan kosong jika tidak ada foto valid)
-    docPdf.setLineWidth(0.4);
-    docPdf.rect(36, afterIdentitasY, 26, 34);
+    const photoMarginTop = paperSize === 'F4' ? 14 : 10;
+    const photoMarginLeft = paperSize === 'F4' ? 40 : 35;
+    const photoY = rawIdentitasFinalY + photoMarginTop;
+    const photoX = 14 + photoMarginLeft;
+    const photoW = 30;
+    const photoH = 40;
+
+    // Kotak Pas Foto 3x4 (garis tipis 1px / 0.28mm)
+    docPdf.setDrawColor(0, 0, 0);
+    docPdf.setLineWidth(0.28);
+    docPdf.rect(photoX, photoY, photoW, photoH);
+
     const studentPhotoDataUrl = studentPhotoMap.get(student.id);
     if (studentPhotoDataUrl) {
       docPdf.addImage(
         studentPhotoDataUrl,
         getPdfImageFormat(studentPhotoDataUrl),
-        36.3,
-        afterIdentitasY + 0.3,
-        25.4,
-        33.4
+        photoX + 0.3,
+        photoY + 0.3,
+        photoW - 0.6,
+        photoH - 0.6
       );
+    } else {
+      docPdf.setFont('helvetica', 'normal');
+      docPdf.setFontSize(8.5);
+      docPdf.setTextColor(100, 116, 139);
+      docPdf.text('Pas Foto', photoX + photoW / 2, photoY + 18, { align: 'center' });
+      docPdf.text('3 x 4', photoX + photoW / 2, photoY + 23, { align: 'center' });
     }
 
-    // Blok Pengesahan Kepala Sekolah
-    docPdf.setFontSize(9.5);
-    docPdf.text(`Jakarta, ${printDate}`, pageW - 76, afterIdentitasY + 2);
-    docPdf.text(`Kepala Sekolah`, pageW - 76, afterIdentitasY + 7);
-    docPdf.setFont('helvetica', 'bold');
-    docPdf.text(kepsekNama, pageW - 76, afterIdentitasY + 29);
+    // Blok Tanda Tangan Kepala Sekolah (Kolom Kanan)
+    const sigMarginLeft = paperSize === 'F4' ? 45 : 40;
+    const sigSpaceH = paperSize === 'F4' ? 26 : 22;
+    const sigX = photoX + photoW + sigMarginLeft;
+
+    docPdf.setTextColor(15, 23, 42);
     docPdf.setFont('helvetica', 'normal');
-    docPdf.text(kepsekNip, pageW - 76, afterIdentitasY + 34);
+    docPdf.setFontSize(10);
+    docPdf.text(`Jakarta, ${printDate}`, sigX, photoY + 4);
+    docPdf.text('Kepala Sekolah,', sigX, photoY + 8.5);
+
+    const nameY = photoY + 8.5 + sigSpaceH;
+    docPdf.setFont('helvetica', 'bold');
+    docPdf.setFontSize(10);
+    docPdf.text(kepsekNama, sigX, nameY);
+    const nameW = docPdf.getTextWidth(kepsekNama);
+    docPdf.setDrawColor(15, 23, 42);
+    docPdf.setLineWidth(0.35);
+    docPdf.line(sigX, nameY + 0.8, sigX + nameW, nameY + 0.8);
+
+    docPdf.setFont('helvetica', 'normal');
+    docPdf.setFontSize(9.5);
+    docPdf.text(kepsekNip, sigX, nameY + 5.2);
 
     // LEMBAR 4: KETERANGAN PINDAH SEKOLAH (KELUAR)
     docPdf.addPage(format, 'portrait');
@@ -999,76 +1027,77 @@ export async function downloadERaporNilaiPdf(params: {
 
     y += notesBoxH + 5;
 
-    // 9. BLOK PENGESAHAN TANDA TANGAN 2 TINGKAT (KEPALA SEKOLAH DI TENGAH +2CM KE BAWAH)
-    const sigBlockH = 78;
+    // 9. BLOK PENGESAHAN TANDA TANGAN 2 TINGKAT (ADAPTIF A4 & F4)
+    const upperSigH = paperSize === 'F4' ? 24 : 20;
+    const lowerSigH = paperSize === 'F4' ? 24 : 20;
+    const bottomMarginTop = paperSize === 'F4' ? 20 : 15;
+    const sigBlockH = 20 + upperSigH + bottomMarginTop + 15 + lowerSigH + 12;
     ensureSpace(sigBlockH);
 
     const leftCenterX = marginX + contentW * 0.24;
     const rightCenterX = marginX + contentW * 0.76;
 
-    // Tingkat Atas: Kiri (Orang Tua) & Kanan (Wali Kelas)
+    // Tingkat Atas: Kiri (Orang Tua/Wali) & Kanan (Wali Kelas)
     docPdf.setFont('helvetica', 'normal');
-    docPdf.setFontSize(8.3);
-    docPdf.setTextColor(51, 65, 85);
+    docPdf.setFontSize(9.5);
+    docPdf.setTextColor(30, 41, 59);
 
-    docPdf.text('Mengetahui,', leftCenterX, y + 3.8, { align: 'center' });
-    docPdf.text('Orang Tua / Wali Murid', leftCenterX, y + 7.6, { align: 'center' });
+    docPdf.text('Mengetahui,', leftCenterX, y + 4.2, { align: 'center' });
+    docPdf.text('Orang Tua/Wali,', leftCenterX, y + 8.4, { align: 'center' });
 
+    const upperLineY = y + 8.4 + upperSigH;
     docPdf.setDrawColor(15, 23, 42);
     docPdf.setLineWidth(0.35);
-    docPdf.line(leftCenterX - 21, y + 23.5, leftCenterX + 21, y + 23.5);
-    docPdf.setFontSize(7.6);
+    docPdf.line(leftCenterX - 24, upperLineY, leftCenterX + 24, upperLineY);
+    docPdf.setFontSize(8.5);
     docPdf.setTextColor(100, 116, 139);
-    docPdf.text('(Nama Terang Orang Tua)', leftCenterX, y + 27.2, { align: 'center' });
+    docPdf.text('(Nama Terang Orang Tua/Wali)', leftCenterX, upperLineY + 4.2, { align: 'center' });
 
-    docPdf.setFontSize(8.3);
+    docPdf.setFontSize(9.5);
     docPdf.setTextColor(30, 41, 59);
     docPdf.text(`Jakarta, ${printDate}`, rightCenterX, y, { align: 'center' });
-    docPdf.setTextColor(51, 65, 85);
-    docPdf.text('Mengetahui,', rightCenterX, y + 3.8, { align: 'center' });
-    docPdf.text('Wali Kelas', rightCenterX, y + 7.6, { align: 'center' });
+    docPdf.text(`Wali Kelas ${b.student.kelas || activeClass},`, rightCenterX, y + 4.2, { align: 'center' });
 
-    docPdf.setFont('helvetica', 'bold');
-    docPdf.setFontSize(8.5);
-    docPdf.setTextColor(15, 23, 42);
     if (waliNama) {
-      docPdf.text(waliNama, rightCenterX, y + 22.8, { align: 'center' });
+      docPdf.setFont('helvetica', 'bold');
+      docPdf.setFontSize(9.5);
+      docPdf.setTextColor(15, 23, 42);
+      docPdf.text(waliNama, rightCenterX, upperLineY - 0.8, { align: 'center' });
+      const waliNameW = Math.max(42, docPdf.getTextWidth(waliNama) + 4);
+      docPdf.line(rightCenterX - waliNameW / 2, upperLineY, rightCenterX + waliNameW / 2, upperLineY);
+    } else {
+      docPdf.line(rightCenterX - 24, upperLineY, rightCenterX + 24, upperLineY);
     }
-    const waliNameW = waliNama ? Math.max(42, docPdf.getTextWidth(waliNama) + 4) : 42;
-    docPdf.line(rightCenterX - waliNameW / 2, y + 23.8, rightCenterX + waliNameW / 2, y + 23.8);
     if (waliNip) {
       docPdf.setFont('helvetica', 'normal');
-      docPdf.setFontSize(7.6);
+      docPdf.setFontSize(8.5);
       docPdf.setTextColor(71, 85, 105);
-      docPdf.text(waliNip, rightCenterX, y + 27.4, { align: 'center' });
+      docPdf.text(waliNip, rightCenterX, upperLineY + 4.2, { align: 'center' });
     }
 
-    // Tingkat Bawah (jarak 2cm / 20mm di bawah baris tanda tangan atas, rata tengah)
-    const tier2Y = y + 48;
-    const midCenterX = pageW / 2;
+    // Tingkat Bawah Terpusat (Mengetahui Kepala Sekolah)
+    const tier2Y = upperLineY + 6 + bottomMarginTop;
+    const midBlockW = Math.max(52, docPdf.getTextWidth(kepsekNama) + 6);
+    const midLeftX = (pageW - midBlockW) / 2;
 
     docPdf.setFont('helvetica', 'normal');
-    docPdf.setFontSize(8.3);
-    docPdf.setTextColor(51, 65, 85);
-    docPdf.text('Mengetahui,', midCenterX, tier2Y, { align: 'center' });
-    docPdf.text('Kepala Sekolah', midCenterX, tier2Y + 3.8, { align: 'center' });
-    docPdf.text(schoolName, midCenterX, tier2Y + 7.6, { align: 'center' });
+    docPdf.setFontSize(9.5);
+    docPdf.setTextColor(30, 41, 59);
+    docPdf.text('Mengetahui,', midLeftX, tier2Y);
+    docPdf.text('Kepala Sekolah,', midLeftX, tier2Y + 4.2);
 
+    const kepsekLineY = tier2Y + 4.2 + lowerSigH;
     docPdf.setFont('helvetica', 'bold');
-    docPdf.setFontSize(8.5);
+    docPdf.setFontSize(9.5);
     docPdf.setTextColor(15, 23, 42);
-    docPdf.text(kepsekNama, midCenterX, tier2Y + 22.2, { align: 'center' });
-    const kepsekNameW = Math.max(42, docPdf.getTextWidth(kepsekNama) + 4);
-    docPdf.line(
-      midCenterX - kepsekNameW / 2,
-      tier2Y + 23.2,
-      midCenterX + kepsekNameW / 2,
-      tier2Y + 23.2
-    );
+    docPdf.text(kepsekNama, midLeftX, kepsekLineY - 0.8);
+    const kepsekNameW = Math.max(42, docPdf.getTextWidth(kepsekNama));
+    docPdf.line(midLeftX, kepsekLineY, midLeftX + kepsekNameW, kepsekLineY);
+
     docPdf.setFont('helvetica', 'normal');
-    docPdf.setFontSize(7.6);
+    docPdf.setFontSize(8.5);
     docPdf.setTextColor(71, 85, 105);
-    docPdf.text(kepsekNip, midCenterX, tier2Y + 26.8, { align: 'center' });
+    docPdf.text(kepsekNip, midLeftX, kepsekLineY + 4.2);
   });
 
   // 10. FOOTER IDENTITAS & NOMOR HALAMAN PER SISWA DI SETIAP HALAMAN

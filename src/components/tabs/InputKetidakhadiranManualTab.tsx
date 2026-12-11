@@ -17,8 +17,18 @@ import { ActiveUser, SchoolProfile, Student } from '../../types';
 import { AttendanceRecordItem, getStoredAttendance } from '../../utils/storage';
 import { CLASSES_LIST } from '../../utils/storage';
 import { getLocalTodayStr } from '../../utils/dateUtils';
-import { tenantDoc, db, guardReadOnlyFirestore } from '../../utils/firebase';
-import { setDoc, getDoc, serverTimestamp } from 'firebase/firestore';
+import { tenantDoc, guardReadOnlyFirestore } from '../../utils/firebase';
+import { getDoc } from 'firebase/firestore';
+import {
+  IMMUTABLE_BUNDLE_IDS,
+  IMMUTABLE_LOCAL_KEYS,
+  isEmptyCorePayload,
+  readLocalRawWithMigration,
+  safeMergeBundledField,
+  sanitizeBundleSegment,
+  subscribeToBundledDoc,
+  writeImmutableLocalJson,
+} from '../../utils/immutableStorage';
 
 export interface ManualAbsenItem {
   sakit: number;
@@ -28,7 +38,8 @@ export interface ManualAbsenItem {
 
 export type ManualAbsenMap = Record<string, ManualAbsenItem>; // key: studentId -> {sakit, izin, alpa}
 
-const MANUAL_ABSEN_STORAGE_PREFIX = 'sekolahku_manual_attendance_v1';
+const MANUAL_ABSEN_STORAGE_PREFIX = IMMUTABLE_LOCAL_KEYS.MANUAL_ATTENDANCE_PREFIX;
+const LEGACY_MANUAL_ABSEN_STORAGE_PREFIX = 'sekolahku_manual_attendance_v1';
 
 export const getManualAttendanceStorageKey = (
   kelas: string,
@@ -41,14 +52,29 @@ export const getManualAttendanceStorageKey = (
   return `${MANUAL_ABSEN_STORAGE_PREFIX}_${cleanClass}_${cleanYear}_${cleanSem}`;
 };
 
+const getLegacyManualAttendanceStorageKey = (
+  kelas: string,
+  year: string,
+  semester: string
+): string => {
+  const cleanClass = String(kelas || 'Kelas 6A').replace(/\s+/g, '_');
+  const cleanYear = String(year || '2026/2027').replace(/[\/\\]/g, '-');
+  const cleanSem = String(semester || 'Semester 1').replace(/\s+/g, '_');
+  return `${LEGACY_MANUAL_ABSEN_STORAGE_PREFIX}_${cleanClass}_${cleanYear}_${cleanSem}`;
+};
+
+const getManualTermEntryKey = (kelas: string, year: string, semester: string): string =>
+  sanitizeBundleSegment(`${kelas || 'Kelas_6A'}_${year || '2026-2027'}_${semester || 'Semester_1'}`);
+
 export const getStoredManualAttendanceForTerm = (
   kelas: string,
   year: string,
   semester: string
 ): ManualAbsenMap => {
   const key = getManualAttendanceStorageKey(kelas, year, semester);
+  const legacyKey = getLegacyManualAttendanceStorageKey(kelas, year, semester);
   try {
-    const raw = localStorage.getItem(key);
+    const raw = readLocalRawWithMigration(key, [legacyKey]);
     if (!raw) return {};
     const parsed = JSON.parse(raw);
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
@@ -64,11 +90,7 @@ export const saveStoredManualAttendanceForTerm = (
   data: ManualAbsenMap
 ): void => {
   const key = getManualAttendanceStorageKey(kelas, year, semester);
-  try {
-    localStorage.setItem(key, JSON.stringify(data || {}));
-  } catch (err) {
-    console.warn('Gagal menyimpan rekap absensi manual ke localStorage:', err);
-  }
+  writeImmutableLocalJson(key, data || {});
 };
 
 interface Props {
@@ -121,22 +143,40 @@ export const InputKetidakhadiranManualTab: React.FC<Props> = ({
     getStoredManualAttendanceForTerm(selectedClass, selectedYear, selectedSemester)
   );
 
-  // Sync state when filters change
+  // Sync state when filters change (Cloud-First Merge + Instant Local Cache)
   useEffect(() => {
     const localData = getStoredManualAttendanceForTerm(selectedClass, selectedYear, selectedSemester);
     setAbsenMap(localData);
 
-    // Pull bundled cloud data (1 doc per class/term)
     let isMounted = true;
     setIsLoadingCloud(true);
-    const bundleKey = `attendance_${selectedClass.replace(/\s+/g, '_')}_${selectedYear.replace(/[\/\\]/g, '-')}_${selectedSemester.replace(/\s+/g, '_')}`;
-    
-    getDoc(tenantDoc('bundled', bundleKey, profile.npsn))
+    const termKey = getManualTermEntryKey(selectedClass, selectedYear, selectedSemester);
+    const legacyBundleKey = `attendance_${selectedClass.replace(/\s+/g, '_')}_${selectedYear.replace(/[\/\\]/g, '-')}_${selectedSemester.replace(/\s+/g, '_')}`;
+
+    const unsubscribe = subscribeToBundledDoc<{ manualByTerm?: Record<string, ManualAbsenMap> }>({
+      bundleId: IMMUTABLE_BUNDLE_IDS.ATTENDANCE,
+      npsn: profile.npsn,
+      onData: (bundleData) => {
+        if (!isMounted) return;
+        const cloudTermMap = bundleData?.manualByTerm?.[termKey];
+        if (cloudTermMap && typeof cloudTermMap === 'object' && !Array.isArray(cloudTermMap) && Object.keys(cloudTermMap).length > 0) {
+          setAbsenMap(cloudTermMap);
+          saveStoredManualAttendanceForTerm(selectedClass, selectedYear, selectedSemester, cloudTermMap);
+        }
+        setIsLoadingCloud(false);
+      },
+      onError: () => {
+        if (isMounted) setIsLoadingCloud(false);
+      },
+    });
+
+    // Fallback one-time read dari path bundle legacy jika data baru belum ada
+    getDoc(tenantDoc('bundled', legacyBundleKey, profile.npsn))
       .then((snap) => {
         if (!isMounted) return;
         if (snap.exists()) {
           const cloudData = snap.data()?.dataMap;
-          if (cloudData && typeof cloudData === 'object') {
+          if (cloudData && typeof cloudData === 'object' && Object.keys(cloudData).length > 0) {
             setAbsenMap((prev) => {
               const merged = { ...cloudData, ...prev };
               saveStoredManualAttendanceForTerm(selectedClass, selectedYear, selectedSemester, merged);
@@ -152,6 +192,7 @@ export const InputKetidakhadiranManualTab: React.FC<Props> = ({
 
     return () => {
       isMounted = false;
+      unsubscribe();
     };
   }, [selectedClass, selectedYear, selectedSemester, profile.npsn]);
 
@@ -172,24 +213,18 @@ export const InputKetidakhadiranManualTab: React.FC<Props> = ({
     try {
       saveStoredManualAttendanceForTerm(selectedClass, selectedYear, selectedSemester, absenMap);
 
-      const bundleKey = `attendance_${selectedClass.replace(/\s+/g, '_')}_${selectedYear.replace(/[\/\\]/g, '-')}_${selectedSemester.replace(/\s+/g, '_')}`;
-      try {
-        await setDoc(
-          tenantDoc('bundled', bundleKey, profile.npsn),
-          {
-            id: bundleKey,
-            kelas: selectedClass,
-            tahunPelajaran: selectedYear,
-            semester: selectedSemester,
-            dataMap: absenMap,
-            updatedAt: new Date().toISOString(),
+      if (!isEmptyCorePayload(absenMap)) {
+        const termKey = getManualTermEntryKey(selectedClass, selectedYear, selectedSemester);
+        await safeMergeBundledField({
+          bundleId: IMMUTABLE_BUNDLE_IDS.ATTENDANCE,
+          rootField: 'manualByTerm',
+          entryKey: termKey,
+          entryValue: absenMap,
+          extraFields: {
             updatedBy: activeUser?.name || 'admin',
-            serverTime: serverTimestamp(),
           },
-          { merge: true }
-        );
-      } catch (cloudErr) {
-        console.warn('Simpan cloud attendance bundled warning (lokal tetap aman):', cloudErr);
+          npsn: profile.npsn,
+        });
       }
 
       showToast(`Rekap ketidakhadiran manual rombel ${selectedClass} berhasil disimpan permanen!`, 'success');

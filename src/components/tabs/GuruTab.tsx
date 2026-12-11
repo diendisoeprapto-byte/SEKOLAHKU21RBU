@@ -53,6 +53,13 @@ import {
 } from '../../utils/teacherSync';
 import { downloadDukPdf } from '../../utils/dukExport';
 import { DEFAULT_SCHOOL_PROFILE } from '../../data/defaultData';
+import {
+  IMMUTABLE_BUNDLE_IDS,
+  IMMUTABLE_LOCAL_KEYS,
+  safeWriteBundledDoc,
+  sanitizeBundleSegment,
+  writeImmutableLocalJson,
+} from '../../utils/immutableStorage';
 
 const getJabatanBadgeClass = (pos: string) => {
   const rank = getTeacherHierarchyRank(pos);
@@ -236,16 +243,63 @@ export const GuruTab: React.FC<Props> = ({
         await saveStudentsToFirestoreBatch(localStudents);
       }
       const adminPass = getStoredAdminPassword().trim() || 'admin';
+      const nowIso = new Date().toISOString();
       await setDoc(
         doc(db, 'settings', 'admin_credentials'),
         {
           password: adminPass,
           active: true,
-          updatedAt: new Date().toISOString(),
+          updatedAt: nowIso,
           serverTime: serverTimestamp(),
         },
         { merge: true }
       );
+
+      const usersById: Record<string, any> = {
+        admin_primary: {
+          uid: 'admin_primary',
+          role: 'admin',
+          username: 'admin',
+          nama: 'Administrator Sekolah',
+          updatedAt: nowIso,
+        },
+      };
+      teachers.forEach((t, idx) => {
+        const key = sanitizeBundleSegment(t.id || t.username || `guru_${idx}`);
+        usersById[key] = {
+          id: t.id,
+          role: 'guru',
+          username: t.username || '',
+          nama: t.nama || '',
+          jabatan: (t as any).jabatan || t.penugasan || '',
+          penugasan: t.penugasan || '',
+          updatedAt: nowIso,
+        };
+      });
+      localStudents.forEach((s, idx) => {
+        const key = sanitizeBundleSegment(s.id || s.nisn || `siswa_${idx}`);
+        usersById[key] = {
+          id: s.id,
+          role: 'siswa',
+          username: s.username || s.nisn || '',
+          nama: s.nama || '',
+          kelas: s.kelas || '',
+          nisn: s.nisn || '',
+          updatedAt: nowIso,
+        };
+      });
+      writeImmutableLocalJson(IMMUTABLE_LOCAL_KEYS.USERS, usersById);
+      await safeWriteBundledDoc({
+        bundleId: IMMUTABLE_BUNDLE_IDS.USERS,
+        npsn: profile?.npsn,
+        guardNonEmptyTarget: usersById,
+        payload: {
+          count: Object.keys(usersById).length,
+          usersById,
+        },
+        merge: true,
+      });
+
       notifyCloudSyncState('connected');
       showToast(
         `Berhasil menyinkronkan ${teachers.length} akun Guru/Pegawai, ${localStudents.length} akun Siswa, & password Admin ke Cloud Firestore!`,

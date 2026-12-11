@@ -9,10 +9,16 @@ import {
   deleteDoc,
   deleteField,
 } from 'firebase/firestore';
-import { db, guardReadOnlyFirestore, enqueueOutboxWrite } from './firebase';
+import { db, guardReadOnlyFirestore, enqueueOutboxWrite, notifyCloudSyncState } from './firebase';
 import { getActiveSchoolNpsn } from './examAnswerKeyFirestore';
 import { Subject } from '../types';
 import { getStoredAssessments, getAssessmentCount } from './storage';
+import {
+  IMMUTABLE_LOCAL_KEYS,
+  isEmptyCorePayload,
+  readLocalRawWithMigration,
+  stripUndefinedDeep,
+} from './immutableStorage';
 
 export interface FinalGradeItem {
   id: string; // docId: {academicYear}_{semester}_{className}_{subjectId}_{studentId}
@@ -37,8 +43,10 @@ export interface FinalGradeLockDoc {
   updatedAt: string;
 }
 
-const FINAL_GRADES_LOCAL_KEY = 'sekolahku_final_grades_v1';
-const FINAL_GRADE_LOCK_LOCAL_KEY = 'sekolahku_final_grade_lock_v1';
+const FINAL_GRADES_LOCAL_KEY = IMMUTABLE_LOCAL_KEYS.FINAL_GRADES;
+const FINAL_GRADE_LOCK_LOCAL_KEY = IMMUTABLE_LOCAL_KEYS.FINAL_GRADE_LOCK;
+const LEGACY_FINAL_GRADES_KEYS = ['sekolahku_final_grades_v1'];
+const LEGACY_FINAL_GRADE_LOCK_KEYS = ['sekolahku_final_grade_lock_v1'];
 
 const sanitizeFieldSegment = (raw: string): string =>
   String(raw || '')
@@ -153,7 +161,7 @@ export async function loadFinalGradesFromCloud(
   const result: Record<string, FinalGradeItem> = {};
 
   try {
-    const rawLocal = localStorage.getItem(FINAL_GRADES_LOCAL_KEY);
+    const rawLocal = readLocalRawWithMigration(FINAL_GRADES_LOCAL_KEY, LEGACY_FINAL_GRADES_KEYS);
     if (rawLocal) {
       const parsed = JSON.parse(rawLocal);
       if (parsed && typeof parsed === 'object') {
@@ -183,7 +191,7 @@ export async function loadFinalGradesFromCloud(
     ]);
     let localAll: Record<string, FinalGradeItem> = {};
     try {
-      const raw = localStorage.getItem(FINAL_GRADES_LOCAL_KEY);
+      const raw = readLocalRawWithMigration(FINAL_GRADES_LOCAL_KEY, LEGACY_FINAL_GRADES_KEYS);
       if (raw) localAll = JSON.parse(raw) || {};
     } catch {
       localAll = {};
@@ -248,7 +256,7 @@ export async function loadAllFinalGradesForClassFromCloud(
 
   let localAll: Record<string, FinalGradeItem> = {};
   try {
-    const rawLocal = localStorage.getItem(FINAL_GRADES_LOCAL_KEY);
+    const rawLocal = readLocalRawWithMigration(FINAL_GRADES_LOCAL_KEY, LEGACY_FINAL_GRADES_KEYS);
     if (rawLocal) {
       const parsed = JSON.parse(rawLocal);
       if (parsed && typeof parsed === 'object') {
@@ -367,13 +375,16 @@ export async function saveFinalGradesBatchWithNestedMerge(
   items: FinalGradeItem[],
   npsn?: string
 ): Promise<void> {
-  if (!items || items.length === 0) return;
+  if (isEmptyCorePayload(items)) {
+    console.warn('[Write-Guard] saveFinalGradesBatchWithNestedMerge diblokir karena daftar nilai kosong.');
+    return;
+  }
   guardReadOnlyFirestore('Simpan Nilai Akhir Rapor');
   const tenant = getActiveSchoolNpsn(npsn);
 
   // 1. Update localStorage cache atomik
   try {
-    const rawLocal = localStorage.getItem(FINAL_GRADES_LOCAL_KEY);
+    const rawLocal = readLocalRawWithMigration(FINAL_GRADES_LOCAL_KEY, LEGACY_FINAL_GRADES_KEYS);
     const parsed = rawLocal ? JSON.parse(rawLocal) : {};
     items.forEach((item) => {
       const docId = getFinalGradeDocId(
@@ -383,7 +394,7 @@ export async function saveFinalGradesBatchWithNestedMerge(
         item.subjectId,
         item.studentId
       );
-      parsed[docId] = { ...item, id: docId };
+      parsed[docId] = stripUndefinedDeep({ ...item, id: docId });
     });
     localStorage.setItem(FINAL_GRADES_LOCAL_KEY, JSON.stringify(parsed));
   } catch (e) {
@@ -395,13 +406,13 @@ export async function saveFinalGradesBatchWithNestedMerge(
   items.forEach((item) => {
     const bId = getFinalGradeBundleDocId(item.className, item.semester);
     if (!byBundleId[bId]) byBundleId[bId] = [];
-    byBundleId[bId].push(item);
+    byBundleId[bId].push(stripUndefinedDeep(item));
   });
 
   const writeTasks: Array<Promise<void>> = [];
 
   Object.entries(byBundleId).forEach(([bundleDocId, groupItems]) => {
-    const bundlePayload = buildBundledNestedPayload(groupItems);
+    const bundlePayload = stripUndefinedDeep(buildBundledNestedPayload(groupItems));
     writeTasks.push(
       setDoc(
         doc(db, 'schools', tenant, 'bundled', bundleDocId),
@@ -419,11 +430,11 @@ export async function saveFinalGradesBatchWithNestedMerge(
       item.subjectId,
       item.studentId
     );
-    const payload = {
+    const payload = stripUndefinedDeep({
       ...item,
       id: docId,
       updatedAt: item.updatedAt || new Date().toISOString(),
-    };
+    });
     writeTasks.push(
       setDoc(
         doc(db, 'schools', tenant, 'final_grades', docId),
@@ -438,6 +449,7 @@ export async function saveFinalGradesBatchWithNestedMerge(
     );
   });
 
+  notifyCloudSyncState('syncing');
   try {
     const ok = await Promise.race([
       Promise.all(writeTasks)
@@ -446,9 +458,12 @@ export async function saveFinalGradesBatchWithNestedMerge(
       new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 6000)),
     ]);
 
-    if (!ok) {
+    if (ok) {
+      notifyCloudSyncState('connected');
+    } else {
+      notifyCloudSyncState('offline');
       Object.entries(byBundleId).forEach(([bundleDocId, groupItems]) => {
-        const outboxBundle = buildBundledNestedPayload(groupItems);
+        const outboxBundle = stripUndefinedDeep(buildBundledNestedPayload(groupItems));
         delete outboxBundle.serverTime;
         enqueueOutboxWrite(['schools', tenant, 'bundled', bundleDocId], 'set', outboxBundle, true);
       });
@@ -460,18 +475,19 @@ export async function saveFinalGradesBatchWithNestedMerge(
           item.subjectId,
           item.studentId
         );
-        const payload = {
+        const payload = stripUndefinedDeep({
           ...item,
           id: docId,
           updatedAt: item.updatedAt || new Date().toISOString(),
-        };
+        });
         enqueueOutboxWrite(['schools', tenant, 'final_grades', docId], 'set', payload, true);
         enqueueOutboxWrite(['schools', tenant, 'grades', docId], 'set', payload, true);
       });
     }
   } catch (err) {
+    notifyCloudSyncState('offline');
     Object.entries(byBundleId).forEach(([bundleDocId, groupItems]) => {
-      const outboxBundle = buildBundledNestedPayload(groupItems);
+      const outboxBundle = stripUndefinedDeep(buildBundledNestedPayload(groupItems));
       delete outboxBundle.serverTime;
       enqueueOutboxWrite(['schools', tenant, 'bundled', bundleDocId], 'set', outboxBundle, true);
     });
@@ -489,7 +505,7 @@ export async function clearFinalGradesForSubjectClass(
   guardReadOnlyFirestore('Kosongkan Nilai Akhir Rapor');
   const tenant = getActiveSchoolNpsn(npsn);
   try {
-    const rawLocal = localStorage.getItem(FINAL_GRADES_LOCAL_KEY);
+    const rawLocal = readLocalRawWithMigration(FINAL_GRADES_LOCAL_KEY, LEGACY_FINAL_GRADES_KEYS);
     if (rawLocal) {
       const parsed = JSON.parse(rawLocal);
       Object.keys(parsed).forEach((k) => {
@@ -580,7 +596,7 @@ export async function clearFinalGradesForSubjectClass(
 export async function loadFinalGradeLockStatus(npsn?: string): Promise<FinalGradeLockDoc> {
   const tenant = getActiveSchoolNpsn(npsn);
   try {
-    const local = localStorage.getItem(FINAL_GRADE_LOCK_LOCAL_KEY);
+    const local = readLocalRawWithMigration(FINAL_GRADE_LOCK_LOCAL_KEY, LEGACY_FINAL_GRADE_LOCK_KEYS);
     if (local) {
       const parsed = JSON.parse(local);
       if (typeof parsed?.isLocked === 'boolean') {
@@ -671,9 +687,57 @@ export function subscribeFinalGradeLock(
   }
 }
 
+export function subscribeToFinalGradeBundle(params: {
+  academicYear: string;
+  semester: string;
+  className: string;
+  subjectId?: string;
+  npsn?: string;
+  onUpdate: (items: Record<string, FinalGradeItem>) => void;
+}): () => void {
+  const tenant = getActiveSchoolNpsn(params.npsn);
+  const bundleDocId = getFinalGradeBundleDocId(params.className, params.semester);
+  try {
+    return onSnapshot(
+      doc(db, 'schools', tenant, 'bundled', bundleDocId),
+      (snap) => {
+        if (!snap.exists()) return;
+        const result: Record<string, FinalGradeItem> = {};
+        let localAll: Record<string, FinalGradeItem> = {};
+        try {
+          const raw = readLocalRawWithMigration(FINAL_GRADES_LOCAL_KEY, LEGACY_FINAL_GRADES_KEYS);
+          if (raw) localAll = JSON.parse(raw) || {};
+        } catch {
+          localAll = {};
+        }
+        const changed = extractBundledGradesIntoMap(
+          snap.data(),
+          {
+            academicYear: params.academicYear,
+            semester: params.semester,
+            className: params.className,
+            subjectId: params.subjectId,
+          },
+          result,
+          localAll
+        );
+        if (changed) {
+          try {
+            localStorage.setItem(FINAL_GRADES_LOCAL_KEY, JSON.stringify(localAll));
+          } catch {}
+          params.onUpdate(result);
+        }
+      },
+      () => {}
+    );
+  } catch {
+    return () => {};
+  }
+}
+
 export const getStoredFinalGradesMap = (): Record<string, FinalGradeItem> => {
   try {
-    const raw = localStorage.getItem(FINAL_GRADES_LOCAL_KEY);
+    const raw = readLocalRawWithMigration(FINAL_GRADES_LOCAL_KEY, LEGACY_FINAL_GRADES_KEYS);
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === 'object') return parsed;

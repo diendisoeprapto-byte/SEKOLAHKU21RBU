@@ -1,0 +1,411 @@
+import {
+  deleteField,
+  doc,
+  getDoc,
+  onSnapshot,
+  serverTimestamp,
+  setDoc,
+  Unsubscribe,
+} from 'firebase/firestore';
+import {
+  db,
+  enqueueOutboxWrite,
+  guardReadOnlyFirestore,
+  isCurrentSessionReadOnly,
+  isFirestoreQuotaPaused,
+  isQuotaExhaustedError,
+  markFirestoreQuotaPaused,
+  notifyCloudSyncState,
+  resolveTenantNpsn,
+} from './firebase';
+
+export const SERBU21_LOCAL_PREFIX = 'serbu21_data_';
+
+/**
+ * Kunci localStorage permanen tanpa nomor versi agar data lintas rilis
+ * (v7 -> v8 -> v9 ...) selalu terbaca langsung tanpa reset.
+ */
+export const IMMUTABLE_LOCAL_KEYS = {
+  PROFILE: 'serbu21_data_school_profile',
+  TEACHERS: 'serbu21_data_teachers',
+  STUDENTS: 'serbu21_data_students',
+  USERS: 'serbu21_data_users',
+  SUBJECTS: 'serbu21_data_subjects',
+  SUBJECTS_BY_CLASS: 'serbu21_data_subjects_by_class',
+  KALDIK: 'serbu21_data_kaldik_holidays',
+  ATTENDANCE: 'serbu21_data_attendance_records',
+  MANUAL_ATTENDANCE_PREFIX: 'serbu21_data_manual_attendance',
+  ASSESSMENTS: 'serbu21_data_assessments_data',
+  AS_COUNT: 'serbu21_data_assessment_counts',
+  NOTES: 'serbu21_data_report_notes',
+  FINAL_GRADES: 'serbu21_data_final_grades',
+  FINAL_GRADE_LOCK: 'serbu21_data_final_grade_lock',
+  KOKURIKULER_PREFIX: 'serbu21_data_kokurikuler_',
+  INKLUSI_CP_TP: 'serbu21_data_inklusi_cp_tp',
+  KKTP_SETTINGS: 'serbu21_data_kktp_settings',
+  BUKU_INDUK: 'serbu21_data_buku_induk',
+  MEDIA_AJAR_PREFIX: 'serbu21_data_media_ajar_',
+  PERPUSTAKAAN_PREFIX: 'serbu21_data_perpustakaan_',
+} as const;
+
+export const IMMUTABLE_BUNDLE_IDS = {
+  STUDENTS: 'students',
+  TEACHERS: 'teachers',
+  USERS: 'users',
+  ATTENDANCE: 'attendance',
+  CP_TP: 'cp_tp',
+  KKTP_SETTINGS: 'kktp_settings',
+  BUKU_INDUK: 'buku_induk',
+  MEDIA_AJAR: 'media_ajar',
+  PERPUSTAKAAN: 'perpustakaan',
+} as const;
+
+export function sanitizeBundleSegment(raw: string): string {
+  return (
+    String(raw || '')
+      .trim()
+      .replace(/[^a-zA-Z0-9_-]+/g, '_')
+      .replace(/^_+|_+$/g, '') || 'default'
+  );
+}
+
+export function getImmutableGradesBundleId(className: string, semester: string): string {
+  return `grades_${sanitizeBundleSegment(className)}_${sanitizeBundleSegment(semester)}`;
+}
+
+export function getImmutableKokurikulerBundleId(className: string, semester: string): string {
+  return `kokurikuler_${sanitizeBundleSegment(className)}_${sanitizeBundleSegment(semester)}`;
+}
+
+/**
+ * Membaca nilai string dari localStorage memakai kunci baru `serbu21_data_*`.
+ * Jika belum ada, otomatis bermigrasi dari daftar kunci lama (`sekolahku_*` / `*_v1` / `*_v7`)
+ * tanpa menghapus atau menimpa data yang sudah ada.
+ */
+export function readLocalRawWithMigration(
+  canonicalKey: string,
+  legacyKeys: string[] = []
+): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const direct = window.localStorage.getItem(canonicalKey);
+    if (direct !== null) return direct;
+
+    for (const legacyKey of legacyKeys) {
+      if (!legacyKey || legacyKey === canonicalKey) continue;
+      const legacyVal = window.localStorage.getItem(legacyKey);
+      if (legacyVal !== null) {
+        try {
+          window.localStorage.setItem(canonicalKey, legacyVal);
+        } catch {
+          // ignore localStorage quota errors
+        }
+        return legacyVal;
+      }
+    }
+  } catch {
+    // ignore storage read errors
+  }
+  return null;
+}
+
+export function readLocalJsonWithMigration<T>(
+  canonicalKey: string,
+  legacyKeys: string[],
+  fallback: T
+): T {
+  const raw = readLocalRawWithMigration(canonicalKey, legacyKeys);
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+export function writeImmutableLocalJson(
+  canonicalKey: string,
+  value: unknown,
+  legacyMirrorKey?: string
+): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const serialized = JSON.stringify(value);
+    window.localStorage.setItem(canonicalKey, serialized);
+    if (legacyMirrorKey && legacyMirrorKey !== canonicalKey) {
+      try {
+        window.localStorage.setItem(legacyMirrorKey, serialized);
+      } catch {
+        // ignore quota errors on legacy mirror
+      }
+    }
+    return true;
+  } catch (err) {
+    console.warn(`Gagal menulis localStorage (${canonicalKey}):`, err);
+    return false;
+  }
+}
+
+/**
+ * Write-Guard: Memastikan payload inti (array / map) tidak kosong agar state loading / refresh
+ * tidak pernah menimpa atau menghapus data asli sekolah di Firebase Firestore.
+ */
+export function isEmptyCorePayload(value: unknown): boolean {
+  if (value === null || value === undefined) return true;
+  if (Array.isArray(value)) return value.length === 0;
+  if (typeof value === 'object') {
+    return Object.keys(value as Record<string, unknown>).length === 0;
+  }
+  if (typeof value === 'string') return value.trim().length === 0;
+  return false;
+}
+
+export function stripUndefinedDeep<T>(input: T): T {
+  if (input === null || input === undefined) return input;
+  if (Array.isArray(input)) {
+    return input
+      .filter((item) => item !== undefined)
+      .map((item) => stripUndefinedDeep(item)) as unknown as T;
+  }
+  if (typeof input === 'object') {
+    const proto = Object.getPrototypeOf(input);
+    if (proto !== Object.prototype && proto !== null) {
+      return input;
+    }
+    const out: Record<string, any> = {};
+    Object.entries(input as Record<string, any>).forEach(([k, v]) => {
+      if (v === undefined) return;
+      out[k] = stripUndefinedDeep(v);
+    });
+    return out as T;
+  }
+  return input;
+}
+
+const BUNDLE_MAX_SAFE_CHARS = 760_000;
+
+/**
+ * Menjaga ukuran dokumen bundle Firestore tetap aman di bawah batas 1 MiB.
+ * Jika ukuran mendekati batas, URL gambar base64 inline (>4000 char) diringkas pada salinan bundle
+ * (data penuh tetap aman di koleksi individual & lokal).
+ */
+export function compactPayloadForFirestoreBundle<T>(payload: T): T {
+  const clean = stripUndefinedDeep(payload);
+  try {
+    if (JSON.stringify(clean).length <= BUNDLE_MAX_SAFE_CHARS) {
+      return clean;
+    }
+  } catch {
+    return clean;
+  }
+
+  const stripLargeDataUrls = (val: any): any => {
+    if (val === null || val === undefined) return val;
+    if (typeof val === 'string') {
+      if (val.startsWith('data:image/') && val.length > 4000) {
+        return '';
+      }
+      return val;
+    }
+    if (Array.isArray(val)) return val.map(stripLargeDataUrls);
+    if (typeof val === 'object') {
+      const proto = Object.getPrototypeOf(val);
+      if (proto !== Object.prototype && proto !== null) return val;
+      const out: Record<string, any> = {};
+      Object.entries(val).forEach(([k, v]) => {
+        out[k] = stripLargeDataUrls(v);
+      });
+      return out;
+    }
+    return val;
+  };
+
+  return stripLargeDataUrls(clean) as T;
+}
+
+export async function safeWriteBundledDoc(params: {
+  bundleId: string;
+  payload: Record<string, any>;
+  guardNonEmptyTarget?: unknown;
+  npsn?: string | null;
+  merge?: boolean;
+}): Promise<{ ok: boolean; blockedEmpty?: boolean; queued?: boolean }> {
+  if (isCurrentSessionReadOnly()) {
+    return { ok: false };
+  }
+  guardReadOnlyFirestore(`Simpan Bundled Cloud (${params.bundleId})`);
+
+  if (
+    params.guardNonEmptyTarget !== undefined &&
+    isEmptyCorePayload(params.guardNonEmptyTarget)
+  ) {
+    console.warn(
+      `[Write-Guard] Penulisan payload kosong ke schools/.../bundled/${params.bundleId} diblokir untuk melindungi data sekolah.`
+    );
+    return { ok: false, blockedEmpty: true };
+  }
+
+  const tenant = resolveTenantNpsn(params.npsn);
+  const safeData = compactPayloadForFirestoreBundle({
+    ...params.payload,
+    bundleId: params.bundleId,
+    npsn: tenant,
+    updatedAt: params.payload.updatedAt || new Date().toISOString(),
+  });
+
+  if (isFirestoreQuotaPaused() || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+    enqueueOutboxWrite(
+      ['schools', tenant, 'bundled', params.bundleId],
+      'set',
+      safeData,
+      params.merge !== false
+    );
+    notifyCloudSyncState('offline');
+    return { ok: false, queued: true };
+  }
+
+  notifyCloudSyncState('syncing');
+  try {
+    await setDoc(
+      doc(db, 'schools', tenant, 'bundled', params.bundleId),
+      {
+        ...safeData,
+        serverTime: serverTimestamp(),
+      },
+      { merge: params.merge !== false }
+    );
+    notifyCloudSyncState('connected');
+    return { ok: true };
+  } catch (err) {
+    if (isQuotaExhaustedError(err)) {
+      markFirestoreQuotaPaused(err);
+    } else {
+      notifyCloudSyncState(
+        typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'connected'
+      );
+    }
+    enqueueOutboxWrite(
+      ['schools', tenant, 'bundled', params.bundleId],
+      'set',
+      safeData,
+      params.merge !== false
+    );
+    return { ok: false, queued: true };
+  }
+}
+
+/**
+ * Nested Field Merge untuk menulis 1 field/entry di dokumen bundle tanpa menimpa field guru/user lain.
+ */
+export async function safeMergeBundledField(params: {
+  bundleId: string;
+  rootField: string;
+  entryKey: string;
+  entryValue: unknown;
+  extraFields?: Record<string, any>;
+  npsn?: string | null;
+}): Promise<{ ok: boolean; blockedEmpty?: boolean; queued?: boolean }> {
+  if (isEmptyCorePayload(params.entryValue)) {
+    console.warn(
+      `[Write-Guard] Field kosong (${params.rootField}.${params.entryKey}) ke bundled/${params.bundleId} diblokir.`
+    );
+    return { ok: false, blockedEmpty: true };
+  }
+  const safeKey = sanitizeBundleSegment(params.entryKey);
+  return safeWriteBundledDoc({
+    bundleId: params.bundleId,
+    npsn: params.npsn,
+    payload: {
+      ...(params.extraFields || {}),
+      [params.rootField]: {
+        [safeKey]: params.entryValue,
+      },
+    },
+    merge: true,
+  });
+}
+
+/**
+ * Penghapusan 1 item secara eksplisit menggunakan `deleteField()` tanpa pernah menimpa seluruh dokumen.
+ */
+export async function safeDeleteBundledField(params: {
+  bundleId: string;
+  rootField: string;
+  entryKey: string;
+  npsn?: string | null;
+}): Promise<boolean> {
+  if (isCurrentSessionReadOnly()) return false;
+  guardReadOnlyFirestore(`Hapus Entri Bundled (${params.bundleId})`);
+  const tenant = resolveTenantNpsn(params.npsn);
+  const safeKey = sanitizeBundleSegment(params.entryKey);
+
+  if (isFirestoreQuotaPaused() || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+    notifyCloudSyncState('offline');
+    return false;
+  }
+
+  notifyCloudSyncState('syncing');
+  try {
+    await setDoc(
+      doc(db, 'schools', tenant, 'bundled', params.bundleId),
+      {
+        [params.rootField]: {
+          [safeKey]: deleteField(),
+        },
+        updatedAt: new Date().toISOString(),
+        serverTime: serverTimestamp(),
+      },
+      { merge: true }
+    );
+    notifyCloudSyncState('connected');
+    return true;
+  } catch (err) {
+    if (isQuotaExhaustedError(err)) {
+      markFirestoreQuotaPaused(err);
+    } else {
+      notifyCloudSyncState('offline');
+    }
+    return false;
+  }
+}
+
+export async function readBundledDocOnce<T = Record<string, any>>(
+  bundleId: string,
+  npsn?: string | null
+): Promise<T | null> {
+  const tenant = resolveTenantNpsn(npsn);
+  try {
+    const snap = await getDoc(doc(db, 'schools', tenant, 'bundled', bundleId));
+    if (snap.exists()) {
+      return snap.data() as T;
+    }
+  } catch {
+    // ignore read error; caller will keep localStorage
+  }
+  return null;
+}
+
+export function subscribeToBundledDoc<T = Record<string, any>>(params: {
+  bundleId: string;
+  npsn?: string | null;
+  onData: (data: T, meta: { fromCache: boolean }) => void;
+  onError?: (err: unknown) => void;
+}): Unsubscribe {
+  const tenant = resolveTenantNpsn(params.npsn);
+  try {
+    return onSnapshot(
+      doc(db, 'schools', tenant, 'bundled', params.bundleId),
+      (snap) => {
+        if (snap.exists()) {
+          params.onData(snap.data() as T, { fromCache: Boolean(snap.metadata?.fromCache) });
+        }
+      },
+      (err) => {
+        params.onError?.(err);
+      }
+    );
+  } catch (err) {
+    params.onError?.(err);
+    return () => {};
+  }
+}

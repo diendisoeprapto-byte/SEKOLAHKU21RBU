@@ -34,6 +34,7 @@ import {
   onSnapshot,
   query,
   serverTimestamp,
+  setDoc,
   updateDoc,
   Timestamp,
 } from 'firebase/firestore';
@@ -45,6 +46,7 @@ import {
   guardReadOnlyFirestore,
   handleFirestoreError,
   logFirestoreError,
+  notifyCloudSyncState,
   OperationType,
   resolveTenantNpsn,
   tenantCollection,
@@ -54,6 +56,28 @@ import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import { loadPresentationSlides, ParsedSlide } from '../../utils/slideDeckLoader';
 import { publishItemToKkgLibrary } from '../../utils/kkgFirestore';
 import { sanitizeInput } from '../../utils/sanitize';
+import {
+  IMMUTABLE_BUNDLE_IDS,
+  IMMUTABLE_LOCAL_KEYS,
+  isEmptyCorePayload,
+  readLocalJsonWithMigration,
+  safeDeleteBundledField,
+  safeMergeBundledField,
+  subscribeToBundledDoc,
+  writeImmutableLocalJson,
+} from '../../utils/immutableStorage';
+
+const getMediaAjarStorageKeys = (npsnVal?: string) => {
+  const cleanNpsn = resolveTenantNpsn(npsnVal);
+  return {
+    canonical: `${IMMUTABLE_LOCAL_KEYS.MEDIA_AJAR_PREFIX}${cleanNpsn}`,
+    legacyList: [
+      `serbu21_media_ajar_${cleanNpsn}`,
+      ...(npsnVal && npsnVal !== cleanNpsn ? [`serbu21_media_ajar_${npsnVal}`] : []),
+      'serbu21_media_ajar_default',
+    ],
+  };
+};
 
 export interface MediaAjarItem {
   id: string;
@@ -592,8 +616,16 @@ export const MediaAjarTab: React.FC<Props> = ({
   const [searchQuery, setSearchQuery] = useState<string>('');
   const debouncedSearchQuery = useDebouncedValue(searchQuery, 300);
 
-  const [items, setItems] = useState<MediaAjarItem[]>([]);
-  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [items, setItems] = useState<MediaAjarItem[]>(() => {
+    const keys = getMediaAjarStorageKeys(profile?.npsn);
+    const cached = readLocalJsonWithMigration<MediaAjarItem[]>(keys.canonical, keys.legacyList, []);
+    return Array.isArray(cached) ? cached : [];
+  });
+  const [isLoading, setIsLoading] = useState<boolean>(() => {
+    const keys = getMediaAjarStorageKeys(profile?.npsn);
+    const cached = readLocalJsonWithMigration<MediaAjarItem[]>(keys.canonical, keys.legacyList, []);
+    return !Array.isArray(cached) || cached.length === 0;
+  });
   const [loadError, setLoadError] = useState<string | null>(null);
   const [retryNonce, setRetryNonce] = useState<number>(0);
 
@@ -949,34 +981,14 @@ export const MediaAjarTab: React.FC<Props> = ({
     accessProfile.mode === 'admin_all' ? selectedAdminKelasFilter : accessProfile.userKelas;
 
   useEffect(() => {
-    setIsLoading(true);
-    setLoadError(null);
-
     const npsn = resolveTenantNpsn(profile?.npsn);
-    const mediaCol = tenantCollection('media_ajar', npsn);
-    const q = query(mediaCol, limit(100));
-    let checkedLegacy = false;
-
-    const mapAndFilterDocs = (docs: Array<{ id: string; data: () => any }>): MediaAjarItem[] => {
-      const rows: MediaAjarItem[] = [];
-      docs.forEach((docSnap) => {
-        const data = docSnap.data();
-        const parsed = parseBabAndPertemuan(data.bab, data.pertemuan);
-        rows.push({
-          id: docSnap.id,
-          judul: String(data.judul || ''),
-          kelas: String(data.kelas || '1'),
-          mapel: String(data.mapel || ''),
-          bab: parsed.bab,
-          pertemuan: parsed.pertemuan,
-          drive_url: String(data.drive_url || ''),
-          embed_url: String(data.embed_url || ''),
-          guru_nama: String(data.guru_nama || 'Guru'),
-          guru_uid: String(data.guru_uid || ''),
-          created_at: data.created_at ?? null,
-        });
-      });
-
+    const storageKeys = getMediaAjarStorageKeys(profile?.npsn);
+    const cachedAll = readLocalJsonWithMigration<MediaAjarItem[]>(
+      storageKeys.canonical,
+      storageKeys.legacyList,
+      []
+    );
+    const filterRows = (rows: MediaAjarItem[]): MediaAjarItem[] => {
       let processedRows = rows;
       if (accessProfile.mode === 'siswa') {
         processedRows = rows.filter((item) =>
@@ -998,10 +1010,70 @@ export const MediaAjarTab: React.FC<Props> = ({
           );
         });
       }
-
       processedRows.sort((a, b) => getTimestampMs(b.created_at) - getTimestampMs(a.created_at));
       return processedRows;
     };
+
+    if (Array.isArray(cachedAll) && cachedAll.length > 0) {
+      setItems(filterRows(cachedAll));
+      setIsLoading(false);
+    } else {
+      setIsLoading(true);
+    }
+    setLoadError(null);
+
+    const mediaCol = tenantCollection('media_ajar', npsn);
+    const q = query(mediaCol, limit(100));
+    let checkedLegacy = false;
+    let collectionRows: MediaAjarItem[] = [];
+    let bundledRows: MediaAjarItem[] = [];
+
+    const mapDocLike = (id: string, data: any): MediaAjarItem => {
+      const parsed = parseBabAndPertemuan(data.bab, data.pertemuan);
+      return {
+        id,
+        judul: String(data.judul || ''),
+        kelas: String(data.kelas || '1'),
+        mapel: String(data.mapel || ''),
+        bab: parsed.bab,
+        pertemuan: parsed.pertemuan,
+        drive_url: String(data.drive_url || ''),
+        embed_url: String(data.embed_url || ''),
+        guru_nama: String(data.guru_nama || 'Guru'),
+        guru_uid: String(data.guru_uid || ''),
+        created_at: data.created_at ?? null,
+      };
+    };
+
+    const mergeAndPublish = (hasAuthoritativeRemote: boolean) => {
+      const mergedMap = new Map<string, MediaAjarItem>();
+      bundledRows.forEach((row) => {
+        if (row.id) mergedMap.set(row.id, row);
+      });
+      collectionRows.forEach((row) => {
+        if (row.id) mergedMap.set(row.id, row);
+      });
+      const combined = Array.from(mergedMap.values());
+      if (combined.length > 0) {
+        writeImmutableLocalJson(storageKeys.canonical, combined, storageKeys.legacyList[0]);
+        setItems(filterRows(combined));
+      } else if (hasAuthoritativeRemote && (!Array.isArray(cachedAll) || cachedAll.length === 0)) {
+        setItems([]);
+      }
+      setIsLoading(false);
+    };
+
+    const unsubBundle = subscribeToBundledDoc<{ itemsById?: Record<string, any> }>({
+      bundleId: IMMUTABLE_BUNDLE_IDS.MEDIA_AJAR,
+      npsn,
+      onData: (bundleData, meta) => {
+        const rawMap = bundleData?.itemsById || {};
+        bundledRows = Object.entries(rawMap)
+          .filter(([, v]) => v && typeof v === 'object')
+          .map(([id, v]) => mapDocLike(v.id || id, v));
+        mergeAndPublish(!meta.fromCache);
+      },
+    });
 
     const unsubscribe = onSnapshot(
       q,
@@ -1010,27 +1082,36 @@ export const MediaAjarTab: React.FC<Props> = ({
           checkedLegacy = true;
           void getDocs(query(collection(db, 'media_ajar'), limit(100)))
             .then((legacySnap) => {
-              setItems(mapAndFilterDocs(legacySnap.docs));
-              setIsLoading(false);
+              collectionRows = legacySnap.docs.map((d) => mapDocLike(d.id, d.data()));
+              mergeAndPublish(true);
             })
             .catch(() => {
-              setItems([]);
-              setIsLoading(false);
+              mergeAndPublish(false);
             });
           return;
         }
-        setItems(mapAndFilterDocs(snapshot.docs));
-        setIsLoading(false);
+        collectionRows = snapshot.docs.map((d) => mapDocLike(d.id, d.data()));
+        mergeAndPublish(!snapshot.metadata?.fromCache);
       },
       (err) => {
         setIsLoading(false);
-        const summary = formatFirestoreErrorSummary(err);
-        setLoadError(`Gagal memuat daftar media ajar dari Firestore (${summary}).`);
+        const latestCached = readLocalJsonWithMigration<MediaAjarItem[]>(
+          storageKeys.canonical,
+          storageKeys.legacyList,
+          []
+        );
+        if (!Array.isArray(latestCached) || latestCached.length === 0) {
+          const summary = formatFirestoreErrorSummary(err);
+          setLoadError(`Gagal memuat daftar media ajar dari Firestore (${summary}).`);
+        }
         logFirestoreError(err, OperationType.GET, `schools/${npsn}/media_ajar`);
       }
     );
 
-    return () => unsubscribe();
+    return () => {
+      unsubscribe();
+      unsubBundle();
+    };
   }, [accessProfile, selectedAdminKelasFilter, profile?.npsn, retryNonce]);
 
   const mapelFilterOptions = useMemo(() => {
@@ -1172,8 +1253,13 @@ export const MediaAjarTab: React.FC<Props> = ({
     }
 
     setIsSaving(true);
+    const npsn = resolveTenantNpsn(profile?.npsn);
+    const targetDocRef = editingItem
+      ? tenantDoc('media_ajar', editingItem.id, npsn)
+      : doc(tenantCollection('media_ajar', npsn));
+    const itemId = editingItem ? editingItem.id : targetDocRef.id;
     const itemPayload: MediaAjarItem = {
-      id: editingItem ? editingItem.id : `media_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+      id: itemId,
       judul: judulClean,
       kelas: targetKelas,
       mapel: formMapel,
@@ -1186,75 +1272,104 @@ export const MediaAjarTab: React.FC<Props> = ({
       created_at: editingItem?.created_at || new Date().toISOString(),
     };
 
-    // 1. Simpan instan ke state & localStorage lokal (0 ms anti-hang)
+    const storageKeys = getMediaAjarStorageKeys(profile?.npsn);
+    // 1. Simpan instan ke state & localStorage permanen (0 ms anti-hang)
     setItems((prev) => {
       const next = editingItem ? prev.map((it) => (it.id === editingItem.id ? itemPayload : it)) : [itemPayload, ...prev];
-      try {
-        localStorage.setItem(`serbu21_media_ajar_${profile.npsn || 'default'}`, JSON.stringify(next));
-      } catch {
-        // ignore
-      }
+      const existingAll = readLocalJsonWithMigration<MediaAjarItem[]>(
+        storageKeys.canonical,
+        storageKeys.legacyList,
+        []
+      );
+      const mergedAll = editingItem
+        ? existingAll.map((it) => (it.id === editingItem.id ? itemPayload : it))
+        : [itemPayload, ...existingAll.filter((it) => it.id !== itemId)];
+      writeImmutableLocalJson(storageKeys.canonical, mergedAll.length > 0 ? mergedAll : next, storageKeys.legacyList[0]);
       return next;
     });
 
     setIsSaving(false);
     setIsFormOpen(false);
     showToast(
-      editingItem ? 'Media ajar berhasil diperbarui (Disimpan lokal & latar belakang)!' : `Media ajar Kelas ${targetKelas} berhasil ditambahkan!`,
+      editingItem ? 'Media ajar berhasil diperbarui (Disimpan lokal & Cloud)!' : `Media ajar Kelas ${targetKelas} berhasil ditambahkan!`,
       'success'
     );
 
-    // 2. Kirim ke Cloud di latar belakang dengan timeout 5 detik max
-    const npsn = resolveTenantNpsn(profile?.npsn);
+    // 2. Kirim ke Cloud (koleksi + bundled/media_ajar) dengan indikator live sync
     const cloudPromise = (async () => {
-      if (editingItem) {
-        await updateDoc(tenantDoc('media_ajar', editingItem.id, npsn), {
-          judul: judulClean,
-          kelas: targetKelas,
-          mapel: formMapel,
-          bab: babClean,
-          pertemuan: pertemuanClean,
-          drive_url: driveClean,
-          embed_url: generatedEmbed,
-        });
-      } else {
-        await addDoc(tenantCollection('media_ajar', npsn), {
-          judul: judulClean,
-          kelas: targetKelas,
-          mapel: formMapel,
-          bab: babClean,
-          pertemuan: pertemuanClean,
-          drive_url: driveClean,
-          embed_url: generatedEmbed,
-          guru_nama: activeUser.name || 'Guru',
-          guru_uid: itemPayload.guru_uid,
-          created_at: serverTimestamp(),
-        });
-      }
-
-      if (formShareToKkg) {
-        await publishItemToKkgLibrary({
-          npsn: profile.npsn,
-          schoolName: profile.name,
-          authorName: activeUser.name || 'Guru',
-          type: 'media_ajar',
-          title: sanitizeInput(judulClean, 180),
-          mapel: sanitizeInput(formMapel, 80),
-          kelas: `Kelas ${sanitizeInput(targetKelas, 20)}`,
-          topik: sanitizeInput(`${babClean} - ${pertemuanClean}`, 250),
-          contentData: {
-            driveUrl: driveClean,
-            embedUrl: generatedEmbed,
+      notifyCloudSyncState('syncing');
+      try {
+        if (editingItem) {
+          await setDoc(
+            targetDocRef,
+            {
+              judul: judulClean,
+              kelas: targetKelas,
+              mapel: formMapel,
+              bab: babClean,
+              pertemuan: pertemuanClean,
+              drive_url: driveClean,
+              embed_url: generatedEmbed,
+              updatedAt: new Date().toISOString(),
+            },
+            { merge: true }
+          );
+        } else {
+          await setDoc(targetDocRef, {
+            id: itemId,
+            judul: judulClean,
+            kelas: targetKelas,
+            mapel: formMapel,
             bab: babClean,
             pertemuan: pertemuanClean,
-          },
-        });
+            drive_url: driveClean,
+            embed_url: generatedEmbed,
+            guru_nama: activeUser.name || 'Guru',
+            guru_uid: itemPayload.guru_uid,
+            created_at: serverTimestamp(),
+          });
+        }
+
+        if (!isEmptyCorePayload(itemPayload)) {
+          await safeMergeBundledField({
+            bundleId: IMMUTABLE_BUNDLE_IDS.MEDIA_AJAR,
+            rootField: 'itemsById',
+            entryKey: itemId,
+            entryValue: itemPayload,
+            npsn,
+          });
+        }
+
+        if (formShareToKkg) {
+          await publishItemToKkgLibrary({
+            npsn: profile.npsn,
+            schoolName: profile.name,
+            authorName: activeUser.name || 'Guru',
+            type: 'media_ajar',
+            title: sanitizeInput(judulClean, 180),
+            mapel: sanitizeInput(formMapel, 80),
+            kelas: `Kelas ${sanitizeInput(targetKelas, 20)}`,
+            topik: sanitizeInput(`${babClean} - ${pertemuanClean}`, 250),
+            contentData: {
+              driveUrl: driveClean,
+              embedUrl: generatedEmbed,
+              bab: babClean,
+              pertemuan: pertemuanClean,
+            },
+          });
+        }
+        notifyCloudSyncState('connected');
+      } catch (cloudErr) {
+        notifyCloudSyncState(
+          typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'connected'
+        );
+        throw cloudErr;
       }
     })();
 
-    const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error('Cloud sync timeout 5s')), 5000));
+    const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error('Cloud sync timeout 8s')), 8000));
     Promise.race([cloudPromise, timeoutPromise]).catch(() => {
-      // Background sync timeout atau network offline diabaikan karena data lokal sudah aman
+      // Data lokal tetap aman bila jaringan lambat/offline
     });
   };
 
@@ -1268,10 +1383,28 @@ export const MediaAjarTab: React.FC<Props> = ({
     setIsDeleting(true);
     try {
       const npsn = resolveTenantNpsn(profile?.npsn);
+      const storageKeys = getMediaAjarStorageKeys(profile?.npsn);
+      notifyCloudSyncState('syncing');
       await deleteDoc(tenantDoc('media_ajar', deletingItem.id, npsn));
+      await safeDeleteBundledField({
+        bundleId: IMMUTABLE_BUNDLE_IDS.MEDIA_AJAR,
+        rootField: 'itemsById',
+        entryKey: deletingItem.id,
+        npsn,
+      });
+      const existingAll = readLocalJsonWithMigration<MediaAjarItem[]>(
+        storageKeys.canonical,
+        storageKeys.legacyList,
+        []
+      );
+      const remainingAll = existingAll.filter((it) => it.id !== deletingItem.id);
+      writeImmutableLocalJson(storageKeys.canonical, remainingAll, storageKeys.legacyList[0]);
+      setItems((prev) => prev.filter((it) => it.id !== deletingItem.id));
+      notifyCloudSyncState('connected');
       showToast(`Media ajar "${deletingItem.judul}" berhasil dihapus.`, 'success');
       setDeletingItem(null);
     } catch (err) {
+      notifyCloudSyncState('offline');
       showToast('Gagal menghapus media ajar dari Firestore.', 'error');
       try {
         handleFirestoreError(err, OperationType.DELETE, `media_ajar/${deletingItem.id}`);

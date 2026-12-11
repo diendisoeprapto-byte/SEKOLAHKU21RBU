@@ -1096,7 +1096,7 @@ export const BukuIndukTab: React.FC<Props> = ({
       {/* FORMAL BLACK & WHITE PRINT AREA (window.print) */}
       {draftRecord && (
         <div
-          className={`hidden print:flex flex-col relative text-black bg-white p-2 font-sans text-xs ${
+          className={`buku-induk-page hidden print:flex flex-col relative text-black bg-white p-2 text-xs ${
             paperSize === 'F4' ? 'min-h-[301mm]' : 'min-h-[268mm]'
           }`}
         >

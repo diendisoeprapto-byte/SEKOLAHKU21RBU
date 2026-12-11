@@ -40,6 +40,13 @@ import {
   KEBUTUHAN_KHUSUS_OPTIONS,
 } from '../../types';
 import {
+  IMMUTABLE_BUNDLE_IDS,
+  IMMUTABLE_LOCAL_KEYS,
+  readLocalJsonWithMigration,
+  safeMergeBundledField,
+  writeImmutableLocalJson,
+} from '../../utils/immutableStorage';
+import {
   saveStoredSubjects,
   getStoredTeachers,
   getStoredSubjectsForClass,
@@ -1774,6 +1781,30 @@ export const KurikulumTabs: React.FC<Props> = ({
               );
               saveStoredSubjectsForClass(selectedClass, updated);
               onUpdateSubjects?.(updated, selectedClass);
+              const existingKktpMap = readLocalJsonWithMigration<Record<string, any>>(
+                IMMUTABLE_LOCAL_KEYS.KKTP_SETTINGS,
+                [],
+                {}
+              );
+              const kktpEntry = {
+                kelas: selectedClass,
+                subjectId: selectedSubject.id,
+                subjectName: selectedSubject.name,
+                kktp: newAmbang,
+                updatedAt: new Date().toISOString(),
+                updatedBy: activeUser?.name || 'guru',
+              };
+              writeImmutableLocalJson(IMMUTABLE_LOCAL_KEYS.KKTP_SETTINGS, {
+                ...existingKktpMap,
+                [`${selectedClass}__${selectedSubject.id}`]: kktpEntry,
+              });
+              void safeMergeBundledField({
+                bundleId: IMMUTABLE_BUNDLE_IDS.KKTP_SETTINGS,
+                rootField: 'byClassAndSubject',
+                entryKey: `${selectedClass}__${selectedSubject.id}`,
+                entryValue: kktpEntry,
+                npsn: profile?.npsn,
+              });
               showToast(
                 `Ambang KKTP ${selectedSubject.name} diperbarui menjadi ${newAmbang} (disinkronkan se-jenjang)!`,
                 'success'

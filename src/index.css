@@ -268,15 +268,90 @@
   border-radius: 9999px;
 }
 
+/* ==========================================================================
+   RAPOR & BUKU INDUK ARIAL FONT UNIFORMITY & PRINT HIERARCHY
+   ========================================================================== */
+#rapor-print-area,
+.rapor-print-area,
+.rapor-page,
+.a4-rapor-sheet,
+.f4-rapor-sheet,
+.buku-induk-page,
+.buku-induk-sheet,
+#rapor-print-area *,
+.rapor-print-area *,
+.rapor-page *,
+.a4-rapor-sheet *,
+.f4-rapor-sheet *,
+.buku-induk-page *,
+.buku-induk-sheet * {
+  font-family: Arial, Helvetica, sans-serif !important;
+}
+
+/* Hilangkan override font-mono, font-serif, dan font-display pada area cetak rapor & buku induk */
+#rapor-print-area .font-mono,
+#rapor-print-area .font-serif,
+#rapor-print-area .font-display,
+.rapor-print-area .font-mono,
+.rapor-print-area .font-serif,
+.rapor-print-area .font-display,
+.rapor-page .font-mono,
+.rapor-page .font-serif,
+.rapor-page .font-display,
+.a4-rapor-sheet .font-mono,
+.a4-rapor-sheet .font-serif,
+.a4-rapor-sheet .font-display,
+.f4-rapor-sheet .font-mono,
+.f4-rapor-sheet .font-serif,
+.f4-rapor-sheet .font-display,
+.buku-induk-page .font-mono,
+.buku-induk-page .font-serif,
+.buku-induk-page .font-display {
+  font-family: Arial, Helvetica, sans-serif !important;
+}
+
+/* Hierarki Ukuran Huruf Dokumen Resmi Rapor (Arial) */
+#rapor-print-area h1,
+.rapor-print-area h1,
+.rapor-page h1,
+#rapor-print-area h2,
+.rapor-print-area h2,
+.rapor-page h2 {
+  font-size: 13pt;
+  font-weight: bold;
+  line-height: 1.25;
+}
+
+#rapor-print-area table th,
+.rapor-print-area table th,
+.rapor-page table th,
+.buku-induk-page table th {
+  font-size: 9.5pt;
+  font-weight: bold;
+  text-align: center;
+}
+
+#rapor-print-area table td,
+.rapor-print-area table td,
+.rapor-page table td,
+.buku-induk-page table td {
+  font-size: 9pt;
+  line-height: 1.35;
+}
+
 /* A4 & F4 Rapor Sheets */
+.a4-rapor-sheet, .f4-rapor-sheet {
+  background: #ffffff;
+  box-sizing: border-box;
+  position: relative;
+  font-family: Arial, Helvetica, sans-serif !important;
+}
+
 .a4-rapor-sheet {
   width: 210mm;
   min-height: 297mm;
   padding: 12mm 14mm 14mm 14mm;
   margin: 0 auto;
-  background: #ffffff;
-  box-sizing: border-box;
-  position: relative;
 }
 
 .f4-rapor-sheet {
@@ -284,9 +359,6 @@
   min-height: 330mm;
   padding: 12mm 14mm 14mm 14mm;
   margin: 0 auto;
-  background: #ffffff;
-  box-sizing: border-box;
-  position: relative;
 }
 
 .rapor-sheet-scale-wrap {

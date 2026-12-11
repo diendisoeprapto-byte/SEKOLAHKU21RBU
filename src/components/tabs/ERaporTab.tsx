@@ -1043,7 +1043,7 @@ export const ERaporTab: React.FC<Props> = ({
 
       {/* SUBMENU 1: HALAMAN RAPOR DEPAN (4 LEMBAR RESMI) */}
       {submenu === 'depan' && (
-        <div className="space-y-8 bg-slate-200/60 dark:bg-slate-800/40 p-3 sm:p-6 lg:p-8 rounded-3xl print:p-0 print:bg-transparent print:rounded-none">
+        <div id="rapor-print-area" className="rapor-print-area space-y-8 bg-slate-200/60 dark:bg-slate-800/40 p-3 sm:p-6 lg:p-8 rounded-3xl print:p-0 print:bg-transparent print:rounded-none">
           {targetStudentsToRender.map((st, sIdx) => (
             <div key={st.id} className="space-y-6 print:space-y-0">
               {printScope === 'rombel' && (
@@ -1055,8 +1055,8 @@ export const ERaporTab: React.FC<Props> = ({
               {/* LEMBAR 1: COVER RESMI */}
               <RaporPaperSheet
                 paperSize={paperSize}
-                watermarkMode={watermarkMode}
-                watermarkUrl={effectiveWatermarkUrl}
+                watermarkMode="none"
+                watermarkUrl=""
                 pageBreakAfter={true}
                 sheetClassName="text-center"
               >
@@ -1218,9 +1218,22 @@ export const ERaporTab: React.FC<Props> = ({
                   </div>
 
                   {/* Pas Foto 3x4 + TTD Kepala Sekolah */}
-                  <div className="flex items-end justify-between px-6 pb-4 pt-8 text-xs print-avoid-break">
-                    <div className="w-[28mm] h-[36mm] border-2 border-slate-900 overflow-hidden bg-white ml-12 shrink-0">
-                      {isUsableRealPhotoUrl(st.fotoUrl) && !failedCoverPhotoIds[st.id] && (
+                  <div
+                    className="flex items-start text-xs print-avoid-break"
+                    style={{
+                      marginTop: paperSize === 'F4' ? '14mm' : '10mm',
+                    }}
+                  >
+                    {/* Kolom Kiri — Kotak Pas Foto (3 x 4 cm) */}
+                    <div
+                      className="border border-black overflow-hidden bg-white shrink-0 flex items-center justify-center text-center"
+                      style={{
+                        width: '30mm',
+                        height: '40mm',
+                        marginLeft: paperSize === 'F4' ? '40mm' : '35mm',
+                      }}
+                    >
+                      {isUsableRealPhotoUrl(st.fotoUrl) && !failedCoverPhotoIds[st.id] ? (
                         <img
                           src={st.fotoUrl}
                           alt={st.nama}
@@ -1231,15 +1244,27 @@ export const ERaporTab: React.FC<Props> = ({
                           }
                           className="w-full h-full object-cover"
                         />
+                      ) : (
+                        <span className="text-[8.5pt] text-slate-500 font-normal select-none px-1">
+                          Pas Foto<br />3 x 4
+                        </span>
                       )}
                     </div>
 
-                    <div className="w-64 text-left">
-                      <div>Jakarta, {effectivePrintDate}</div>
-                      <div>Kepala Sekolah,</div>
-                      <div className="h-16" />
-                      <div className="font-black underline">{kepsek.nama || 'Darti Isyanti, M.Pd'}</div>
-                      <div className="font-mono text-[11px]">
+                    {/* Kolom Kanan — Blok Tanda Tangan Kepala Sekolah */}
+                    <div
+                      className="text-left shrink-0"
+                      style={{
+                        marginLeft: paperSize === 'F4' ? '45mm' : '40mm',
+                      }}
+                    >
+                      <div className="text-[10pt] leading-tight">Jakarta, {effectivePrintDate}</div>
+                      <div className="text-[10pt] leading-tight">Kepala Sekolah,</div>
+                      <div style={{ height: paperSize === 'F4' ? '26mm' : '22mm' }} />
+                      <div className="font-bold underline text-[10pt] leading-tight">
+                        {kepsek.nama || 'Darti Isyanti, M.Pd'}
+                      </div>
+                      <div className="text-[9.5pt] leading-tight font-normal">
                         {formatNipLabel(kepsek.status || 'PNS', kepsek.nip || '197710102017082001')}
                       </div>
                     </div>
@@ -1317,7 +1342,7 @@ export const ERaporTab: React.FC<Props> = ({
 
       {/* SUBMENU 2: RAPOR NILAI & CAPAIAN MERDEKA (2 HALAMAN SESUAI FORMAT PDF UNDUHAN) */}
       {submenu === 'nilai' && (
-        <div className="space-y-8 bg-slate-200/60 dark:bg-slate-800/40 p-3 sm:p-6 lg:p-8 rounded-3xl print:p-0 print:bg-transparent print:rounded-none">
+        <div id="rapor-print-area" className="rapor-print-area space-y-8 bg-slate-200/60 dark:bg-slate-800/40 p-3 sm:p-6 lg:p-8 rounded-3xl print:p-0 print:bg-transparent print:rounded-none">
           {renderedBundles.map((bundle, bIdx) => {
             const bundleWali = resolveWaliKelas(teachers, bundle.student.kelas || activeClass);
             const bundleWaliNama = (bundleWali?.nama || '').trim();
@@ -1625,57 +1650,58 @@ export const ERaporTab: React.FC<Props> = ({
                   )}
                 </div>
 
-                {/* Signatures — 2 Tingkat (Tingkat Atas: Orang Tua & Wali Kelas; Tingkat Bawah Tengah: Kepala Sekolah) */}
+                {/* Signatures — 2 Tingkat (Tingkat Atas: Orang Tua & Wali Kelas; Tingkat Bawah Terpusat: Kepala Sekolah) */}
                 <div className="pt-2 print-avoid-break">
                   {/* Tingkat Atas: 2 Kolom Sejajar Kiri & Kanan */}
                   <div className="grid grid-cols-2 gap-8 text-center text-xs">
                     <div>
-                      <div className="text-xs mb-1 opacity-0 select-none">Jakarta, {effectivePrintDate}</div>
-                      <p className="font-medium text-slate-700">
+                      <div className="text-[10pt] mb-1 opacity-0 select-none">Jakarta, {effectivePrintDate}</div>
+                      <p className="text-[10pt] leading-tight text-slate-800">
                         Mengetahui,
                         <br />
-                        Orang Tua / Wali Murid
+                        Orang Tua/Wali,
                       </p>
-                      <div style={{ height: '2.2cm' }} />
+                      <div style={{ height: paperSize === 'F4' ? '24mm' : '20mm' }} />
                       <div className="sig-name-line w-44 mx-auto" />
-                      <p className="text-[10px] text-slate-500">(Nama Terang Orang Tua)</p>
+                      <p className="text-[9.5pt] text-slate-600">(Nama Terang Orang Tua/Wali)</p>
                     </div>
 
                     <div>
-                      <div className="text-xs mb-1 text-slate-800 font-medium">
+                      <div className="text-[10pt] mb-1 text-slate-800 leading-tight">
                         Jakarta, {effectivePrintDate}
                       </div>
-                      <p className="font-medium text-slate-700">
-                        Mengetahui,
-                        <br />
-                        Wali Kelas
+                      <p className="text-[10pt] leading-tight text-slate-800">
+                        Wali Kelas {bundle.student.kelas || activeClass},
                       </p>
-                      <div style={{ height: '2.2cm' }} />
-                      <div className="sig-name-line w-48 mx-auto font-black text-slate-900">
-                        {bundleWaliNama}
+                      <div style={{ height: paperSize === 'F4' ? '24mm' : '20mm' }} />
+                      <div className="sig-name-line w-48 mx-auto font-bold underline text-[10pt] leading-tight text-slate-900 min-h-[16px]">
+                        {bundleWaliNama || '\u00A0'}
                       </div>
-                      <p className="text-[10px] font-mono text-slate-600 min-h-[15px]">
-                        {bundleWaliNip}
+                      <p className="text-[9.5pt] text-slate-600 leading-tight min-h-[15px]">
+                        {bundleWaliNip || '\u00A0'}
                       </p>
                     </div>
                   </div>
 
-                  {/* Tingkat Bawah: Kepala Sekolah Tengah ke Bawah (+2cm dari baris tanda tangan atas) */}
-                  <div className="text-center text-xs" style={{ marginTop: '2cm' }}>
-                    <p className="font-medium text-slate-700">
-                      Mengetahui,
-                      <br />
-                      Kepala Sekolah
-                      <br />
-                      {profile.name || 'SDN Rawa Badak Utara 21'}
-                    </p>
-                    <div style={{ height: '2.1cm' }} />
-                    <div className="sig-name-line w-48 mx-auto font-black text-slate-900">
+                  {/* Tingkat Bawah Terpusat: Kepala Sekolah */}
+                  <div
+                    className="text-xs"
+                    style={{
+                      margin: '0 auto',
+                      textAlign: 'left',
+                      width: 'fit-content',
+                      marginTop: paperSize === 'F4' ? '20mm' : '15mm',
+                    }}
+                  >
+                    <div className="text-[10pt] leading-tight text-slate-800">Mengetahui,</div>
+                    <div className="text-[10pt] leading-tight text-slate-800">Kepala Sekolah,</div>
+                    <div style={{ height: paperSize === 'F4' ? '24mm' : '20mm' }} />
+                    <div className="sig-name-line font-bold underline text-[10pt] leading-tight text-slate-900">
                       {kepsek.nama || 'Darti Isyanti, M.Pd'}
                     </div>
-                    <p className="text-[10px] font-mono text-slate-600">
+                    <div className="text-[9.5pt] text-slate-600 leading-tight font-normal">
                       {formatNipLabel(kepsek.status || 'PNS', kepsek.nip || '197710102017082001')}
-                    </p>
+                    </div>
                   </div>
                 </div>
 

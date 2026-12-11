@@ -81,11 +81,35 @@ import {
   guardReadOnlyFirestore,
   isCurrentSessionReadOnly,
   logFirestoreError,
+  notifyCloudSyncState,
   OperationType,
   resolveTenantNpsn,
   tenantCollection,
   tenantDoc,
 } from '../../utils/firebase';
+import {
+  IMMUTABLE_BUNDLE_IDS,
+  IMMUTABLE_LOCAL_KEYS,
+  isEmptyCorePayload,
+  readLocalJsonWithMigration,
+  safeDeleteBundledField,
+  safeMergeBundledField,
+  safeWriteBundledDoc,
+  subscribeToBundledDoc,
+  writeImmutableLocalJson,
+} from '../../utils/immutableStorage';
+
+const getPerpustakaanStorageKeys = (npsnVal?: string) => {
+  const cleanNpsn = resolveTenantNpsn(npsnVal);
+  return {
+    canonical: `${IMMUTABLE_LOCAL_KEYS.PERPUSTAKAAN_PREFIX}${cleanNpsn}`,
+    legacyList: [
+      `serbu21_perpustakaan_${cleanNpsn}`,
+      ...(npsnVal && npsnVal !== cleanNpsn ? [`serbu21_perpustakaan_${npsnVal}`] : []),
+      'serbu21_perpustakaan_default',
+    ],
+  };
+};
 import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import { formatNomorKepegawaian } from '../../utils/teacherSync';
 import { mapFirestorePermissionError, sanitizeInput } from '../../utils/sanitize';
@@ -425,9 +449,17 @@ export const PerpustakaanTab: React.FC<Props> = ({
 
   const [subTab, setSubTab] = useState<LibrarySubTab>('katalog');
 
-  // Firestore collections state
-  const [books, setBooks] = useState<PerpustakaanBook[]>([]);
-  const [booksLoaded, setBooksLoaded] = useState(false);
+  // Firestore collections state (instantly hydrated from immutable localStorage)
+  const [books, setBooks] = useState<PerpustakaanBook[]>(() => {
+    const keys = getPerpustakaanStorageKeys(profile?.npsn);
+    const cached = readLocalJsonWithMigration<PerpustakaanBook[]>(keys.canonical, keys.legacyList, []);
+    return Array.isArray(cached) ? cached : [];
+  });
+  const [booksLoaded, setBooksLoaded] = useState(() => {
+    const keys = getPerpustakaanStorageKeys(profile?.npsn);
+    const cached = readLocalJsonWithMigration<PerpustakaanBook[]>(keys.canonical, keys.legacyList, []);
+    return Array.isArray(cached) && cached.length > 0;
+  });
   const [firestoreError, setFirestoreError] = useState<string | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
   const [literacyLogs, setLiteracyLogs] = useState<LogLiterasiItem[]>([]);
@@ -593,38 +625,98 @@ export const PerpustakaanTab: React.FC<Props> = ({
       };
     };
 
-    const qBooks = query(tenantCollection('perpustakaan', npsn), limit(60));
+    const storageKeys = getPerpustakaanStorageKeys(profile?.npsn);
+    const cachedBooks = readLocalJsonWithMigration<PerpustakaanBook[]>(
+      storageKeys.canonical,
+      storageKeys.legacyList,
+      []
+    );
+    if (Array.isArray(cachedBooks) && cachedBooks.length > 0) {
+      setBooks(cachedBooks);
+      setBooksLoaded(true);
+    }
+
+    let collectionBooks: PerpustakaanBook[] = [];
+    let bundledBooks: PerpustakaanBook[] = [];
+
+    const sortAndPublishBooks = (hasAuthoritativeRemote: boolean) => {
+      const mergedMap = new Map<string, PerpustakaanBook>();
+      bundledBooks.forEach((b) => {
+        if (b.id) mergedMap.set(b.id, b);
+      });
+      collectionBooks.forEach((b) => {
+        if (b.id) mergedMap.set(b.id, b);
+      });
+      const merged = Array.from(mergedMap.values());
+      merged.sort((a: any, b: any) => {
+        const ta = a.createdAt?.toMillis ? a.createdAt.toMillis() : new Date(a.createdAt || 0).getTime() || 0;
+        const tb = b.createdAt?.toMillis ? b.createdAt.toMillis() : new Date(b.createdAt || 0).getTime() || 0;
+        return tb - ta;
+      });
+      if (merged.length > 0) {
+        writeImmutableLocalJson(storageKeys.canonical, merged, storageKeys.legacyList[0]);
+        setBooks(merged);
+      } else if (hasAuthoritativeRemote && (!Array.isArray(cachedBooks) || cachedBooks.length === 0)) {
+        setBooks([]);
+      }
+      setBooksLoaded(true);
+    };
+
+    const unsubBooksBundle = subscribeToBundledDoc<{ booksById?: Record<string, any> }>({
+      bundleId: IMMUTABLE_BUNDLE_IDS.PERPUSTAKAAN,
+      npsn,
+      onData: (bundleData, meta) => {
+        const rawMap = bundleData?.booksById || {};
+        bundledBooks = Object.entries(rawMap)
+          .filter(([, v]) => v && typeof v === 'object')
+          .map(([id, data]) => ({
+            id: data.id || id,
+            judul: data.judul || '',
+            penulis: data.penulis || '-',
+            kategori: data.kategori || 'Buku Pelajaran',
+            kelas: data.kelas || 'Semua',
+            cover_url: data.cover_url || '',
+            file_url: data.file_url || '',
+            sumber: data.sumber || 'Perpustakaan Digital',
+            dibaca_count: typeof data.dibaca_count === 'number' ? data.dibaca_count : 0,
+            createdAt: data.createdAt,
+          }));
+        sortAndPublishBooks(!meta.fromCache);
+      },
+    });
+
+    const qBooks = query(tenantCollection('perpustakaan', npsn), limit(120));
     const unsubBooks = onSnapshot(
       qBooks,
       (snap) => {
         const items: PerpustakaanBook[] = snap.docs.map(mapBookDoc);
         if (items.length === 0 && !checkedLegacyBooks && !snap.metadata?.fromCache) {
           checkedLegacyBooks = true;
-          void getDocs(query(collection(db, 'perpustakaan'), orderBy('createdAt', 'desc'), limit(60)))
-            .catch(() => getDocs(query(collection(db, 'perpustakaan'), limit(60))))
+          void getDocs(query(collection(db, 'perpustakaan'), orderBy('createdAt', 'desc'), limit(120)))
+            .catch(() => getDocs(query(collection(db, 'perpustakaan'), limit(120))))
             .then((legacySnap) => {
-              const legacyItems = legacySnap.docs.map(mapBookDoc);
-              setBooks(legacyItems);
-              setBooksLoaded(true);
+              collectionBooks = legacySnap.docs.map(mapBookDoc);
+              sortAndPublishBooks(true);
             })
             .catch(() => {
-              setBooks([]);
-              setBooksLoaded(true);
+              sortAndPublishBooks(false);
             });
           return;
         }
-        items.sort((a: any, b: any) => {
-          const ta = a.createdAt?.toMillis ? a.createdAt.toMillis() : new Date(a.createdAt || 0).getTime() || 0;
-          const tb = b.createdAt?.toMillis ? b.createdAt.toMillis() : new Date(b.createdAt || 0).getTime() || 0;
-          return tb - ta;
-        });
-        setBooks(items);
-        setBooksLoaded(true);
+        collectionBooks = items;
+        sortAndPublishBooks(!snap.metadata?.fromCache);
       },
       (err) => {
         setBooksLoaded(true);
-        const summary = formatFirestoreErrorSummary(err);
-        setFirestoreError(`Gagal memuat katalog perpustakaan (${summary}).`);
+        const latestCached = readLocalJsonWithMigration<PerpustakaanBook[]>(
+          storageKeys.canonical,
+          storageKeys.legacyList,
+          []
+        );
+        if (!Array.isArray(latestCached) || latestCached.length === 0) {
+          const summary = formatFirestoreErrorSummary(err);
+          setFirestoreError(`Gagal memuat katalog perpustakaan (${summary}).`);
+        }
         logFirestoreError(err, OperationType.LIST, `schools/${npsn}/perpustakaan`);
       }
     );
@@ -744,6 +836,7 @@ export const PerpustakaanTab: React.FC<Props> = ({
 
     return () => {
       unsubBooks();
+      unsubBooksBundle();
       unsubLogs();
       unsubPinjaman();
       unsubLegacyLoans();
@@ -1153,18 +1246,44 @@ export const PerpustakaanTab: React.FC<Props> = ({
     setIsSeeding(true);
     try {
       const npsn = resolveTenantNpsn(profile?.npsn);
+      const storageKeys = getPerpustakaanStorageKeys(profile?.npsn);
       const batch = writeBatch(db);
+      const bundleEntries: Record<string, PerpustakaanBook> = {};
+      const seededList: PerpustakaanBook[] = [];
       SEED_LIBRARY_BOOKS.forEach((book) => {
         const ref = doc(tenantCollection('perpustakaan', npsn));
+        const item: PerpustakaanBook = {
+          ...book,
+          id: ref.id,
+          dibaca_count: 0,
+          createdAt: new Date().toISOString(),
+        };
+        bundleEntries[ref.id] = item;
+        seededList.push(item);
         batch.set(ref, {
           ...book,
+          id: ref.id,
           dibaca_count: 0,
           createdAt: serverTimestamp(),
         });
       });
+      notifyCloudSyncState('syncing');
       await batch.commit();
+      await safeWriteBundledDoc({
+        bundleId: IMMUTABLE_BUNDLE_IDS.PERPUSTAKAAN,
+        payload: { booksById: bundleEntries },
+        guardNonEmptyTarget: bundleEntries,
+        npsn,
+      });
+      setBooks((prev) => {
+        const merged = [...seededList, ...prev.filter((b) => !bundleEntries[b.id])];
+        writeImmutableLocalJson(storageKeys.canonical, merged, storageKeys.legacyList[0]);
+        return merged;
+      });
+      notifyCloudSyncState('connected');
       showToast('6 contoh buku Kurikulum Merdeka (SIBI) berhasil dimuat ke perpustakaan!', 'success');
     } catch (err: any) {
+      notifyCloudSyncState('offline');
       showToast(`Gagal memuat buku contoh: ${err?.message || 'Kendala koneksi'}`, 'error');
     } finally {
       setIsSeeding(false);
@@ -1222,7 +1341,12 @@ export const PerpustakaanTab: React.FC<Props> = ({
     }
 
     setIsSavingBook(true);
-    const bookId = editingBookId || `book_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+    const npsn = resolveTenantNpsn(profile?.npsn);
+    const storageKeys = getPerpustakaanStorageKeys(profile?.npsn);
+    const targetRef = editingBookId
+      ? tenantDoc('perpustakaan', editingBookId, npsn)
+      : doc(tenantCollection('perpustakaan', npsn));
+    const bookId = editingBookId || targetRef.id;
     const payload = {
       id: bookId,
       judul: sanitizeInput(formJudul, 200),
@@ -1236,50 +1360,69 @@ export const PerpustakaanTab: React.FC<Props> = ({
       createdAt: new Date().toISOString(),
     };
 
-    // 1. Simpan instan ke state & localStorage lokal (0 ms anti-hang)
+    // 1. Simpan instan ke state & localStorage permanen (0 ms anti-hang)
     setBooks((prev) => {
       const next = editingBookId ? prev.map((b) => (b.id === editingBookId ? { ...b, ...payload } : b)) : [payload, ...prev];
-      try {
-        localStorage.setItem(`serbu21_perpustakaan_${profile.npsn || 'default'}`, JSON.stringify(next));
-      } catch {
-        // ignore
-      }
+      writeImmutableLocalJson(storageKeys.canonical, next, storageKeys.legacyList[0]);
       return next;
     });
 
     setIsSavingBook(false);
     setIsBookModalOpen(false);
-    showToast(`Buku "${payload.judul}" berhasil disimpan (Lokal & sinkronisasi latar belakang)!`, 'success');
+    showToast(`Buku "${payload.judul}" berhasil disimpan (Lokal & Cloud)!`, 'success');
 
-    // 2. Kirim ke Cloud di latar belakang dengan timeout 5 detik max
-    const npsn = resolveTenantNpsn(profile?.npsn);
+    // 2. Kirim ke Cloud (koleksi + bundled/perpustakaan)
     const cloudPromise = (async () => {
-      if (editingBookId) {
-        await updateDoc(tenantDoc('perpustakaan', editingBookId, npsn), {
-          judul: payload.judul,
-          penulis: payload.penulis,
-          kategori: payload.kategori,
-          kelas: payload.kelas,
-          sumber: payload.sumber,
-          cover_url: payload.cover_url,
-          file_url: payload.file_url,
-        });
-      } else {
-        await addDoc(tenantCollection('perpustakaan', npsn), {
-          judul: payload.judul,
-          penulis: payload.penulis,
-          kategori: payload.kategori,
-          kelas: payload.kelas,
-          sumber: payload.sumber,
-          cover_url: payload.cover_url,
-          file_url: payload.file_url,
-          dibaca_count: 0,
-          createdAt: serverTimestamp(),
-        });
+      notifyCloudSyncState('syncing');
+      try {
+        if (editingBookId) {
+          await setDoc(
+            targetRef,
+            {
+              judul: payload.judul,
+              penulis: payload.penulis,
+              kategori: payload.kategori,
+              kelas: payload.kelas,
+              sumber: payload.sumber,
+              cover_url: payload.cover_url,
+              file_url: payload.file_url,
+              updatedAt: new Date().toISOString(),
+            },
+            { merge: true }
+          );
+        } else {
+          await setDoc(targetRef, {
+            id: bookId,
+            judul: payload.judul,
+            penulis: payload.penulis,
+            kategori: payload.kategori,
+            kelas: payload.kelas,
+            sumber: payload.sumber,
+            cover_url: payload.cover_url,
+            file_url: payload.file_url,
+            dibaca_count: 0,
+            createdAt: serverTimestamp(),
+          });
+        }
+        if (!isEmptyCorePayload(payload)) {
+          await safeMergeBundledField({
+            bundleId: IMMUTABLE_BUNDLE_IDS.PERPUSTAKAAN,
+            rootField: 'booksById',
+            entryKey: bookId,
+            entryValue: payload,
+            npsn,
+          });
+        }
+        notifyCloudSyncState('connected');
+      } catch (err) {
+        notifyCloudSyncState(
+          typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'connected'
+        );
+        throw err;
       }
     })();
 
-    const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error('Cloud sync timeout 5s')), 5000));
+    const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error('Cloud sync timeout 8s')), 8000));
     Promise.race([cloudPromise, timeoutPromise]).catch(() => {
       // background sync timeout diabaikan karena data lokal sudah aman
     });
@@ -1291,11 +1434,26 @@ export const PerpustakaanTab: React.FC<Props> = ({
     setIsDeletingBook(true);
     try {
       const npsn = resolveTenantNpsn(profile?.npsn);
+      const storageKeys = getPerpustakaanStorageKeys(profile?.npsn);
+      notifyCloudSyncState('syncing');
       await deleteDoc(tenantDoc('perpustakaan', bookToDelete.id, npsn));
       await deleteDoc(doc(db, 'perpustakaan', bookToDelete.id)).catch(() => {});
+      await safeDeleteBundledField({
+        bundleId: IMMUTABLE_BUNDLE_IDS.PERPUSTAKAAN,
+        rootField: 'booksById',
+        entryKey: bookToDelete.id,
+        npsn,
+      });
+      setBooks((prev) => {
+        const remaining = prev.filter((b) => b.id !== bookToDelete.id);
+        writeImmutableLocalJson(storageKeys.canonical, remaining, storageKeys.legacyList[0]);
+        return remaining;
+      });
+      notifyCloudSyncState('connected');
       showToast(`Buku "${bookToDelete.judul}" telah dihapus.`, 'success');
       setBookToDelete(null);
     } catch (err: any) {
+      notifyCloudSyncState('offline');
       showToast(`Gagal menghapus buku: ${err?.message || 'Kendala Firestore'}`, 'error');
     } finally {
       setIsDeletingBook(false);
@@ -1334,25 +1492,51 @@ export const PerpustakaanTab: React.FC<Props> = ({
     setIsImportingCsv(true);
     try {
       const npsn = resolveTenantNpsn(profile?.npsn);
+      const storageKeys = getPerpustakaanStorageKeys(profile?.npsn);
       const items = csvPreview.validBooks;
+      const importedEntries: Record<string, PerpustakaanBook> = {};
+      const importedList: PerpustakaanBook[] = [];
+      notifyCloudSyncState('syncing');
       for (let i = 0; i < items.length; i += 400) {
         const chunk = items.slice(i, i + 400);
         const batch = writeBatch(db);
         chunk.forEach((book) => {
           const ref = doc(tenantCollection('perpustakaan', npsn));
+          const bookObj: PerpustakaanBook = {
+            ...book,
+            id: ref.id,
+            dibaca_count: 0,
+            createdAt: new Date().toISOString(),
+          };
+          importedEntries[ref.id] = bookObj;
+          importedList.push(bookObj);
           batch.set(ref, {
             ...book,
+            id: ref.id,
             dibaca_count: 0,
             createdAt: serverTimestamp(),
           });
         });
         await batch.commit();
       }
+      await safeWriteBundledDoc({
+        bundleId: IMMUTABLE_BUNDLE_IDS.PERPUSTAKAAN,
+        payload: { booksById: importedEntries },
+        guardNonEmptyTarget: importedEntries,
+        npsn,
+      });
+      setBooks((prev) => {
+        const merged = [...importedList, ...prev.filter((b) => !importedEntries[b.id])];
+        writeImmutableLocalJson(storageKeys.canonical, merged, storageKeys.legacyList[0]);
+        return merged;
+      });
+      notifyCloudSyncState('connected');
       showToast(`Berhasil mengimpor ${items.length} buku ke katalog Firestore!`, 'success');
       setIsCsvModalOpen(false);
       setCsvPreview(null);
       setCsvFileName('');
     } catch (err: any) {
+      notifyCloudSyncState('offline');
       showToast(`Gagal mengimpor CSV: ${err?.message || 'Kendala Firestore'}`, 'error');
     } finally {
       setIsImportingCsv(false);

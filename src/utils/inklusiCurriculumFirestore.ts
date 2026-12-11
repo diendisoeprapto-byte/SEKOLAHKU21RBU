@@ -13,8 +13,20 @@ import * as XLSX from 'xlsx';
 import mammoth from 'mammoth';
 import JSZip from 'jszip';
 import { Student, Subject, isSiswaInklusi } from '../types';
-import { db, guardReadOnlyFirestore } from './firebase';
+import { db, guardReadOnlyFirestore, notifyCloudSyncState } from './firebase';
 import { getActiveSchoolNpsn } from './examAnswerKeyFirestore';
+import {
+  IMMUTABLE_BUNDLE_IDS,
+  IMMUTABLE_LOCAL_KEYS,
+  isEmptyCorePayload,
+  readLocalRawWithMigration,
+  safeDeleteBundledField,
+  safeMergeBundledField,
+  safeWriteBundledDoc,
+  sanitizeBundleSegment,
+  stripUndefinedDeep,
+  subscribeToBundledDoc,
+} from './immutableStorage';
 
 export interface InklusiCpTpItem {
   id: string;
@@ -33,11 +45,12 @@ export interface InklusiCpTpItem {
   updatedBy?: string;
 }
 
-const LOCAL_INKLUSI_KEY = 'sekolahku_inklusi_cp_tp_v1';
+const LOCAL_INKLUSI_KEY = IMMUTABLE_LOCAL_KEYS.INKLUSI_CP_TP;
+const LEGACY_INKLUSI_KEYS = ['sekolahku_inklusi_cp_tp_v1'];
 
 export function getLocalInklusiCpTpItems(): InklusiCpTpItem[] {
   try {
-    const raw = localStorage.getItem(LOCAL_INKLUSI_KEY);
+    const raw = readLocalRawWithMigration(LOCAL_INKLUSI_KEY, LEGACY_INKLUSI_KEYS);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : [];
@@ -54,6 +67,21 @@ function setLocalInklusiCpTpItems(items: InklusiCpTpItem[]): void {
   }
 }
 
+function mergeInklusiLists(a: InklusiCpTpItem[], b: InklusiCpTpItem[]): InklusiCpTpItem[] {
+  const byId = new Map<string, InklusiCpTpItem>();
+  b.forEach((it) => {
+    if (it?.id) byId.set(it.id, it);
+  });
+  a.forEach((it) => {
+    if (!it?.id) return;
+    const prev = byId.get(it.id);
+    if (!prev || String(it.updatedAt || '') >= String(prev.updatedAt || '')) {
+      byId.set(it.id, it);
+    }
+  });
+  return Array.from(byId.values());
+}
+
 export function subscribeToInklusiCurriculum(
   onChange: (items: InklusiCpTpItem[]) => void,
   onError?: (err: Error) => void,
@@ -65,9 +93,25 @@ export function subscribeToInklusiCurriculum(
     onChange(local);
   }
 
+  let primaryList: InklusiCpTpItem[] = [];
+  let bundledList: InklusiCpTpItem[] = [];
+  let primaryReady = false;
+
+  const emitMerged = (fromCache: boolean) => {
+    const merged = mergeInklusiLists(primaryList, bundledList);
+    if (merged.length > 0) {
+      setLocalInklusiCpTpItems(merged);
+      onChange(merged);
+      return;
+    }
+    if (!fromCache && primaryReady && getLocalInklusiCpTpItems().length === 0) {
+      onChange([]);
+    }
+  };
+
   const colRef = collection(db, 'schools', tenant, 'kktp_cp_tp_inklusi');
   const q = query(colRef, limit(500));
-  return onSnapshot(
+  const unsubCol = onSnapshot(
     q,
     (snapshot) => {
       const list: InklusiCpTpItem[] = [];
@@ -77,14 +121,39 @@ export function subscribeToInklusiCurriculum(
           list.push({ ...data, id: d.id });
         }
       });
-      setLocalInklusiCpTpItems(list);
-      onChange(list);
+      primaryList = list;
+      primaryReady = true;
+      emitMerged(Boolean(snapshot.metadata?.fromCache));
     },
     (err) => {
       console.warn('Listener CP/TP Inklusi:', err);
       onError?.(err);
     }
   );
+
+  const unsubBundled = subscribeToBundledDoc<Record<string, any>>({
+    bundleId: IMMUTABLE_BUNDLE_IDS.CP_TP,
+    npsn: tenant,
+    onData: (bundleData, meta) => {
+      const bucket = bundleData?.inklusiById;
+      if (!bucket || typeof bucket !== 'object') return;
+      const list: InklusiCpTpItem[] = [];
+      Object.values(bucket).forEach((raw: any) => {
+        if (raw && typeof raw === 'object' && raw.deskripsi_tp) {
+          list.push(raw as InklusiCpTpItem);
+        }
+      });
+      bundledList = list;
+      if (bundledList.length > 0 || primaryReady) {
+        emitMerged(meta.fromCache && !primaryReady);
+      }
+    },
+  });
+
+  return () => {
+    unsubCol();
+    unsubBundled();
+  };
 }
 
 export async function saveInklusiCpTpItem(
@@ -94,19 +163,33 @@ export async function saveInklusiCpTpItem(
   guardReadOnlyFirestore('Simpan CP & TP Inklusi');
   const tenant = getActiveSchoolNpsn(npsn);
   const id = item.id || `ink_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-  const fullItem: InklusiCpTpItem = {
+  const fullItem: InklusiCpTpItem = stripUndefinedDeep({
     ...item,
     id,
     npsn: tenant,
     ambang_kktp: Number.isFinite(item.ambang_kktp) ? Math.max(40, Math.min(95, Number(item.ambang_kktp))) : 60,
     updatedAt: new Date().toISOString(),
-  };
+  });
 
   const current = getLocalInklusiCpTpItems().filter((x) => x.id !== id);
   const updated = [fullItem, ...current];
   setLocalInklusiCpTpItems(updated);
 
-  await setDoc(doc(db, 'schools', tenant, 'kktp_cp_tp_inklusi', id), fullItem, { merge: true });
+  notifyCloudSyncState('syncing');
+  try {
+    await setDoc(doc(db, 'schools', tenant, 'kktp_cp_tp_inklusi', id), fullItem, { merge: true });
+    await safeMergeBundledField({
+      bundleId: IMMUTABLE_BUNDLE_IDS.CP_TP,
+      npsn: tenant,
+      rootField: 'inklusiById',
+      entryKey: id,
+      entryValue: fullItem,
+    });
+    notifyCloudSyncState('connected');
+  } catch (err) {
+    notifyCloudSyncState('offline');
+    throw err;
+  }
   return fullItem;
 }
 
@@ -115,26 +198,50 @@ export async function saveBatchInklusiCpTpItems(
   npsn?: string
 ): Promise<InklusiCpTpItem[]> {
   guardReadOnlyFirestore('Impor Massal CP & TP Inklusi');
+  if (isEmptyCorePayload(items)) {
+    console.warn('[Write-Guard] saveBatchInklusiCpTpItems diblokir karena payload kosong.');
+    return [];
+  }
   const tenant = getActiveSchoolNpsn(npsn);
   const now = new Date().toISOString();
-  const fullItems: InklusiCpTpItem[] = items.map((item, idx) => ({
-    ...item,
-    id: `ink_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
-    npsn: tenant,
-    ambang_kktp: Number.isFinite(item.ambang_kktp) ? Math.max(40, Math.min(95, Number(item.ambang_kktp))) : 60,
-    updatedAt: now,
-  }));
+  const fullItems: InklusiCpTpItem[] = items.map((item, idx) =>
+    stripUndefinedDeep({
+      ...item,
+      id: `ink_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+      npsn: tenant,
+      ambang_kktp: Number.isFinite(item.ambang_kktp) ? Math.max(40, Math.min(95, Number(item.ambang_kktp))) : 60,
+      updatedAt: now,
+    })
+  );
 
   const existing = getLocalInklusiCpTpItems();
   setLocalInklusiCpTpItems([...fullItems, ...existing]);
 
-  // Batch in chunks of 400
-  for (let i = 0; i < fullItems.length; i += 400) {
-    const batch = writeBatch(db);
-    fullItems.slice(i, i + 400).forEach((item) => {
-      batch.set(doc(db, 'schools', tenant, 'kktp_cp_tp_inklusi', item.id), item, { merge: true });
+  notifyCloudSyncState('syncing');
+  try {
+    for (let i = 0; i < fullItems.length; i += 400) {
+      const batch = writeBatch(db);
+      fullItems.slice(i, i + 400).forEach((item) => {
+        batch.set(doc(db, 'schools', tenant, 'kktp_cp_tp_inklusi', item.id), item, { merge: true });
+      });
+      await batch.commit();
+    }
+
+    const inklusiById: Record<string, InklusiCpTpItem> = {};
+    fullItems.forEach((it) => {
+      inklusiById[sanitizeBundleSegment(it.id)] = it;
     });
-    await batch.commit();
+    await safeWriteBundledDoc({
+      bundleId: IMMUTABLE_BUNDLE_IDS.CP_TP,
+      npsn: tenant,
+      guardNonEmptyTarget: fullItems,
+      payload: { inklusiById },
+      merge: true,
+    });
+    notifyCloudSyncState('connected');
+  } catch (err) {
+    notifyCloudSyncState('offline');
+    throw err;
   }
 
   return fullItems;
@@ -144,7 +251,20 @@ export async function deleteInklusiCpTpItem(id: string, npsn?: string): Promise<
   guardReadOnlyFirestore('Hapus CP & TP Inklusi');
   const tenant = getActiveSchoolNpsn(npsn);
   setLocalInklusiCpTpItems(getLocalInklusiCpTpItems().filter((x) => x.id !== id));
-  await deleteDoc(doc(db, 'schools', tenant, 'kktp_cp_tp_inklusi', id));
+  notifyCloudSyncState('syncing');
+  try {
+    await deleteDoc(doc(db, 'schools', tenant, 'kktp_cp_tp_inklusi', id));
+    await safeDeleteBundledField({
+      bundleId: IMMUTABLE_BUNDLE_IDS.CP_TP,
+      npsn: tenant,
+      rootField: 'inklusiById',
+      entryKey: id,
+    });
+    notifyCloudSyncState('connected');
+  } catch (err) {
+    notifyCloudSyncState('offline');
+    throw err;
+  }
 }
 
 export function downloadInklusiTemplateXlsx(): void {
