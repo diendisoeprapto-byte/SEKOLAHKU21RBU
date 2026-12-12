@@ -1,5 +1,5 @@
 import * as XLSX from 'xlsx';
-import { Student, Teacher } from '../types';
+import { Student, Teacher, isSiswaInklusi } from '../types';
 import { getLocalTodayStr } from './dateUtils';
 import {
   cleanNomorKepegawaian,
@@ -919,6 +919,7 @@ export const exportStudentsToXLSX = (students: Student[]) => {
     'Tempat Lahir': s.tempatLahir || '-',
     'Tanggal Lahir': s.tanggalLahir || '-',
     'Agama': s.agama,
+    'Status Layanan': isSiswaInklusi(s.kebutuhanKhusus) ? 'Inklusi' : 'Reguler',
     'Kebutuhan Khusus': s.kebutuhanKhusus || 'Tidak Ada (Reguler)',
     'Nama Ayah': s.namaAyah || '-',
     'Nama Ibu': s.namaIbu || '-',
