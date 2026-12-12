@@ -87,6 +87,7 @@ import {
   setStoredCustomRaporWatermarkUrl,
   setStoredRaporWatermarkMode,
 } from '../../utils/raporWatermark';
+import { CertificateModuleTab } from './CertificateModuleTab';
 
 interface Props {
   profile: SchoolProfile;
@@ -125,7 +126,7 @@ export const ERaporTab: React.FC<Props> = ({
     [students, activeClass]
   );
 
-  const [submenu, setSubmenu] = useState<'nilai' | 'depan'>('nilai');
+  const [submenu, setSubmenu] = useState<'nilai' | 'depan' | 'sertifikat'>('nilai');
   const [selectedStudentId, setSelectedStudentId] = useState<string>(() => {
     if (isWali && activeUser?.studentData?.id) return activeUser.studentData.id;
     return filteredStudents[0]?.id || '';
@@ -796,6 +797,17 @@ export const ERaporTab: React.FC<Props> = ({
             >
               2. Rapor Nilai &amp; Capaian Merdeka
             </button>
+            <button
+              type="button"
+              onClick={() => setSubmenu('sertifikat')}
+              className={`px-3.5 py-2 rounded-xl text-xs font-display font-black transition cursor-pointer ${
+                submenu === 'sertifikat'
+                  ? 'bg-amber-600 text-white shadow-xs'
+                  : 'text-slate-700 dark:text-slate-300 hover:bg-white/70'
+              }`}
+            >
+              3. Sertifikat Prestasi &amp; Apresiasi Rapor
+            </button>
           </div>
         </div>
 
@@ -1339,6 +1351,19 @@ export const ERaporTab: React.FC<Props> = ({
             </div>
           ))}
         </div>
+      )}
+
+      {/* SUBMENU 3: SERTIFIKAT PRESTASI & APRESIASI RAPOR */}
+      {submenu === 'sertifikat' && (
+        <CertificateModuleTab
+          profile={profile}
+          students={students}
+          teachers={teachers}
+          activeClass={activeClass}
+          activeYear={activeYear}
+          activeSemester={activeSemester}
+          showToast={showToast}
+        />
       )}
 
       {/* SUBMENU 2: RAPOR NILAI & CAPAIAN MERDEKA (2 HALAMAN SESUAI FORMAT PDF UNDUHAN) */}

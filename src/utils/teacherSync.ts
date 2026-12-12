@@ -243,6 +243,14 @@ export function cleanNomorKepegawaian(nomor?: string): string {
   return normalized;
 }
 
+export function getStatusPegawaiRank(status?: string): number {
+  const s = String(status || '').trim().toLowerCase();
+  if (s === 'pns') return 1;
+  if (s === 'pppk' || s === 'p3k') return 2;
+  if (s === 'kki') return 3;
+  return 4; // Honor / GTT / PTT
+}
+
 function compareByTmtNipName(a: Teacher, b: Teacher): number {
   const tmtA = parseTmtDateInfo(getTeacherTmtRaw(a)).timestamp;
   const tmtB = parseTmtDateInfo(getTeacherTmtRaw(b)).timestamp;
@@ -273,11 +281,21 @@ function compareByTmtNipName(a: Teacher, b: Teacher): number {
 }
 
 export function compareTeachersByHierarchy(a: Teacher, b: Teacher): number {
+  // Lapis 1: Jabatan Struktural & Fungsional
   const rankA = getTeacherHierarchyRank(a.penugasan);
   const rankB = getTeacherHierarchyRank(b.penugasan);
   if (rankA !== rankB) {
     return rankA - rankB;
   }
+
+  // Lapis 2: Status Kepegawaian (PNS -> PPPK -> KKI -> Honor)
+  const statA = getStatusPegawaiRank(a.statusPegawai);
+  const statB = getStatusPegawaiRank(b.statusPegawai);
+  if (statA !== statB) {
+    return statA - statB;
+  }
+
+  // Lapis 3: TMT Paling Senior
   return compareByTmtNipName(a, b);
 }
 
