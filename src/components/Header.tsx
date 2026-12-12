@@ -2,7 +2,12 @@ import React, { useMemo, useEffect, useState, useRef } from 'react';
 import { Menu, Calendar, Clock, GraduationCap, Power, KeyRound, Lock, Camera, MapPin, Compass, ChevronDown, Palette, Sun, Moon, Info, Cloud, CloudOff, RefreshCw } from 'lucide-react';
 import { SchoolProfile, ActiveUser, ActiveExamHeaderStatus, canUseDarkLightMode, hasAdminMenuAccess, isReadOnlyRole } from '../types';
 import { ACADEMIC_YEARS, CLASSES_LIST } from '../utils/storage';
-import { CloudConnectionState, subscribeCloudConnectionStatus } from '../utils/firebase';
+import {
+  CloudConnectionState,
+  forceSyncPendingQueueNow,
+  subscribeCloudConnectionStatus,
+  subscribePendingSyncCount,
+} from '../utils/firebase';
 import { getDynamicThemeLocal } from '../utils/dynamicThemeEngine';
 import { useLiveLocation } from '../utils/liveLocation';
 import { LiveLocationModal } from './modals/LiveLocationModal';
@@ -49,14 +54,33 @@ export const Header: React.FC<Props> = ({
   const [isLocationModalOpen, setIsLocationModalOpen] = useState(false);
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
   const [cloudConnectionState, setCloudConnectionState] = useState<CloudConnectionState>('connected');
+  const [pendingSyncCount, setPendingSyncCount] = useState<number>(0);
+  const [isManualSyncing, setIsManualSyncing] = useState<boolean>(false);
   const userMenuRef = useRef<HTMLDivElement>(null);
   const { location, isCalibrating, refreshLocation } = useLiveLocation();
 
   useEffect(() => {
-    return subscribeCloudConnectionStatus((state) => {
+    const unsubConn = subscribeCloudConnectionStatus((state) => {
       setCloudConnectionState(state);
     });
+    const unsubPending = subscribePendingSyncCount((count) => {
+      setPendingSyncCount(count);
+    });
+    return () => {
+      unsubConn();
+      unsubPending();
+    };
   }, []);
+
+  const handleManualSyncNow = async () => {
+    if (isManualSyncing || isReadOnlyRole(activeUser.role)) return;
+    setIsManualSyncing(true);
+    try {
+      await forceSyncPendingQueueNow();
+    } finally {
+      setIsManualSyncing(false);
+    }
+  };
 
   // Kunci tombol keluar HANYA berlaku jika siswa sedang aktif mengerjakan soal ujian (timer & soal berjalan).
   // Ketika belum masuk/mulai ujian atau sedang membuka menu lain, tombol keluar selalu aktif.
@@ -342,38 +366,62 @@ export const Header: React.FC<Props> = ({
           <div className="flex flex-col items-end gap-1.5">
             {!isStudentTakingExam && (
               <div className="flex flex-wrap items-center justify-end gap-1.5">
-                <span
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border text-[10px] font-extrabold whitespace-nowrap shadow-2xs transition-colors ${
-                    cloudConnectionState === 'offline'
-                      ? 'bg-orange-950/70 border-orange-300/65 text-orange-100'
-                      : cloudConnectionState === 'syncing'
-                      ? 'bg-amber-950/60 border-amber-300/70 text-amber-100'
-                      : 'bg-emerald-950/50 border-emerald-300/55 text-emerald-100'
-                  }`}
-                  title="Status koneksi & sinkronisasi real-time Firebase Cloud Firestore"
-                >
-                  {cloudConnectionState === 'offline' ? (
-                    <CloudOff className="w-3 h-3 text-orange-300 shrink-0" />
-                  ) : cloudConnectionState === 'syncing' ? (
-                    <RefreshCw className="w-3 h-3 text-amber-300 animate-spin shrink-0" />
-                  ) : (
-                    <Cloud className="w-3 h-3 text-emerald-300 shrink-0" />
-                  )}
-                  <span className="hidden md:inline">
-                    {cloudConnectionState === 'offline'
-                      ? 'Mode Lokal / Offline'
-                      : cloudConnectionState === 'syncing'
-                      ? 'Menyimpan ke Cloud...'
-                      : 'Live Cloud Connected'}
+                {pendingSyncCount > 0 ? (
+                  <div
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border bg-amber-500/25 border-amber-300/85 text-amber-50 text-[10px] font-extrabold whitespace-nowrap shadow-2xs transition-colors"
+                    title="Ada perubahan lokal tersimpan di serbu21_pending_sync_queue yang menunggu pengiriman ke Firestore"
+                  >
+                    {isManualSyncing || cloudConnectionState === 'syncing' ? (
+                      <RefreshCw className="w-3 h-3 text-amber-200 animate-spin shrink-0" />
+                    ) : (
+                      <CloudOff className="w-3 h-3 text-amber-200 shrink-0" />
+                    )}
+                    <span>{pendingSyncCount} Perubahan Lokal Menunggu Cloud</span>
+                    {!isReadOnlyRole(activeUser.role) && (
+                      <button
+                        type="button"
+                        disabled={isManualSyncing}
+                        onClick={() => void handleManualSyncNow()}
+                        className="ml-1 px-2 py-0.5 rounded-lg bg-yellow-300 hover:bg-yellow-200 active:scale-95 text-slate-950 font-black text-[9.5px] transition cursor-pointer disabled:opacity-60"
+                      >
+                        {isManualSyncing ? 'Mengirim...' : 'Kirim Sekarang'}
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border text-[10px] font-extrabold whitespace-nowrap shadow-2xs transition-colors ${
+                      cloudConnectionState === 'offline'
+                        ? 'bg-orange-950/70 border-orange-300/65 text-orange-100'
+                        : cloudConnectionState === 'syncing'
+                        ? 'bg-amber-950/60 border-amber-300/70 text-amber-100'
+                        : 'bg-emerald-950/50 border-emerald-300/55 text-emerald-100'
+                    }`}
+                    title="Status koneksi & sinkronisasi real-time Firebase Cloud Firestore"
+                  >
+                    {cloudConnectionState === 'offline' ? (
+                      <CloudOff className="w-3 h-3 text-orange-300 shrink-0" />
+                    ) : cloudConnectionState === 'syncing' ? (
+                      <RefreshCw className="w-3 h-3 text-amber-300 animate-spin shrink-0" />
+                    ) : (
+                      <Cloud className="w-3 h-3 text-emerald-300 shrink-0" />
+                    )}
+                    <span className="hidden md:inline">
+                      {cloudConnectionState === 'offline'
+                        ? 'Mode Lokal / Offline'
+                        : cloudConnectionState === 'syncing'
+                        ? 'Menyimpan ke Cloud...'
+                        : 'Live Cloud Connected'}
+                    </span>
+                    <span className="md:hidden">
+                      {cloudConnectionState === 'offline'
+                        ? 'Mode Lokal'
+                        : cloudConnectionState === 'syncing'
+                        ? 'Menyimpan...'
+                        : 'Live Cloud'}
+                    </span>
                   </span>
-                  <span className="md:hidden">
-                    {cloudConnectionState === 'offline'
-                      ? 'Mode Lokal'
-                      : cloudConnectionState === 'syncing'
-                      ? 'Menyimpan...'
-                      : 'Live Cloud'}
-                  </span>
-                </span>
+                )}
                 <PWAInstallButton variant="header" />
                 <button
                   type="button"

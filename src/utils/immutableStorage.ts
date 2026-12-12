@@ -17,6 +17,7 @@ import {
   markFirestoreQuotaPaused,
   notifyCloudSyncState,
   resolveTenantNpsn,
+  withFirestoreWriteTimeout,
 } from './firebase';
 
 export const SERBU21_LOCAL_PREFIX = 'serbu21_data_';
@@ -223,12 +224,32 @@ export function compactPayloadForFirestoreBundle<T>(payload: T): T {
   return stripLargeDataUrls(clean) as T;
 }
 
+export const isDeletingRef = { current: false };
+export const hasPendingLocalChangesRef = { current: false };
+
+export function isCurrentlyDeleting(): boolean {
+  return isDeletingRef.current;
+}
+
+export function setCurrentlyDeleting(value: boolean): void {
+  isDeletingRef.current = value;
+}
+
+export function hasPendingLocalChanges(): boolean {
+  return hasPendingLocalChangesRef.current;
+}
+
+export function setPendingLocalChanges(value: boolean): void {
+  hasPendingLocalChangesRef.current = value;
+}
+
 export async function safeWriteBundledDoc(params: {
   bundleId: string;
   payload: Record<string, any>;
   guardNonEmptyTarget?: unknown;
   npsn?: string | null;
   merge?: boolean;
+  allowEmptyWrite?: boolean;
 }): Promise<{ ok: boolean; blockedEmpty?: boolean; queued?: boolean }> {
   if (isCurrentSessionReadOnly()) {
     return { ok: false };
@@ -236,6 +257,7 @@ export async function safeWriteBundledDoc(params: {
   guardReadOnlyFirestore(`Simpan Bundled Cloud (${params.bundleId})`);
 
   if (
+    !params.allowEmptyWrite &&
     params.guardNonEmptyTarget !== undefined &&
     isEmptyCorePayload(params.guardNonEmptyTarget)
   ) {
@@ -266,18 +288,22 @@ export async function safeWriteBundledDoc(params: {
 
   notifyCloudSyncState('syncing');
   try {
-    await setDoc(
-      doc(db, 'schools', tenant, 'bundled', params.bundleId),
-      {
-        ...safeData,
-        serverTime: serverTimestamp(),
-      },
-      { merge: params.merge !== false }
+    await withFirestoreWriteTimeout(
+      setDoc(
+        doc(db, 'schools', tenant, 'bundled', params.bundleId),
+        {
+          ...safeData,
+          serverTime: serverTimestamp(),
+        },
+        { merge: params.merge !== false }
+      ),
+      `bundled/${params.bundleId}`,
+      6000
     );
     notifyCloudSyncState('connected');
     return { ok: true };
   } catch (err) {
-    if (isQuotaExhaustedError(err)) {
+    if (isQuotaExhaustedError(err) || isFirestoreQuotaPaused()) {
       markFirestoreQuotaPaused(err);
     } else {
       notifyCloudSyncState(
@@ -346,21 +372,25 @@ export async function safeDeleteBundledField(params: {
 
   notifyCloudSyncState('syncing');
   try {
-    await setDoc(
-      doc(db, 'schools', tenant, 'bundled', params.bundleId),
-      {
-        [params.rootField]: {
-          [safeKey]: deleteField(),
+    await withFirestoreWriteTimeout(
+      setDoc(
+        doc(db, 'schools', tenant, 'bundled', params.bundleId),
+        {
+          [params.rootField]: {
+            [safeKey]: deleteField(),
+          },
+          updatedAt: new Date().toISOString(),
+          serverTime: serverTimestamp(),
         },
-        updatedAt: new Date().toISOString(),
-        serverTime: serverTimestamp(),
-      },
-      { merge: true }
+        { merge: true }
+      ),
+      `delete-bundled/${params.bundleId}`,
+      6000
     );
     notifyCloudSyncState('connected');
     return true;
   } catch (err) {
-    if (isQuotaExhaustedError(err)) {
+    if (isQuotaExhaustedError(err) || isFirestoreQuotaPaused()) {
       markFirestoreQuotaPaused(err);
     } else {
       notifyCloudSyncState('offline');
@@ -396,6 +426,10 @@ export function subscribeToBundledDoc<T = Record<string, any>>(params: {
     return onSnapshot(
       doc(db, 'schools', tenant, 'bundled', params.bundleId),
       (snap) => {
+        if (isDeletingRef.current || hasPendingLocalChangesRef.current) {
+          // Abaikan snapshot server sementara selama aksi hapus lokal atau perubahan lokal berlangsung
+          return;
+        }
         if (snap.exists()) {
           params.onData(snap.data() as T, { fromCache: Boolean(snap.metadata?.fromCache) });
         }

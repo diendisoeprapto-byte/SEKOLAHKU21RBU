@@ -40,6 +40,7 @@ import { getCatatanWaliOtomatisByRank } from './CatatanWaliTab';
 import {
   formatNipLabel,
   formatSignatureNipLabel,
+  formatWaliKelasLabel,
   resolveKepalaSekolah,
   resolveWaliKelas,
 } from '../../utils/teacherSync';
@@ -1261,7 +1262,7 @@ export const ERaporTab: React.FC<Props> = ({
                       <div className="text-[10pt] leading-tight">Jakarta, {effectivePrintDate}</div>
                       <div className="text-[10pt] leading-tight">Kepala Sekolah,</div>
                       <div style={{ height: paperSize === 'F4' ? '26mm' : '22mm' }} />
-                      <div className="font-bold underline text-[10pt] leading-tight">
+                      <div className="font-bold text-[10pt] leading-tight underline decoration-[1.5px] underline-offset-[3px] mb-0.5">
                         {kepsek.nama || 'Darti Isyanti, M.Pd'}
                       </div>
                       <div className="text-[9.5pt] leading-tight font-normal">
@@ -1316,7 +1317,7 @@ export const ERaporTab: React.FC<Props> = ({
                               <div>.................., ....................</div>
                               <div>Kepala Sekolah,</div>
                               <div className="h-12" />
-                              <div className="font-bold underline">{kepsek.nama || 'Darti Isyanti, M.Pd'}</div>
+                              <div className="font-bold underline underline-offset-2 mb-0.5">{kepsek.nama || 'Darti Isyanti, M.Pd'}</div>
                               <div className="font-mono text-[9.5px] mb-3">
                                 {formatNipLabel(kepsek.status || 'PNS', kepsek.nip || '197710102017082001')}
                               </div>
@@ -1652,30 +1653,36 @@ export const ERaporTab: React.FC<Props> = ({
 
                 {/* Signatures — 2 Tingkat (Tingkat Atas: Orang Tua & Wali Kelas; Tingkat Bawah Terpusat: Kepala Sekolah) */}
                 <div className="pt-2 print-avoid-break">
-                  {/* Tingkat Atas: 2 Kolom Sejajar Kiri & Kanan */}
-                  <div className="grid grid-cols-2 gap-8 text-center text-xs">
-                    <div>
-                      <div className="text-[10pt] mb-1 opacity-0 select-none">Jakarta, {effectivePrintDate}</div>
-                      <p className="text-[10pt] leading-tight text-slate-800">
-                        Mengetahui,
-                        <br />
-                        Orang Tua/Wali,
-                      </p>
+                  {/* Tingkat Atas: 2 Kolom Sejajar Kiri (Orang Tua/Wali) & Kanan (Wali Kelas) */}
+                  <div className="grid grid-cols-2 gap-8 text-center text-xs items-start">
+                    <div className="flex flex-col items-center">
+                      <div className="text-[10pt] leading-tight text-slate-800">Mengetahui,</div>
+                      <div className="text-[10pt] leading-tight text-slate-800">Orang Tua/Wali,</div>
                       <div style={{ height: paperSize === 'F4' ? '24mm' : '20mm' }} />
-                      <div className="sig-name-line w-44 mx-auto" />
-                      <p className="text-[9.5pt] text-slate-600">(Nama Terang Orang Tua/Wali)</p>
+                      <div className="min-h-[18px] flex items-end justify-center mb-1">
+                        <span className="block w-44 border-b-[1.5px] border-slate-900" />
+                      </div>
+                      <p className="text-[9.5pt] text-slate-600 leading-tight min-h-[15px]">
+                        (Nama Terang Orang Tua/Wali)
+                      </p>
                     </div>
 
-                    <div>
-                      <div className="text-[10pt] mb-1 text-slate-800 leading-tight">
+                    <div className="flex flex-col items-center">
+                      <div className="text-[10pt] leading-tight text-slate-800">
                         Jakarta, {effectivePrintDate}
                       </div>
-                      <p className="text-[10pt] leading-tight text-slate-800">
-                        Wali Kelas {bundle.student.kelas || activeClass},
-                      </p>
+                      <div className="text-[10pt] leading-tight text-slate-800">
+                        {formatWaliKelasLabel(bundle.student.kelas || activeClass)},
+                      </div>
                       <div style={{ height: paperSize === 'F4' ? '24mm' : '20mm' }} />
-                      <div className="sig-name-line w-48 mx-auto font-bold underline text-[10pt] leading-tight text-slate-900 min-h-[16px]">
-                        {bundleWaliNama || '\u00A0'}
+                      <div className="min-h-[18px] flex items-end justify-center mb-1">
+                        {bundleWaliNama ? (
+                          <span className="font-bold text-[10pt] leading-tight text-slate-900 underline decoration-[1.5px] underline-offset-[3px]">
+                            {bundleWaliNama}
+                          </span>
+                        ) : (
+                          <span className="block w-44 border-b-[1.5px] border-slate-900" />
+                        )}
                       </div>
                       <p className="text-[9.5pt] text-slate-600 leading-tight min-h-[15px]">
                         {bundleWaliNip || '\u00A0'}
@@ -1696,7 +1703,7 @@ export const ERaporTab: React.FC<Props> = ({
                     <div className="text-[10pt] leading-tight text-slate-800">Mengetahui,</div>
                     <div className="text-[10pt] leading-tight text-slate-800">Kepala Sekolah,</div>
                     <div style={{ height: paperSize === 'F4' ? '24mm' : '20mm' }} />
-                    <div className="sig-name-line font-bold underline text-[10pt] leading-tight text-slate-900">
+                    <div className="mb-1 font-bold text-[10pt] leading-tight text-slate-900 underline decoration-[1.5px] underline-offset-[3px]">
                       {kepsek.nama || 'Darti Isyanti, M.Pd'}
                     </div>
                     <div className="text-[9.5pt] text-slate-600 leading-tight font-normal">

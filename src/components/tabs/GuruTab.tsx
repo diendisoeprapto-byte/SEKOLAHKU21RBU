@@ -28,10 +28,10 @@ import {
   parseImportTeachersXLSX,
   generateAccountUsername,
 } from '../../utils/excel';
-import { MAX_TEACHERS, saveTeachersToFirestoreBatch } from '../../utils/teacherFirestore';
+import { MAX_TEACHERS, saveTeachersToFirestoreBatch, deleteTeacherPermanently } from '../../utils/teacherFirestore';
 import { saveStudentsToFirestoreBatch } from '../../utils/studentFirestore';
 import { CLASSES_LIST, getStoredAdminPassword, getStoredStudents } from '../../utils/storage';
-import { db, notifyCloudSyncState } from '../../utils/firebase';
+import { db, isFirestoreQuotaPaused, isQuotaExhaustedError, markFirestoreQuotaPaused, notifyCloudSyncState } from '../../utils/firebase';
 import {
   extractImageFilesFromClipboard,
   extractImageFilesFromDataTransfer,
@@ -56,6 +56,7 @@ import { DEFAULT_SCHOOL_PROFILE } from '../../data/defaultData';
 import {
   IMMUTABLE_BUNDLE_IDS,
   IMMUTABLE_LOCAL_KEYS,
+  isDeletingRef,
   safeWriteBundledDoc,
   sanitizeBundleSegment,
   writeImmutableLocalJson,
@@ -194,6 +195,7 @@ interface Props {
   teachers: Teacher[];
   profile?: SchoolProfile;
   onSaveTeachers: (teachers: Teacher[]) => void;
+  onDeleteTeacher?: (teacherId: string) => Promise<boolean> | void;
   showToast: (msg: string, type?: 'success' | 'error') => void;
   onOpenZoom: (url: string, title: string) => void;
 }
@@ -202,6 +204,7 @@ export const GuruTab: React.FC<Props> = ({
   teachers,
   profile,
   onSaveTeachers,
+  onDeleteTeacher,
   showToast,
   onOpenZoom,
 }) => {
@@ -226,6 +229,7 @@ export const GuruTab: React.FC<Props> = ({
   const [password, setPassword] = useState('123');
   const [fotoUrl, setFotoUrl] = useState('https://images.unsplash.com/photo-1544005313-94ddf0286df2?w=150');
   const [deletingTeacher, setDeletingTeacher] = useState<Teacher | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
   const [isDraggingPhoto, setIsDraggingPhoto] = useState(false);
   const [isSyncingAccounts, setIsSyncingAccounts] = useState(false);
   const [isExportingDukPdf, setIsExportingDukPdf] = useState(false);
@@ -234,6 +238,11 @@ export const GuruTab: React.FC<Props> = ({
 
   const handleSyncAccountsToCloud = async () => {
     if (isSyncingAccounts) return;
+    if (isFirestoreQuotaPaused()) {
+      notifyCloudSyncState('offline');
+      showToast('Kuota tulis harian Firestore sedang habis. Sinkronisasi cloud dijeda sementara.', 'error');
+      return;
+    }
     setIsSyncingAccounts(true);
     notifyCloudSyncState('syncing');
     try {
@@ -306,6 +315,7 @@ export const GuruTab: React.FC<Props> = ({
         'success'
       );
     } catch (err: any) {
+      if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
       notifyCloudSyncState('offline');
       showToast(`Gagal sinkronisasi akun ke Cloud: ${err?.message || 'Periksa koneksi internet'}`, 'error');
     } finally {
@@ -511,14 +521,47 @@ export const GuruTab: React.FC<Props> = ({
     handleReset();
   };
 
-  const handleConfirmDelete = () => {
-    if (!deletingTeacher) return;
-    onSaveTeachers(teachers.filter((t) => t.id !== deletingTeacher.id));
-    showToast(`${deletingTeacher.nama} berhasil dihapus`, 'success');
-    if (editId === deletingTeacher.id) {
-      handleReset();
+  const handleConfirmDelete = async () => {
+    if (!deletingTeacher || isDeleting) return;
+    const target = deletingTeacher;
+    setIsDeleting(true);
+    isDeletingRef.current = true;
+    try {
+      if (onDeleteTeacher) {
+        const ok = await onDeleteTeacher(target.id);
+        if (ok) {
+          showToast('Data guru dan akun berhasil dihapus dari Cloud!', 'success');
+        } else {
+          const res = await deleteTeacherPermanently(target.id, teachers, effectiveProfile.npsn);
+          if (res.success) {
+            onSaveTeachers(res.updatedTeachers);
+            showToast('Data guru dan akun berhasil dihapus dari Cloud!', 'success');
+          } else {
+            onSaveTeachers(teachers.filter((t) => t.id !== target.id));
+            showToast(`${target.nama} berhasil dihapus`, 'success');
+          }
+        }
+      } else {
+        const res = await deleteTeacherPermanently(target.id, teachers, effectiveProfile.npsn);
+        if (res.success) {
+          onSaveTeachers(res.updatedTeachers);
+          showToast('Data guru dan akun berhasil dihapus dari Cloud!', 'success');
+        } else {
+          onSaveTeachers(teachers.filter((t) => t.id !== target.id));
+          showToast(`${target.nama} berhasil dihapus`, 'success');
+        }
+      }
+      if (editId === target.id) {
+        handleReset();
+      }
+      setDeletingTeacher(null);
+    } catch (err: any) {
+      console.error('Error saat menghapus data guru:', err);
+      showToast(`Gagal menghapus data guru: ${err?.message || 'Kendala jaringan'}`, 'error');
+    } finally {
+      isDeletingRef.current = false;
+      setIsDeleting(false);
     }
-    setDeletingTeacher(null);
   };
 
   const pendidikTeachersCount = useMemo(
@@ -1692,16 +1735,18 @@ export const GuruTab: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={() => setDeletingTeacher(null)}
-                className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold cursor-pointer"
+                disabled={isDeleting}
+                className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold cursor-pointer disabled:opacity-50"
               >
                 Batal
               </button>
               <button
                 type="button"
                 onClick={handleConfirmDelete}
-                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold cursor-pointer"
+                disabled={isDeleting}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
               >
-                Ya, Hapus
+                {isDeleting ? 'Menghapus...' : 'Ya, Hapus'}
               </button>
             </div>
           </div>

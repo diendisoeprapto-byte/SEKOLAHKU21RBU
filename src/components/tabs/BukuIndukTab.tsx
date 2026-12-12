@@ -1241,7 +1241,7 @@ export const BukuIndukTab: React.FC<Props> = ({
               <div>Mengetahui,</div>
               <div>Kepala {profile.name || 'SDN Rawa Badak Utara 21'}</div>
               <div className="h-16" />
-              <div className="font-bold underline">{kepsek.nama || 'Darti Isyanti, M.Pd'}</div>
+              <div className="font-bold">{kepsek.nama || 'Darti Isyanti, M.Pd'}</div>
               <div>{formatNipLabel(kepsek.status || 'PNS', kepsek.nip || '197710102017082001')}</div>
             </div>
           </div>

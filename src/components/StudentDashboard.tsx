@@ -38,7 +38,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { collection, addDoc, doc, setDoc, getDoc, onSnapshot, serverTimestamp } from 'firebase/firestore';
-import { db } from '../utils/firebase';
+import { db, isFirestoreQuotaPaused, isQuotaExhaustedError, markFirestoreQuotaPaused } from '../utils/firebase';
 import { sanitizeInput } from '../utils/sanitize';
 import {
   ActiveUser,
@@ -910,22 +910,26 @@ export const StudentDashboard: React.FC<Props> = ({
     };
 
     try {
-      if (existingDocForDate?.id) {
-        await setDoc(
-          doc(db, 'laporan_kebiasaan', existingDocForDate.id),
-          {
+      if (!isFirestoreQuotaPaused()) {
+        if (existingDocForDate?.id) {
+          await setDoc(
+            doc(db, 'laporan_kebiasaan', existingDocForDate.id),
+            {
+              ...newReport,
+              timestamp: serverTimestamp(),
+            },
+            { merge: true }
+          );
+          newReport.id = existingDocForDate.id;
+        } else {
+          const docRef = await addDoc(collection(db, 'laporan_kebiasaan'), {
             ...newReport,
             timestamp: serverTimestamp(),
-          },
-          { merge: true }
-        );
-        newReport.id = existingDocForDate.id;
+          });
+          newReport.id = docRef.id;
+        }
       } else {
-        const docRef = await addDoc(collection(db, 'laporan_kebiasaan'), {
-          ...newReport,
-          timestamp: serverTimestamp(),
-        });
-        newReport.id = docRef.id;
+        newReport.id = existingDocForDate?.id || `local_${targetDate}_${targetStudentId}`;
       }
 
       persistLocal(newReport);
@@ -936,10 +940,15 @@ export const StudentDashboard: React.FC<Props> = ({
         setKebiasaanSuccessModal(true);
       }
       showToast(
-        `Progres 7 Kebiasaan tersimpan (${completedCount}/7 kebiasaan)!`,
+        isFirestoreQuotaPaused()
+          ? `Progres 7 Kebiasaan tersimpan di perangkat (${completedCount}/7 kebiasaan)!`
+          : `Progres 7 Kebiasaan tersimpan (${completedCount}/7 kebiasaan)!`,
         'success'
       );
     } catch (err: any) {
+      if (isQuotaExhaustedError(err)) {
+        markFirestoreQuotaPaused(err);
+      }
       console.warn('Submit Firestore warning (saved locally):', err);
       newReport.id = `local_${targetDate}_${targetStudentId}`;
       persistLocal(newReport);

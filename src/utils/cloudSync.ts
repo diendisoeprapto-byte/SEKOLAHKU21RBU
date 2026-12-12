@@ -16,6 +16,7 @@ import {
   markFirestoreQuotaPaused,
   notifyCloudSyncState,
   tenantDoc,
+  withFirestoreWriteTimeout,
 } from './firebase';
 import {
   SchoolProfile,
@@ -214,13 +215,19 @@ const SESSION_ONLY_KEYS = new Set([
   'sekolahku_teachers_seeded',
   'sekolahku_attendance_seeded',
   'sekolahku_tka_questions_seeded',
+  'sekolahku_tka_submissions_seeded',
   'sekolahku_cbt_exams_seeded',
   'sekolahku_separated_exams_synced_v1',
+  'serbu21_firestore_quota_paused_until',
+  'serbu21_pending_sync_queue',
+  'serbu21_synced_session_sig_v1',
+  'serbu21_app_version',
+  'serbu21_auto_recalc_sig_v1',
 ]);
 
 function isPersistentAppStorageKey(key: string | null | undefined): key is string {
   if (!key) return false;
-  if (SESSION_ONLY_KEYS.has(key) || key.endsWith('_in_idb')) return false;
+  if (SESSION_ONLY_KEYS.has(key) || key.endsWith('_in_idb') || key.endsWith('_seeded')) return false;
   return key.startsWith('serbu21_data_') || key.startsWith('sekolahku_');
 }
 
@@ -255,26 +262,43 @@ async function writeChunkedJsonDocs(
   revision?: number | string
 ): Promise<number> {
   guardReadOnlyFirestore('Tulis Chunk Data Cloud');
+  if (isFirestoreQuotaPaused()) {
+    throw new Error('quota-paused');
+  }
   const jsonStr = JSON.stringify(dataObj || {});
   const totalChunks = Math.max(1, Math.ceil(jsonStr.length / CHUNK_CHAR_LIMIT));
   const chunkRevision = String(revision ?? Date.now());
   const nowIso = new Date().toISOString();
   const MAX_CHUNKS_PER_BATCH = 3; // 3 * 250k chars ~= 750KB, aman di bawah batas request Firestore
 
-  for (let start = 0; start < totalChunks; start += MAX_CHUNKS_PER_BATCH) {
-    const batch = writeBatch(db);
-    const end = Math.min(totalChunks, start + MAX_CHUNKS_PER_BATCH);
-    for (let i = start; i < end; i++) {
-      const slice = jsonStr.slice(i * CHUNK_CHAR_LIMIT, (i + 1) * CHUNK_CHAR_LIMIT);
-      batch.set(tenantDoc(collectionName, `${prefix}_${i}`), {
-        index: i,
-        totalChunks,
-        revision: chunkRevision,
-        data: slice,
-        updatedAt: nowIso,
-      });
+  try {
+    for (let start = 0; start < totalChunks; start += MAX_CHUNKS_PER_BATCH) {
+      if (isFirestoreQuotaPaused()) {
+        throw new Error('quota-paused');
+      }
+      const batch = writeBatch(db);
+      const end = Math.min(totalChunks, start + MAX_CHUNKS_PER_BATCH);
+      for (let i = start; i < end; i++) {
+        const slice = jsonStr.slice(i * CHUNK_CHAR_LIMIT, (i + 1) * CHUNK_CHAR_LIMIT);
+        batch.set(tenantDoc(collectionName, `${prefix}_${i}`), {
+          index: i,
+          totalChunks,
+          revision: chunkRevision,
+          data: slice,
+          updatedAt: nowIso,
+        });
+      }
+      await withFirestoreWriteTimeout(
+        batch.commit(),
+        `chunked-write:${collectionName}/${prefix}`,
+        8000
+      );
     }
-    await batch.commit();
+  } catch (err) {
+    if (isQuotaExhaustedError(err) || isFirestoreQuotaPaused()) {
+      markFirestoreQuotaPaused(err);
+    }
+    throw err;
   }
 
   return totalChunks;
@@ -869,17 +893,21 @@ export async function pushAllDataToCloud(
     safeSetLocalStorage(LAST_PUSHED_VERSION_KEY, String(nextVersion));
     notifyCloudSyncState('syncing');
 
-    await setDoc(
-      docRef,
-      {
-        ...safeBody,
-        students: deleteField(),
-        teachers: deleteField(),
-        attendance: deleteField(),
-        localStorageSnapshot: deleteField(),
-        serverTime: serverTimestamp(),
-      },
-      { merge: true }
+    await withFirestoreWriteTimeout(
+      setDoc(
+        docRef,
+        {
+          ...safeBody,
+          students: deleteField(),
+          teachers: deleteField(),
+          attendance: deleteField(),
+          localStorageSnapshot: deleteField(),
+          serverTime: serverTimestamp(),
+        },
+        { merge: true }
+      ),
+      'pushAllDataToCloud',
+      7000
     );
     if (fragmentKeys) {
       lastPushFragmentHashes.set(fragmentKeys, fragmentHash);
@@ -888,7 +916,7 @@ export async function pushAllDataToCloud(
     notifyCloudSyncState('connected');
     return true;
   } catch (error) {
-    if (isQuotaExhaustedError(error)) {
+    if (isQuotaExhaustedError(error) || isFirestoreQuotaPaused()) {
       markFirestoreQuotaPaused(error);
     } else {
       notifyCloudSyncState('offline');
@@ -1046,7 +1074,7 @@ async function writeCloudBackupDocs(
  */
 async function pushSnapshotAndPrimaryDocs(
   username: string,
-  options?: { restoreVersion?: number; force?: boolean }
+  options?: { restoreVersion?: number; force?: boolean; skipSnapshotChunks?: boolean }
 ): Promise<number> {
   guardReadOnlyFirestore('Sinkronisasi Snapshot Cloud');
   if (isFirestoreQuotaPaused()) return 0;
@@ -1086,7 +1114,6 @@ async function pushSnapshotAndPrimaryDocs(
     const tkaAcakSoal = localStorage.getItem('sekolahku_tka_acak_soal') === 'true';
     const tkaAcakJawaban = localStorage.getItem('sekolahku_tka_acak_jawaban') === 'true';
 
-    const slimSnapshot = collectPersistentLocalBackup({ excludeLargeCollections: true });
     // Empty-Payload Write-Guard pada metadata inti
     const coreDraft: Record<string, any> = {
       profile,
@@ -1110,8 +1137,14 @@ async function pushSnapshotAndPrimaryDocs(
 
     const primaryStableCore = buildSizeSafePrimaryPayload(coreDraft);
 
+    const slimSnapshot = options?.skipSnapshotChunks
+      ? null
+      : collectPersistentLocalBackup({ excludeLargeCollections: true });
+
     const contentHash = computeStableHash(
-      `${JSON.stringify(slimSnapshot)}||${JSON.stringify(primaryStableCore)}`
+      slimSnapshot
+        ? `${JSON.stringify(slimSnapshot)}||${JSON.stringify(primaryStableCore)}`
+        : `light||${JSON.stringify(primaryStableCore)}`
     );
     const prevHash = localStorage.getItem(LAST_SNAPSHOT_HASH_KEY) || '';
     const prevRev = Number(localStorage.getItem(LAST_SNAPSHOT_REV_KEY) || 0);
@@ -1127,34 +1160,42 @@ async function pushSnapshotAndPrimaryDocs(
     }
 
     notifyCloudSyncState('syncing');
-    const snapshotChunkCount = await writeChunkedJsonDocs(
-      PRIMARY_DOC_PATH,
-      SNAPSHOT_CHUNK_PREFIX,
-      slimSnapshot,
-      revision
-    );
+    const snapshotChunkCount =
+      slimSnapshot && !options?.skipSnapshotChunks
+        ? await writeChunkedJsonDocs(
+            PRIMARY_DOC_PATH,
+            SNAPSHOT_CHUNK_PREFIX,
+            slimSnapshot,
+            revision
+          )
+        : 0;
 
     const primaryPayload = buildSizeSafePrimaryPayload({
       ...primaryStableCore,
-      snapshotChunkCount,
-      snapshotRevision: revision,
+      ...(snapshotChunkCount > 0
+        ? { snapshotChunkCount, snapshotRevision: revision }
+        : {}),
       ...(options?.restoreVersion ? { restoreVersion: options.restoreVersion } : {}),
       version: revision,
       lastUpdated: new Date().toISOString(),
       updatedBy: username,
     });
 
-    await setDoc(
-      tenantDoc(PRIMARY_DOC_PATH, PRIMARY_DOC_ID),
-      {
-        ...primaryPayload,
-        students: deleteField(),
-        teachers: deleteField(),
-        attendance: deleteField(),
-        localStorageSnapshot: deleteField(),
-        serverTime: serverTimestamp(),
-      },
-      { merge: true }
+    await withFirestoreWriteTimeout(
+      setDoc(
+        tenantDoc(PRIMARY_DOC_PATH, PRIMARY_DOC_ID),
+        {
+          ...primaryPayload,
+          students: deleteField(),
+          teachers: deleteField(),
+          attendance: deleteField(),
+          localStorageSnapshot: deleteField(),
+          serverTime: serverTimestamp(),
+        },
+        { merge: true }
+      ),
+      'pushSnapshotAndPrimaryDocs',
+      7000
     );
 
     safeSetLocalStorage(LAST_SNAPSHOT_HASH_KEY, contentHash);
@@ -1192,8 +1233,8 @@ export async function syncAllLocalToCloud(username: string = 'admin'): Promise<b
 let moduleSyncTimer: ReturnType<typeof setTimeout> | null = null;
 
 /**
- * Menjadwalkan sinkronisasi real-time otomatis (debounced) setiap kali ada perubahan data modul lokal
- * seperti Penilaian, CBT, TKA, Catatan Wali, Kurikulum, Ekskul, dsb.
+ * Menjadwalkan sinkronisasi real-time otomatis (debounced & hemat kuota) untuk metadata modul ringan.
+ * Tidak menulis ulang chunk snapshot penuh agar kuota tulis Firestore tidak cepat habis.
  */
 export function scheduleRealtimeModuleSync(username?: string) {
   if (isCurrentSessionReadOnly() || isFirestoreQuotaPaused()) return;
@@ -1213,14 +1254,14 @@ export function scheduleRealtimeModuleSync(username?: string) {
             return 'admin';
           }
         })();
-      await pushSnapshotAndPrimaryDocs(actor);
+      await pushSnapshotAndPrimaryDocs(actor, { skipSnapshotChunks: true });
     } catch (err) {
       if (isQuotaExhaustedError(err)) {
         markFirestoreQuotaPaused(err);
       }
       console.warn('Auto module realtime sync warning:', err);
     }
-  }, 5000);
+  }, 12000);
 }
 
 export interface RestoreCloudResult {

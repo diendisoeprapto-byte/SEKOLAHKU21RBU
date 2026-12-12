@@ -4,6 +4,7 @@ import { SchoolProfile, Student, Teacher } from '../../types';
 import {
   formatNipLabel,
   formatSignatureNipLabel,
+  formatWaliKelasLabel,
   resolveKepalaSekolah,
   resolveWaliKelas,
 } from '../../utils/teacherSync';
@@ -189,34 +190,55 @@ export const RaporKokurikulerTab: React.FC<Props> = ({
 
           {/* Signatures */}
           <div className="pt-4 border-t border-slate-300">
-            <div className="grid grid-cols-3 gap-4 text-center text-xs">
-              <div>
-                <p className="font-medium text-slate-700">Orang Tua / Wali</p>
+            <div className="grid grid-cols-3 gap-4 text-center text-xs items-start">
+              <div className="flex flex-col items-center">
+                <p className="font-medium text-slate-700 leading-tight">
+                  Mengetahui,
+                  <br />
+                  Orang Tua / Wali,
+                </p>
                 <div style={{ height: '4cm' }} />
-                <div className="sig-name-line w-40 mx-auto"></div>
-                <p className="text-[10px] text-slate-500">(Nama Orang Tua)</p>
+                <div className="min-h-[18px] flex items-end justify-center mb-1">
+                  <span className="block w-40 border-b-[1.5px] border-slate-900" />
+                </div>
+                <p className="text-[10px] text-slate-500 leading-tight min-h-[15px]">(Nama Orang Tua)</p>
               </div>
 
-              <div>
-                <p className="font-medium text-slate-700">Mengetahui,<br />Kepala Sekolah</p>
+              <div className="flex flex-col items-center">
+                <p className="font-medium text-slate-700 leading-tight">
+                  Mengetahui,
+                  <br />
+                  Kepala Sekolah,
+                </p>
                 <div style={{ height: '4cm' }} />
-                <div className="sig-name-line w-44 mx-auto font-black text-slate-900">
-                  {kepsek.nama}
+                <div className="min-h-[18px] flex items-end justify-center mb-1">
+                  <span className="font-black text-slate-900 leading-tight underline decoration-[1.5px] underline-offset-[3px]">
+                    {kepsek.nama}
+                  </span>
                 </div>
-                <p className="text-[10px] font-mono text-slate-600">
+                <p className="text-[10px] font-mono text-slate-600 leading-tight min-h-[15px]">
                   {formatNipLabel(kepsek.status, kepsek.nip)}
                 </p>
               </div>
 
-              <div>
-                <div className="text-xs mb-1 text-slate-800">Jakarta, {formattedDate}</div>
-                <p className="font-medium text-slate-700">Mengetahui,<br />Wali Kelas</p>
+              <div className="flex flex-col items-center">
+                <p className="font-medium text-slate-700 leading-tight">
+                  Jakarta, {formattedDate}
+                  <br />
+                  {formatWaliKelasLabel(activeClass)},
+                </p>
                 <div style={{ height: '4cm' }} />
-                <div className="sig-name-line w-44 mx-auto font-black text-slate-900">
-                  {wali?.nama || ''}
+                <div className="min-h-[18px] flex items-end justify-center mb-1">
+                  {wali?.nama ? (
+                    <span className="font-black text-slate-900 leading-tight underline decoration-[1.5px] underline-offset-[3px]">
+                      {wali.nama}
+                    </span>
+                  ) : (
+                    <span className="block w-40 border-b-[1.5px] border-slate-900" />
+                  )}
                 </div>
-                <p className="text-[10px] font-mono text-slate-600 min-h-[15px]">
-                  {wali ? formatSignatureNipLabel(wali.statusPegawai, wali.nip) : ''}
+                <p className="text-[10px] font-mono text-slate-600 leading-tight min-h-[15px]">
+                  {wali ? formatSignatureNipLabel(wali.statusPegawai, wali.nip) : '\u00A0'}
                 </p>
               </div>
             </div>

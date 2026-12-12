@@ -25,7 +25,7 @@ import {
   MessageCircle,
 } from 'lucide-react';
 import { collection, doc, getDocs, writeBatch } from 'firebase/firestore';
-import { db, guardReadOnlyFirestore } from '../../utils/firebase';
+import { db, guardReadOnlyFirestore, isFirestoreQuotaPaused, isQuotaExhaustedError, markFirestoreQuotaPaused } from '../../utils/firebase';
 import { Student, SchoolProfile, ReligionType, KEBUTUHAN_KHUSUS_OPTIONS, isSiswaInklusi } from '../../types';
 import { VerifikasiInklusiTab } from './VerifikasiInklusiTab';
 import { MAPEL_LIST } from '../../data/defaultData';
@@ -684,6 +684,10 @@ export const SiswaTab: React.FC<Props> = ({
       showToast('Pilih minimal 1 siswa Kelas 6 untuk diluluskan.', 'error');
       return;
     }
+    if (isFirestoreQuotaPaused()) {
+      showToast('Kuota tulis harian Firestore sedang habis. Proses kelulusan ke Cloud dijeda sementara.', 'error');
+      return;
+    }
 
     setIsGraduating(true);
     try {
@@ -811,6 +815,7 @@ export const SiswaTab: React.FC<Props> = ({
         'success'
       );
     } catch (err) {
+      if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
       console.error('Gagal meluluskan siswa Kelas 6:', err);
       showToast('Gagal memproses kelulusan siswa Kelas 6 ke Firebase Firestore.', 'error');
     } finally {

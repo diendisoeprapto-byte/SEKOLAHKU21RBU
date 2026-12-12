@@ -97,7 +97,7 @@ import {
 } from '../../utils/storage';
 import { getGradeNumberFromClass } from '../../data/classCurriculumData';
 import { getLocalTodayStr } from '../../utils/dateUtils';
-import { formatNipLabel, resolveKepalaSekolah, resolveWaliKelas } from '../../utils/teacherSync';
+import { formatNipLabel, formatWaliKelasLabel, resolveKepalaSekolah, resolveWaliKelas } from '../../utils/teacherSync';
 import { isCurrentSessionReadOnly } from '../../utils/firebase';
 import { pushAllDataToCloud } from '../../utils/cloudSync';
 import { saveCbtExamToFirestore, saveCbtExamsBatchToFirestore } from '../../utils/cbtFirestore';
@@ -4064,8 +4064,8 @@ export const CBTTab: React.FC<Props> = ({
             kepsekNipLabel: formatNipLabel(kepsekCbt.status, kepsekCbt.nip),
             waliKelasLabel:
               reportClassFilter !== 'all'
-                ? `Wali Kelas ${reportClassFilter}`
-                : `Wali Kelas / Guru ${activeClass}`,
+                ? formatWaliKelasLabel(reportClassFilter)
+                : formatWaliKelasLabel(activeClass, 'Wali Kelas / Guru'),
             waliNama: waliCbt?.nama || activeUser.name || 'Guru Mata Pelajaran',
             waliNipLabel: formatNipLabel(waliCbt?.statusPegawai, waliCbt?.nip),
           });
@@ -4113,7 +4113,7 @@ export const CBTTab: React.FC<Props> = ({
             const waliRow = resolveWaliKelas(teachers, row.kelas);
             await exportIndividualCbtReportToPdf(toCbtExportRecord(row), {
               ...buildCbtExportOptions(),
-              waliKelasLabel: `Wali Kelas ${row.kelas}`,
+              waliKelasLabel: formatWaliKelasLabel(row.kelas),
               waliNama: waliRow?.nama || activeUser.name || 'Guru Mata Pelajaran',
               waliNipLabel: formatNipLabel(waliRow?.statusPegawai, waliRow?.nip),
             });
@@ -4974,7 +4974,7 @@ export const CBTTab: React.FC<Props> = ({
                   <div>
                     <p className="font-medium text-slate-700">
                       Jakarta, {tanggalCetakCbt}<br />
-                      {reportClassFilter !== 'all' ? `Wali Kelas ${reportClassFilter}` : `Wali Kelas / Guru ${activeClass}`}
+                      {reportClassFilter !== 'all' ? formatWaliKelasLabel(reportClassFilter) : formatWaliKelasLabel(activeClass, 'Wali Kelas / Guru')}
                     </p>
                     <div style={{ height: '4cm' }} />
                     <p className="font-black text-slate-900 underline">
@@ -5128,7 +5128,7 @@ export const CBTTab: React.FC<Props> = ({
                 </div>
                 <div>
                   <p className="font-medium text-slate-700">
-                    Jakarta, {tglModal}<br />Wali Kelas {selectedCbtReportRow.kelas}
+                    Jakarta, {tglModal}<br />{formatWaliKelasLabel(selectedCbtReportRow.kelas)}
                   </p>
                   <div style={{ height: '4cm' }} />
                   <p className="font-black text-slate-900 underline">
@@ -5162,7 +5162,7 @@ export const CBTTab: React.FC<Props> = ({
                       filterSummary: `${selectedCbtReportRow.paket} • ${selectedCbtReportRow.mapel}`,
                       kepsekNama: kepsekModal.nama,
                       kepsekNipLabel: formatNipLabel(kepsekModal.status, kepsekModal.nip),
-                      waliKelasLabel: `Wali Kelas ${selectedCbtReportRow.kelas}`,
+                      waliKelasLabel: formatWaliKelasLabel(selectedCbtReportRow.kelas),
                       waliNama: waliModal?.nama || activeUser.name || 'Guru Mata Pelajaran',
                       waliNipLabel: formatNipLabel(waliModal?.statusPegawai, waliModal?.nip),
                     };
@@ -5203,7 +5203,7 @@ export const CBTTab: React.FC<Props> = ({
                       filterSummary: `${selectedCbtReportRow.paket} • ${selectedCbtReportRow.mapel}`,
                       kepsekNama: kepsekModal.nama,
                       kepsekNipLabel: formatNipLabel(kepsekModal.status, kepsekModal.nip),
-                      waliKelasLabel: `Wali Kelas ${selectedCbtReportRow.kelas}`,
+                      waliKelasLabel: formatWaliKelasLabel(selectedCbtReportRow.kelas),
                       waliNama: waliModal?.nama || activeUser.name || 'Guru Mata Pelajaran',
                       waliNipLabel: formatNipLabel(waliModal?.statusPegawai, waliModal?.nip),
                     };

@@ -45,7 +45,10 @@ import {
   formatFirestoreErrorSummary,
   guardReadOnlyFirestore,
   handleFirestoreError,
+  isFirestoreQuotaPaused,
+  isQuotaExhaustedError,
   logFirestoreError,
+  markFirestoreQuotaPaused,
   notifyCloudSyncState,
   OperationType,
   resolveTenantNpsn,
@@ -1297,6 +1300,10 @@ export const MediaAjarTab: React.FC<Props> = ({
 
     // 2. Kirim ke Cloud (koleksi + bundled/media_ajar) dengan indikator live sync
     const cloudPromise = (async () => {
+      if (isFirestoreQuotaPaused()) {
+        notifyCloudSyncState('offline');
+        return;
+      }
       notifyCloudSyncState('syncing');
       try {
         if (editingItem) {
@@ -1360,8 +1367,9 @@ export const MediaAjarTab: React.FC<Props> = ({
         }
         notifyCloudSyncState('connected');
       } catch (cloudErr) {
+        if (isQuotaExhaustedError(cloudErr)) markFirestoreQuotaPaused(cloudErr);
         notifyCloudSyncState(
-          typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'connected'
+          (typeof navigator !== 'undefined' && navigator.onLine === false) || isFirestoreQuotaPaused() ? 'offline' : 'connected'
         );
         throw cloudErr;
       }
@@ -1384,14 +1392,19 @@ export const MediaAjarTab: React.FC<Props> = ({
     try {
       const npsn = resolveTenantNpsn(profile?.npsn);
       const storageKeys = getMediaAjarStorageKeys(profile?.npsn);
-      notifyCloudSyncState('syncing');
-      await deleteDoc(tenantDoc('media_ajar', deletingItem.id, npsn));
-      await safeDeleteBundledField({
-        bundleId: IMMUTABLE_BUNDLE_IDS.MEDIA_AJAR,
-        rootField: 'itemsById',
-        entryKey: deletingItem.id,
-        npsn,
-      });
+      if (!isFirestoreQuotaPaused()) {
+        notifyCloudSyncState('syncing');
+        await deleteDoc(tenantDoc('media_ajar', deletingItem.id, npsn));
+        await safeDeleteBundledField({
+          bundleId: IMMUTABLE_BUNDLE_IDS.MEDIA_AJAR,
+          rootField: 'itemsById',
+          entryKey: deletingItem.id,
+          npsn,
+        });
+        notifyCloudSyncState('connected');
+      } else {
+        notifyCloudSyncState('offline');
+      }
       const existingAll = readLocalJsonWithMigration<MediaAjarItem[]>(
         storageKeys.canonical,
         storageKeys.legacyList,
@@ -1400,10 +1413,15 @@ export const MediaAjarTab: React.FC<Props> = ({
       const remainingAll = existingAll.filter((it) => it.id !== deletingItem.id);
       writeImmutableLocalJson(storageKeys.canonical, remainingAll, storageKeys.legacyList[0]);
       setItems((prev) => prev.filter((it) => it.id !== deletingItem.id));
-      notifyCloudSyncState('connected');
-      showToast(`Media ajar "${deletingItem.judul}" berhasil dihapus.`, 'success');
+      showToast(
+        isFirestoreQuotaPaused()
+          ? `Media ajar "${deletingItem.judul}" dihapus secara lokal (kuota Cloud sedang habis).`
+          : `Media ajar "${deletingItem.judul}" berhasil dihapus.`,
+        'success'
+      );
       setDeletingItem(null);
     } catch (err) {
+      if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
       notifyCloudSyncState('offline');
       showToast('Gagal menghapus media ajar dari Firestore.', 'error');
       try {

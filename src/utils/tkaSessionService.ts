@@ -13,7 +13,7 @@ import {
   TkaSessionScheduleConfig,
   TkaSessionsDateDoc,
 } from '../types';
-import { db, guardReadOnlyFirestore } from './firebase';
+import { db, guardReadOnlyFirestore, isFirestoreQuotaPaused, isQuotaExhaustedError, markFirestoreQuotaPaused } from './firebase';
 import { getLocalTimeStr, getLocalTodayStr } from './dateUtils';
 import { getActiveSchoolNpsn, SCHOOLS_COLLECTION } from './examAnswerKeyFirestore';
 import { AttendanceRecordItem, isKelas6Class, safeSetLocalStorage } from './storage';
@@ -546,6 +546,10 @@ export async function saveTkaSessionConfigToFirestore(
 
   cacheTkaSessionConfig(sanitized);
 
+  if (isFirestoreQuotaPaused()) {
+    return sanitized;
+  }
+
   try {
     const docRef = doc(
       db,
@@ -563,6 +567,10 @@ export async function saveTkaSessionConfigToFirestore(
       { merge: true }
     );
   } catch (err) {
+    if (isQuotaExhaustedError(err)) {
+      markFirestoreQuotaPaused(err);
+      return sanitized;
+    }
     console.error('Gagal menyimpan pengaturan sesi TKA ke Firestore:', err);
     throw err;
   }
@@ -648,6 +656,10 @@ export async function saveTkaSessionsToFirestore(
 
   cacheTkaSessionsDoc(payload);
 
+  if (isFirestoreQuotaPaused()) {
+    return payload;
+  }
+
   try {
     const docRef = doc(
       db,
@@ -661,6 +673,10 @@ export async function saveTkaSessionsToFirestore(
       serverUpdatedAt: serverTimestamp(),
     });
   } catch (err) {
+    if (isQuotaExhaustedError(err)) {
+      markFirestoreQuotaPaused(err);
+      return payload;
+    }
     console.error('Gagal menyimpan daftar sesi TKA ke Firestore:', err);
     throw err;
   }

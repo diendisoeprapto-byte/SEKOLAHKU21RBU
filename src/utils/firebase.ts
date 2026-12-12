@@ -4,12 +4,13 @@ import {
   Firestore,
   collection,
   deleteDoc,
+  disableNetwork,
   doc,
+  enableNetwork,
   getDocFromServer,
   getFirestore,
   initializeFirestore,
-  persistentLocalCache,
-  persistentMultipleTabManager,
+  memoryLocalCache,
   setDoc,
 } from 'firebase/firestore';
 import firebaseAppletConfig from '../../firebase-applet-config.json';
@@ -33,16 +34,16 @@ export const USER_FIREBASE_CONFIG = {
 export const app =
   getApps().length === 0 ? initializeApp(USER_FIREBASE_CONFIG) : getApp();
 
-// Initialize Firestore Singleton with persistent multi-tab cache + long-polling auto-detect
+// Initialize Firestore Singleton with memoryLocalCache + long-polling auto-detect.
+// Persistent local data & offline outbox are managed safely via localStorage + idbStorage + serbu21_pending_sync_queue
+// so Firestore's internal IndexedDB queue never gets stuck in infinite backoff retry loops on resource-exhausted.
 let firestoreInstance: Firestore;
 try {
   firestoreInstance = initializeFirestore(
     app,
     {
       experimentalAutoDetectLongPolling: true,
-      localCache: persistentLocalCache({
-        tabManager: persistentMultipleTabManager(),
-      }),
+      localCache: memoryLocalCache(),
     },
     FIRESTORE_DATABASE_ID
   );
@@ -143,16 +144,7 @@ export function subscribeCloudConnectionStatus(
       notifyCloudSyncState('offline');
       return;
     }
-    notifyCloudSyncState('syncing');
-    void autoSyncPendingData().finally(() => {
-      if (isFirestoreQuotaPaused()) {
-        notifyCloudSyncState('offline');
-        return;
-      }
-      void testConnection().then((ok) => {
-        notifyCloudSyncState(ok ? 'connected' : 'offline');
-      });
-    });
+    notifyCloudSyncState('connected');
   };
   const handleOffline = () => {
     notifyCloudSyncState('offline');
@@ -173,11 +165,19 @@ export function subscribeCloudConnectionStatus(
 }
 
 export async function testConnection(): Promise<boolean> {
+  if (isFirestoreQuotaPaused() || isFirestoreNetworkDisabled) {
+    notifyCloudSyncState('offline');
+    return false;
+  }
   try {
     await getDocFromServer(doc(db, 'schools', DEFAULT_TENANT_NPSN, 'settings', 'connection_ping'));
     notifyCloudSyncState('connected');
     return true;
   } catch (error) {
+    if (isQuotaExhaustedError(error)) {
+      markFirestoreQuotaPaused(error);
+      return false;
+    }
     if (error instanceof Error && error.message.includes('the client is offline')) {
       notifyCloudSyncState('offline');
     } else {
@@ -227,9 +227,69 @@ export function formatFirestoreErrorSummary(error: unknown): string {
 }
 
 const FIRESTORE_QUOTA_PAUSE_KEY = 'serbu21_firestore_quota_paused_until';
-const QUOTA_PAUSE_DURATION_MS = 15 * 60 * 1000; // 15 minutes cooldown for background writes
+const QUOTA_CIRCUIT_BREAKER_MS = 15 * 60 * 1000; // 15-minute circuit breaker cooldown
 let inMemoryQuotaPausedUntil = 0;
 let lastQuotaWarnLoggedAt = 0;
+let isFirestoreNetworkDisabled = false;
+let circuitBreakerRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
+let recoveryFlushHook: (() => Promise<void>) | null = null;
+
+function pauseFirestoreNetworkStream(): void {
+  if (isFirestoreNetworkDisabled) return;
+  isFirestoreNetworkDisabled = true;
+  void disableNetwork(db).catch(() => {});
+}
+
+function scheduleQuotaCircuitBreakerRecovery(delayMs: number): void {
+  if (typeof window === 'undefined') return;
+  if (circuitBreakerRecoveryTimer) {
+    clearTimeout(circuitBreakerRecoveryTimer);
+  }
+  const safeDelay = Math.max(1000, Math.min(QUOTA_CIRCUIT_BREAKER_MS + 1000, delayMs));
+  circuitBreakerRecoveryTimer = setTimeout(() => {
+    circuitBreakerRecoveryTimer = null;
+    if (isFirestoreQuotaPaused()) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    if (isCurrentSessionReadOnly()) return;
+    const hasQueued = getPendingSyncCount() > 0;
+    if (hasQueued || recoveryFlushHook) {
+      void forceSyncPendingQueueNow();
+    } else if (isFirestoreNetworkDisabled) {
+      isFirestoreNetworkDisabled = false;
+      void enableNetwork(db).catch(() => {});
+      notifyCloudSyncState('connected');
+    }
+  }, safeDelay);
+}
+
+export function registerRecoveryFlushHook(hook: () => Promise<void>): () => void {
+  recoveryFlushHook = hook;
+  return () => {
+    if (recoveryFlushHook === hook) {
+      recoveryFlushHook = null;
+    }
+  };
+}
+
+export async function withFirestoreWriteTimeout<T>(
+  promise: Promise<T>,
+  label: string = 'firestore-write',
+  timeoutMs: number = 5500
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`firestore-write-timeout:${label}`));
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+}
 
 export function isQuotaExhaustedError(error: unknown): boolean {
   if (!error) return false;
@@ -243,7 +303,8 @@ export function isQuotaExhaustedError(error: unknown): boolean {
     code.includes('resource-exhausted') ||
     msg.includes('resource-exhausted') ||
     msg.includes('quota limit exceeded') ||
-    msg.includes('quota exceeded')
+    msg.includes('quota exceeded') ||
+    msg.includes('free daily write units')
   );
 }
 
@@ -264,36 +325,46 @@ export function isPermissionDeniedError(error: unknown): boolean {
 export function isFirestoreQuotaPaused(): boolean {
   const now = Date.now();
   if (inMemoryQuotaPausedUntil > now) return true;
-  try {
-    if (typeof window !== 'undefined' && window.sessionStorage) {
-      const raw = window.sessionStorage.getItem(FIRESTORE_QUOTA_PAUSE_KEY);
-      const until = raw ? Number(raw) : 0;
-      if (Number.isFinite(until) && until > now) {
-        inMemoryQuotaPausedUntil = until;
-        return true;
+  if (typeof window !== 'undefined') {
+    for (const store of [window.localStorage, window.sessionStorage]) {
+      try {
+        if (!store) continue;
+        const raw = store.getItem(FIRESTORE_QUOTA_PAUSE_KEY);
+        const until = raw ? Number(raw) : 0;
+        if (Number.isFinite(until) && until > now) {
+          inMemoryQuotaPausedUntil = until;
+          pauseFirestoreNetworkStream();
+          scheduleQuotaCircuitBreakerRecovery(until - now + 250);
+          return true;
+        }
+      } catch {
+        // ignore storage errors
       }
     }
-  } catch {
-    // ignore sessionStorage error
   }
   return false;
 }
 
 export function markFirestoreQuotaPaused(error?: unknown): void {
   const now = Date.now();
-  const until = now + QUOTA_PAUSE_DURATION_MS;
+  const nextReset = now + QUOTA_CIRCUIT_BREAKER_MS;
+  const until = Math.max(inMemoryQuotaPausedUntil, nextReset);
   inMemoryQuotaPausedUntil = until;
-  try {
-    if (typeof window !== 'undefined' && window.sessionStorage) {
-      window.sessionStorage.setItem(FIRESTORE_QUOTA_PAUSE_KEY, String(until));
+  if (typeof window !== 'undefined') {
+    for (const store of [window.localStorage, window.sessionStorage]) {
+      try {
+        if (store) store.setItem(FIRESTORE_QUOTA_PAUSE_KEY, String(until));
+      } catch {
+        // ignore storage errors
+      }
     }
-  } catch {
-    // ignore sessionStorage error
   }
-  if (now - lastQuotaWarnLoggedAt > 30_000) {
+  pauseFirestoreNetworkStream();
+  scheduleQuotaCircuitBreakerRecovery(until - now + 250);
+  if (now - lastQuotaWarnLoggedAt > 60_000) {
     lastQuotaWarnLoggedAt = now;
     console.warn(
-      '[Firestore Quota] Kuota tulis harian Firestore tercapai (resource-exhausted). Sinkronisasi latar belakang dijeda sementara 15 menit agar tidak membebani backend.',
+      '[Firestore Quota] Kuota tulis harian Firestore (Free daily write units) tercapai. Circuit breaker menjeda koneksi tulis selama 15 menit; perubahan lokal tersimpan di antrean pemulihan.',
       error ? formatFirestoreErrorSummary(error) : ''
     );
   }
@@ -302,13 +373,75 @@ export function markFirestoreQuotaPaused(error?: unknown): void {
 
 export function clearFirestoreQuotaPause(): void {
   inMemoryQuotaPausedUntil = 0;
-  try {
-    if (typeof window !== 'undefined' && window.sessionStorage) {
-      window.sessionStorage.removeItem(FIRESTORE_QUOTA_PAUSE_KEY);
-    }
-  } catch {
-    // ignore
+  if (circuitBreakerRecoveryTimer) {
+    clearTimeout(circuitBreakerRecoveryTimer);
+    circuitBreakerRecoveryTimer = null;
   }
+  if (typeof window !== 'undefined') {
+    for (const store of [window.localStorage, window.sessionStorage]) {
+      try {
+        if (store) store.removeItem(FIRESTORE_QUOTA_PAUSE_KEY);
+      } catch {
+        // ignore
+      }
+    }
+  }
+  if (isFirestoreNetworkDisabled) {
+    isFirestoreNetworkDisabled = false;
+    void enableNetwork(db).catch(() => {});
+  }
+}
+
+// Observe internal @firebase/firestore WriteStream logs because the Firestore v13 JS SDK
+// logs `[code=resource-exhausted]` + `Using maximum backoff delay` and retries indefinitely
+// without rejecting pending setDoc()/batch.commit() promises.
+function installFirestoreSdkQuotaObserver(): void {
+  if (typeof globalThis === 'undefined' || typeof console === 'undefined') return;
+  const markerKey = '__serbu21FirestoreQuotaObserverInstalled';
+  if ((globalThis as any)[markerKey]) return;
+  (globalThis as any)[markerKey] = true;
+
+  const origConsoleError = console.error.bind(console);
+  console.error = (...args: unknown[]) => {
+    try {
+      const joined = args
+        .map((arg) => {
+          if (typeof arg === 'string') return arg;
+          if (arg instanceof Error) return arg.message;
+          try {
+            return String(arg);
+          } catch {
+            return '';
+          }
+        })
+        .join(' ');
+
+      const isFirestoreSdkQuotaLog =
+        joined.includes('@firebase/firestore') &&
+        (joined.includes('resource-exhausted') ||
+          joined.includes('Quota limit exceeded') ||
+          joined.includes('Free daily write units') ||
+          joined.includes('Using maximum backoff delay'));
+
+      if (isFirestoreSdkQuotaLog) {
+        const alreadyPaused = isFirestoreNetworkDisabled || inMemoryQuotaPausedUntil > Date.now();
+        markFirestoreQuotaPaused('resource-exhausted');
+        if (alreadyPaused) {
+          return;
+        }
+      }
+    } catch {
+      // Never block error logging
+    }
+    origConsoleError(...args);
+  };
+}
+
+installFirestoreSdkQuotaObserver();
+
+if (isFirestoreQuotaPaused()) {
+  pauseFirestoreNetworkStream();
+  currentCloudState = 'offline';
 }
 
 export function logFirestoreError(
@@ -316,6 +449,9 @@ export function logFirestoreError(
   operationType: OperationType,
   path: string | null
 ): FirestoreErrorInfo {
+  if (isQuotaExhaustedError(error)) {
+    markFirestoreQuotaPaused(error);
+  }
   const errInfo: FirestoreErrorInfo = {
     error: formatFirestoreErrorSummary(error),
     authInfo: {
@@ -370,18 +506,63 @@ export function guardReadOnlyFirestore(actionName = 'Operasi Firestore'): void {
 }
 
 // =====================================================================
-// OFFLINE OUTBOX QUEUE (serbu21_pending_sync_queue) & AUTO-SYNC
+// OFFLINE / QUOTA RECOVERY QUEUE (serbu21_pending_sync_queue) & AUTO-SYNC
 // =====================================================================
 export const PENDING_SYNC_QUEUE_KEY = 'serbu21_pending_sync_queue';
 const MAX_PENDING_SYNC_ITEMS = 250;
 
 export interface PendingSyncQueueItem {
   id: string;
+  docPath?: string;
+  fieldKey?: string;
+  timestamp?: number;
   pathSegments: string[];
   method: 'set' | 'delete';
-  payload?: Record<string, any>;
+  payload?: any;
   merge?: boolean;
   enqueuedAt: string;
+}
+
+const pendingSyncCountListeners = new Set<(count: number) => void>();
+
+function notifyPendingSyncCountChanged(count: number): void {
+  pendingSyncCountListeners.forEach((cb) => {
+    try {
+      cb(count);
+    } catch {
+      // ignore subscriber errors
+    }
+  });
+  if (typeof window !== 'undefined') {
+    try {
+      window.dispatchEvent(
+        new CustomEvent('serbu21-pending-sync-changed', { detail: { count } })
+      );
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export function subscribePendingSyncCount(cb: (count: number) => void): () => void {
+  pendingSyncCountListeners.add(cb);
+  cb(getPendingSyncCount());
+
+  const handleStorage = (e: StorageEvent) => {
+    if (e.key === PENDING_SYNC_QUEUE_KEY || e.key === null) {
+      cb(getPendingSyncCount());
+    }
+  };
+  if (typeof window !== 'undefined') {
+    window.addEventListener('storage', handleStorage);
+  }
+
+  return () => {
+    pendingSyncCountListeners.delete(cb);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('storage', handleStorage);
+    }
+  };
 }
 
 function readPendingSyncQueue(): PendingSyncQueueItem[] {
@@ -397,14 +578,14 @@ function readPendingSyncQueue(): PendingSyncQueueItem[] {
 
 function writePendingSyncQueue(items: PendingSyncQueueItem[]): void {
   try {
-    if (items.length === 0) {
+    const sliced = items.slice(-MAX_PENDING_SYNC_ITEMS);
+    if (sliced.length === 0) {
       localStorage.removeItem(PENDING_SYNC_QUEUE_KEY);
+      notifyPendingSyncCountChanged(0);
       return;
     }
-    localStorage.setItem(
-      PENDING_SYNC_QUEUE_KEY,
-      JSON.stringify(items.slice(-MAX_PENDING_SYNC_ITEMS))
-    );
+    localStorage.setItem(PENDING_SYNC_QUEUE_KEY, JSON.stringify(sliced));
+    notifyPendingSyncCountChanged(sliced.length);
   } catch {
     // ignore storage quota errors
   }
@@ -418,22 +599,103 @@ export function enqueueOutboxWrite(
   pathSegments: string[],
   method: 'set' | 'delete',
   payload?: Record<string, any>,
-  merge = true
+  merge = true,
+  meta?: { docPath?: string; fieldKey?: string }
 ): void {
   if (isCurrentSessionReadOnly() || pathSegments.length < 2 || pathSegments.length % 2 !== 0) {
     return;
   }
-  const key = pathSegments.join('/');
+  const docPath = meta?.docPath || pathSegments.join('/');
+  const fieldKey = meta?.fieldKey ? String(meta.fieldKey).trim() : '';
+  const key = fieldKey ? `${docPath}::${fieldKey}` : docPath;
+  const now = Date.now();
   const existing = readPendingSyncQueue().filter((item) => item.id !== key);
   existing.push({
     id: key,
+    docPath,
+    ...(fieldKey ? { fieldKey } : {}),
+    timestamp: now,
     pathSegments,
     method,
     payload,
     merge,
-    enqueuedAt: new Date().toISOString(),
+    enqueuedAt: new Date(now).toISOString(),
   });
   writePendingSyncQueue(existing);
+}
+
+/**
+ * Menyimpan data ke Firestore (dengan merge) dan otomatis mencatat ke antrean lokal
+ * `serbu21_pending_sync_queue` jika kuota Firestore habis atau perangkat offline.
+ */
+export async function safeSaveToCloud(
+  docPath: string,
+  fieldKey?: string | null,
+  payload?: any
+): Promise<{ ok: boolean; queued: boolean; error?: string }> {
+  const pathSegments = String(docPath || '')
+    .split('/')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (pathSegments.length < 2 || pathSegments.length % 2 !== 0) {
+    return { ok: false, queued: false, error: 'invalid-doc-path' };
+  }
+  if (isCurrentSessionReadOnly()) {
+    return { ok: false, queued: false, error: 'read-only-session' };
+  }
+
+  const cleanField = fieldKey ? String(fieldKey).trim() : '';
+  const bodyToSave: Record<string, any> = cleanField
+    ? { [cleanField]: payload, updatedAt: Date.now() }
+    : payload && typeof payload === 'object' && !Array.isArray(payload)
+    ? { ...payload }
+    : { value: payload, updatedAt: Date.now() };
+
+  const queueItem = () =>
+    enqueueOutboxWrite(pathSegments, 'set', bodyToSave, true, {
+      docPath: pathSegments.join('/'),
+      ...(cleanField ? { fieldKey: cleanField } : {}),
+    });
+
+  if (isFirestoreQuotaPaused() || isFirestoreNetworkDisabled) {
+    queueItem();
+    notifyCloudSyncState('offline');
+    return { ok: false, queued: true, error: 'quota-paused' };
+  }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    queueItem();
+    notifyCloudSyncState('offline');
+    return { ok: false, queued: true, error: 'offline' };
+  }
+
+  notifyCloudSyncState('syncing');
+  try {
+    const ref = doc(db, pathSegments[0], ...pathSegments.slice(1));
+    await withFirestoreWriteTimeout(
+      setDoc(ref, bodyToSave, { merge: true }),
+      pathSegments.join('/'),
+      5500
+    );
+    notifyCloudSyncState('connected');
+    return { ok: true, queued: false };
+  } catch (err) {
+    if (isQuotaExhaustedError(err) || isFirestoreQuotaPaused()) {
+      markFirestoreQuotaPaused(err);
+      queueItem();
+      return { ok: false, queued: true, error: 'resource-exhausted' };
+    }
+    if (isPermissionDeniedError(err)) {
+      notifyCloudSyncState('offline');
+      logFirestoreError(err, OperationType.WRITE, pathSegments.join('/'));
+      return { ok: false, queued: false, error: formatFirestoreErrorSummary(err) };
+    }
+    notifyCloudSyncState(
+      typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'connected'
+    );
+    queueItem();
+    logFirestoreError(err, OperationType.WRITE, pathSegments.join('/'));
+    return { ok: false, queued: true, error: formatFirestoreErrorSummary(err) };
+  }
 }
 
 export async function safeFirestoreWrite(
@@ -444,7 +706,7 @@ export async function safeFirestoreWrite(
   if (isCurrentSessionReadOnly()) {
     return { ok: false, queued: false, error: 'read-only-session' };
   }
-  if (isFirestoreQuotaPaused()) {
+  if (isFirestoreQuotaPaused() || isFirestoreNetworkDisabled) {
     enqueueOutboxWrite(pathSegments, 'set', payload, merge);
     notifyCloudSyncState('offline');
     return { ok: false, queued: true, error: 'quota-paused' };
@@ -457,12 +719,15 @@ export async function safeFirestoreWrite(
   notifyCloudSyncState('syncing');
   try {
     const ref = doc(db, pathSegments[0], ...pathSegments.slice(1));
-    await setDoc(ref, payload, { merge });
-    clearFirestoreQuotaPause();
+    await withFirestoreWriteTimeout(
+      setDoc(ref, payload, { merge }),
+      pathSegments.join('/'),
+      5500
+    );
     notifyCloudSyncState('connected');
     return { ok: true, queued: false };
   } catch (err) {
-    if (isQuotaExhaustedError(err)) {
+    if (isQuotaExhaustedError(err) || isFirestoreQuotaPaused()) {
       markFirestoreQuotaPaused(err);
       enqueueOutboxWrite(pathSegments, 'set', payload, merge);
       return { ok: false, queued: true, error: 'resource-exhausted' };
@@ -487,7 +752,7 @@ export async function safeFirestoreDelete(
   if (isCurrentSessionReadOnly()) {
     return { ok: false, queued: false, error: 'read-only-session' };
   }
-  if (isFirestoreQuotaPaused()) {
+  if (isFirestoreQuotaPaused() || isFirestoreNetworkDisabled) {
     enqueueOutboxWrite(pathSegments, 'delete');
     return { ok: false, queued: true, error: 'quota-paused' };
   }
@@ -498,11 +763,10 @@ export async function safeFirestoreDelete(
   }
   try {
     const ref = doc(db, pathSegments[0], ...pathSegments.slice(1));
-    await deleteDoc(ref);
-    clearFirestoreQuotaPause();
+    await withFirestoreWriteTimeout(deleteDoc(ref), pathSegments.join('/'), 5500);
     return { ok: true, queued: false };
   } catch (err) {
-    if (isQuotaExhaustedError(err)) {
+    if (isQuotaExhaustedError(err) || isFirestoreQuotaPaused()) {
       markFirestoreQuotaPaused(err);
       enqueueOutboxWrite(pathSegments, 'delete');
       return { ok: false, queued: true, error: 'resource-exhausted' };
@@ -520,7 +784,12 @@ export async function safeFirestoreDelete(
 let isSyncingOutbox = false;
 
 export async function autoSyncPendingData(): Promise<{ synced: number; remaining: number }> {
-  if (isSyncingOutbox || isCurrentSessionReadOnly() || isFirestoreQuotaPaused()) {
+  if (
+    isSyncingOutbox ||
+    isCurrentSessionReadOnly() ||
+    isFirestoreQuotaPaused() ||
+    isFirestoreNetworkDisabled
+  ) {
     return { synced: 0, remaining: getPendingSyncCount() };
   }
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -539,21 +808,41 @@ export async function autoSyncPendingData(): Promise<{ synced: number; remaining
   try {
     for (let idx = 0; idx < queue.length; idx++) {
       const item = queue[idx];
-      if (!Array.isArray(item.pathSegments) || item.pathSegments.length < 2) continue;
-      if (isFirestoreQuotaPaused()) {
+      const segments =
+        Array.isArray(item.pathSegments) && item.pathSegments.length >= 2
+          ? item.pathSegments
+          : String(item.docPath || '')
+              .split('/')
+              .map((s) => s.trim())
+              .filter(Boolean);
+      if (segments.length < 2 || segments.length % 2 !== 0) continue;
+
+      if (isFirestoreQuotaPaused() || isFirestoreNetworkDisabled) {
         remainingItems.push(...queue.slice(idx));
         break;
       }
+
       try {
-        const ref = doc(db, item.pathSegments[0], ...item.pathSegments.slice(1));
+        const ref = doc(db, segments[0], ...segments.slice(1));
         if (item.method === 'delete') {
-          await deleteDoc(ref);
+          await withFirestoreWriteTimeout(deleteDoc(ref), item.id, 5500);
         } else {
-          await setDoc(ref, item.payload || {}, { merge: item.merge !== false });
+          const dataToWrite =
+            item.fieldKey &&
+            (!item.payload ||
+              typeof item.payload !== 'object' ||
+              !(item.fieldKey in item.payload))
+              ? { [item.fieldKey]: item.payload }
+              : item.payload || {};
+          await withFirestoreWriteTimeout(
+            setDoc(ref, dataToWrite, { merge: item.merge !== false }),
+            item.id,
+            5500
+          );
         }
         synced += 1;
       } catch (err) {
-        if (isQuotaExhaustedError(err)) {
+        if (isQuotaExhaustedError(err) || isFirestoreQuotaPaused()) {
           markFirestoreQuotaPaused(err);
           remainingItems.push(...queue.slice(idx));
           break;
@@ -563,11 +852,17 @@ export async function autoSyncPendingData(): Promise<{ synced: number; remaining
           continue;
         }
         remainingItems.push(item);
+        if (err instanceof Error && err.message.startsWith('firestore-write-timeout:')) {
+          remainingItems.push(...queue.slice(idx + 1));
+          break;
+        }
       }
     }
     writePendingSyncQueue(remainingItems);
     notifyCloudSyncState(
-      isFirestoreQuotaPaused() || (typeof navigator !== 'undefined' && navigator.onLine === false)
+      isFirestoreQuotaPaused() ||
+        isFirestoreNetworkDisabled ||
+        (typeof navigator !== 'undefined' && navigator.onLine === false)
         ? 'offline'
         : 'connected'
     );
@@ -578,19 +873,37 @@ export async function autoSyncPendingData(): Promise<{ synced: number; remaining
   return { synced, remaining: remainingItems.length };
 }
 
-if (typeof window !== 'undefined') {
-  window.addEventListener('online', () => {
-    if (!isFirestoreQuotaPaused()) {
-      void autoSyncPendingData();
-    }
-  });
-  setTimeout(() => {
-    if (
-      !isFirestoreQuotaPaused() &&
-      navigator.onLine !== false &&
-      getPendingSyncCount() > 0
-    ) {
-      void autoSyncPendingData();
-    }
-  }, 2000);
+export async function forceSyncPendingQueueNow(): Promise<{
+  synced: number;
+  remaining: number;
+  quotaBlocked: boolean;
+}> {
+  if (isCurrentSessionReadOnly()) {
+    return { synced: 0, remaining: getPendingSyncCount(), quotaBlocked: false };
+  }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    notifyCloudSyncState('offline');
+    return { synced: 0, remaining: getPendingSyncCount(), quotaBlocked: false };
+  }
+
+  clearFirestoreQuotaPause();
+  notifyCloudSyncState('syncing');
+
+  // Beri jeda singkat agar enableNetwork(db) aktif sebelum menulis
+  await new Promise((resolve) => setTimeout(resolve, 60));
+
+  const res = await autoSyncPendingData();
+  if (!isFirestoreQuotaPaused() && !isFirestoreNetworkDisabled && recoveryFlushHook) {
+    await recoveryFlushHook().catch(() => {});
+  }
+
+  const quotaBlocked = isFirestoreQuotaPaused() || isFirestoreNetworkDisabled;
+  notifyCloudSyncState(quotaBlocked ? 'offline' : 'connected');
+  return {
+    synced: res.synced,
+    remaining: getPendingSyncCount(),
+    quotaBlocked,
+  };
 }
+
+

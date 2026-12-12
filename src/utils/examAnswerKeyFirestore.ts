@@ -10,7 +10,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { CBTExam, CBTQuestion, Student, TKAQuestion } from '../types';
-import { db, guardReadOnlyFirestore } from './firebase';
+import { db, guardReadOnlyFirestore, isFirestoreQuotaPaused, isQuotaExhaustedError, markFirestoreQuotaPaused } from './firebase';
 import { getStoredProfile, isKelas6Class } from './storage';
 import { resolveBenarSalahItems, resolveMenjodohkanData } from './questionFormat';
 
@@ -440,13 +440,15 @@ async function deleteTenantExamChunksRange(
   fromIdx: number,
   toExclusive: number
 ): Promise<void> {
-  if (toExclusive <= fromIdx) return;
+  if (toExclusive <= fromIdx || isFirestoreQuotaPaused()) return;
   const tasks: Promise<void>[] = [];
   for (let i = fromIdx; i < toExclusive; i++) {
     tasks.push(
       deleteDoc(
         doc(db, SCHOOLS_COLLECTION, npsn, TENANT_EXAMS_SUBCOLLECTION, `${examId}${SOAL_CHUNK_MARKER}${i}`)
-      ).catch(() => {})
+      ).catch((err) => {
+        if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
+      })
     );
   }
   await Promise.all(tasks);
@@ -462,6 +464,7 @@ export async function saveSeparatedCbtExamToTenant(
   overrideNpsn?: string
 ): Promise<boolean> {
   guardReadOnlyFirestore('Simpan Kunci Jawaban CBT');
+  if (isFirestoreQuotaPaused()) return false;
   try {
     const npsn = getActiveSchoolNpsn(overrideNpsn);
     const examId = cleanTenantId(exam.id, `cbt_${Date.now()}`);
@@ -593,6 +596,7 @@ export async function saveSeparatedCbtExamToTenant(
 
     return true;
   } catch (error) {
+    if (isQuotaExhaustedError(error)) markFirestoreQuotaPaused(error);
     console.warn(`[examAnswerKeyFirestore] Gagal memisahkan kunci CBT ${exam?.id}:`, error);
     return false;
   }
@@ -603,6 +607,7 @@ export async function deleteSeparatedExamFromTenant(
   overrideNpsn?: string
 ): Promise<boolean> {
   guardReadOnlyFirestore('Hapus Kunci Jawaban Ujian');
+  if (isFirestoreQuotaPaused()) return false;
   try {
     const npsn = getActiveSchoolNpsn(overrideNpsn);
     const safeId = cleanTenantId(examId);
@@ -619,12 +624,20 @@ export async function deleteSeparatedExamFromTenant(
       prevChunkCount = 0;
     }
 
-    await Promise.all([deleteDoc(examRef).catch(() => {}), deleteDoc(keyRef).catch(() => {})]);
+    await Promise.all([
+      deleteDoc(examRef).catch((err) => {
+        if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
+      }),
+      deleteDoc(keyRef).catch((err) => {
+        if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
+      }),
+    ]);
     if (prevChunkCount > 0) {
       await deleteTenantExamChunksRange(npsn, safeId, 0, prevChunkCount);
     }
     return true;
   } catch (error) {
+    if (isQuotaExhaustedError(error)) markFirestoreQuotaPaused(error);
     console.warn(`[examAnswerKeyFirestore] Gagal menghapus dokumen terpisah ${examId}:`, error);
     return false;
   }
@@ -641,6 +654,7 @@ export async function syncSeparatedTkaBucketToTenant(
   overrideNpsn?: string
 ): Promise<boolean> {
   guardReadOnlyFirestore('Sinkronisasi Paket TKA');
+  if (isFirestoreQuotaPaused()) return false;
   const examId = buildTkaExamDocId(jenisTka, mapel);
   if (!questionsInBucket || questionsInBucket.length === 0) {
     return deleteSeparatedExamFromTenant(examId, overrideNpsn);
@@ -773,6 +787,7 @@ export async function syncSeparatedTkaBucketToTenant(
 
     return true;
   } catch (error) {
+    if (isQuotaExhaustedError(error)) markFirestoreQuotaPaused(error);
     console.warn(`[examAnswerKeyFirestore] Gagal sinkron TKA bucket ${examId}:`, error);
     return false;
   }
@@ -1239,15 +1254,24 @@ export async function commitBatchedWrites(
   maxPerBatch: number = 400
 ): Promise<number> {
   guardReadOnlyFirestore('Simpan Batch Dokumen');
-  if (ops.length === 0) return 0;
+  if (ops.length === 0 || isFirestoreQuotaPaused()) return 0;
   let committed = 0;
   const limit = Math.min(400, Math.max(1, maxPerBatch));
   for (let i = 0; i < ops.length; i += limit) {
+    if (isFirestoreQuotaPaused()) break;
     const chunk = ops.slice(i, i + limit);
     const batch = writeBatch(db);
     chunk.forEach((fn) => fn(batch));
-    await batch.commit();
-    committed += chunk.length;
+    try {
+      await batch.commit();
+      committed += chunk.length;
+    } catch (err) {
+      if (isQuotaExhaustedError(err)) {
+        markFirestoreQuotaPaused(err);
+        break;
+      }
+      throw err;
+    }
   }
   return committed;
 }

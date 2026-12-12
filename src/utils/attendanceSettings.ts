@@ -1,5 +1,12 @@
 import { doc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
-import { db, guardReadOnlyFirestore } from './firebase';
+import {
+  db,
+  enqueueOutboxWrite,
+  guardReadOnlyFirestore,
+  isFirestoreQuotaPaused,
+  isQuotaExhaustedError,
+  markFirestoreQuotaPaused,
+} from './firebase';
 import { safeSetLocalStorage } from './storage';
 
 export const DEFAULT_NPSN = '20100673';
@@ -114,17 +121,35 @@ export async function saveAttendanceSettingsToCloud(
     updatedAt: new Date().toISOString(),
   });
 
-  await setDoc(
-    doc(db, 'schools', safeNpsn, 'settings', 'attendance'),
-    {
-      minFaceMatchPercent: normalized.minFaceMatchPercent,
-      policyVersion: ATTENDANCE_SETTINGS_POLICY_VERSION,
-      updatedAt: normalized.updatedAt,
-      updatedBy: normalized.updatedBy || 'admin',
-      serverUpdatedAt: serverTimestamp(),
-    },
-    { merge: true }
-  );
+  const payload = {
+    minFaceMatchPercent: normalized.minFaceMatchPercent,
+    policyVersion: ATTENDANCE_SETTINGS_POLICY_VERSION,
+    updatedAt: normalized.updatedAt,
+    updatedBy: normalized.updatedBy || 'admin',
+  };
+
+  if (isFirestoreQuotaPaused()) {
+    enqueueOutboxWrite(['schools', safeNpsn, 'settings', 'attendance'], 'set', payload, true);
+    return normalized;
+  }
+
+  try {
+    await setDoc(
+      doc(db, 'schools', safeNpsn, 'settings', 'attendance'),
+      {
+        ...payload,
+        serverUpdatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  } catch (err) {
+    if (isQuotaExhaustedError(err)) {
+      markFirestoreQuotaPaused(err);
+      enqueueOutboxWrite(['schools', safeNpsn, 'settings', 'attendance'], 'set', payload, true);
+      return normalized;
+    }
+    throw err;
+  }
 
   return normalized;
 }

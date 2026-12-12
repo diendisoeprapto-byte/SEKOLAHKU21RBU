@@ -292,7 +292,7 @@ export async function deleteSingleCbtResultFromFirestore(params: {
   nisn?: string;
 }): Promise<boolean> {
   guardReadOnlyFirestore('Hapus Hasil CBT');
-  if (!params.examId) return false;
+  if (!params.examId || isFirestoreQuotaPaused()) return false;
   const keysToTry = Array.from(
     new Set(
       [
@@ -316,6 +316,7 @@ export async function deleteSingleCbtResultFromFirestore(params: {
     );
     return true;
   } catch (err) {
+    if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
     console.warn('Gagal menghapus dokumen cbt_results di Firestore:', err);
     return false;
   }
@@ -326,6 +327,7 @@ export async function clearCbtResultsInFirestore(options?: {
   targetMapel?: string;
 }): Promise<boolean> {
   guardReadOnlyFirestore('Kosongkan Hasil CBT');
+  if (isFirestoreQuotaPaused()) return false;
   try {
     if (!options?.targetPaket && !options?.targetMapel) {
       clearPendingCbtResults();
@@ -354,19 +356,28 @@ export async function clearCbtResultsInFirestore(options?: {
         chunks.push(idsToDelete.slice(i, i + 250));
       }
       for (let i = 0; i < chunks.length; i += 3) {
+        if (isFirestoreQuotaPaused()) return false;
         await Promise.all(
           chunks.slice(i, i + 3).map((chunk) => {
             const batch = writeBatch(db);
             chunk.forEach((id) => {
               batch.delete(doc(db, CBT_RESULTS_COLLECTION, id));
             });
-            return withCbtTimeout(batch.commit().catch(() => undefined), 4500, undefined);
+            return withCbtTimeout(
+              batch.commit().catch((err) => {
+                if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
+                return undefined;
+              }),
+              4500,
+              undefined
+            );
           })
         );
       }
     }
     return true;
   } catch (err) {
+    if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
     console.warn('Gagal membersihkan cbt_results di Firestore:', err);
     return false;
   }

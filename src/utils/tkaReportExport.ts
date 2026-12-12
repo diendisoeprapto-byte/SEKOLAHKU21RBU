@@ -12,6 +12,7 @@ import {
   loadImageDataUrlForPdf,
   resolveAbsoluteAssetUrl,
 } from './pdfImageHelper';
+import { formatWaliKelasLabel } from './teacherSync';
 
 export interface TkaReportRecordInput {
   id: string;
@@ -327,7 +328,7 @@ const buildIndividualReportSectionHtml = (
           <div style="font-size:8.5pt;color:#475569;">${escapeHtml(options.kepsekNipLabel)}</div>
         </td>
         <td style="width:33%;vertical-align:top;">
-          <div>${escapeHtml(tanggalCetak)}<br/>Wali Kelas ${escapeHtml(record.kelas)}</div>
+          <div>${escapeHtml(tanggalCetak)}<br/>${escapeHtml(formatWaliKelasLabel(record.kelas))}</div>
           ${WORD_SIGNATURE_SPACER}
           ${
             wali.nama
@@ -443,7 +444,7 @@ export const exportClassTkaReportToWord = (
             <div style="font-size:8.5pt;color:#475569;">${escapeHtml(options.kepsekNipLabel)}</div>
           </td>
           <td style="width:50%;vertical-align:top;">
-            <div>${escapeHtml(tanggalCetak)}<br/>Wali Kelas ${escapeHtml(classLabel)}</div>
+            <div>${escapeHtml(tanggalCetak)}<br/>${escapeHtml(formatWaliKelasLabel(classLabel))}</div>
             ${WORD_SIGNATURE_SPACER}
             <div style="font-weight:bold;text-decoration:underline;">${escapeHtml(wali.nama)}</div>
             <div style="font-size:8.5pt;color:#475569;">${escapeHtml(wali.nipLabel)}</div>
@@ -701,7 +702,7 @@ const renderIndividualTkaPdfPage = (
   doc.text(`Kepala ${options.schoolName}`, cx2, y + 4.2, { align: 'center' });
 
   doc.text(tanggalCetak, cx3, y, { align: 'center' });
-  doc.text(`Wali Kelas ${record.kelas}`, cx3, y + 4.2, { align: 'center' });
+  doc.text(formatWaliKelasLabel(record.kelas), cx3, y + 4.2, { align: 'center' });
 
   // Exact 4 cm (40 mm) vertical signature spacer
   const sigY = y + 4.2 + 40;
@@ -894,7 +895,7 @@ export const exportClassTkaReportToPdf = async (
     doc.text(`Kepala ${options.schoolName}`, cx1, y + 4.5, { align: 'center' });
 
     doc.text(tanggalCetak, cx2, y, { align: 'center' });
-    doc.text(`Wali Kelas ${classLabel}`, cx2, y + 4.5, { align: 'center' });
+    doc.text(formatWaliKelasLabel(classLabel), cx2, y + 4.5, { align: 'center' });
 
     // Exact 4 cm vertical spacer
     const sigY = y + 4.5 + 40;

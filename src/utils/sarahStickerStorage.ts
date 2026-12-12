@@ -1,5 +1,5 @@
 import { SARAH_REALISTIC_STICKERS_ENDI } from './sarahStickers';
-import { db, guardReadOnlyFirestore } from './firebase';
+import { db, guardReadOnlyFirestore, isFirestoreQuotaPaused, isQuotaExhaustedError, markFirestoreQuotaPaused } from './firebase';
 import {
   collection,
   doc,
@@ -189,13 +189,16 @@ export async function saveCustomEndiStickersToIndexedDb(
   idbHydrated = true;
 
   // 2. Save to Firestore cloud in real-time so other devices receive them instantly
-  try {
-    const writes = timestamped.map((entry) =>
-      setDoc(doc(db, STICKER_FIRESTORE_COLLECTION, entry.id), entry, { merge: true })
-    );
-    await Promise.all(writes);
-  } catch (err) {
-    console.warn('Gagal menyinkronkan stiker realistik ke Firestore cloud:', err);
+  if (!isFirestoreQuotaPaused()) {
+    try {
+      const writes = timestamped.map((entry) =>
+        setDoc(doc(db, STICKER_FIRESTORE_COLLECTION, entry.id), entry, { merge: true })
+      );
+      await Promise.all(writes);
+    } catch (err) {
+      if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
+      console.warn('Gagal menyinkronkan stiker realistik ke Firestore cloud:', err);
+    }
   }
 
   if (typeof window !== 'undefined') {
@@ -219,10 +222,12 @@ export async function deleteCustomEndiStickerById(stickerId: string): Promise<vo
   } catch {
     // ignore IDB error
   }
-  try {
-    await deleteDoc(doc(db, STICKER_FIRESTORE_COLLECTION, clean));
-  } catch {
-    // ignore Firestore error
+  if (!isFirestoreQuotaPaused()) {
+    try {
+      await deleteDoc(doc(db, STICKER_FIRESTORE_COLLECTION, clean));
+    } catch (err) {
+      if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
+    }
   }
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new Event(SARAH_STICKERS_UPDATED_EVENT));
@@ -244,11 +249,13 @@ export async function clearAllCustomEndiStickers(): Promise<void> {
   } catch {
     // ignore
   }
-  try {
-    const deletes = keysToDelete.map((id) => deleteDoc(doc(db, STICKER_FIRESTORE_COLLECTION, id)));
-    await Promise.all(deletes);
-  } catch {
-    // ignore
+  if (!isFirestoreQuotaPaused()) {
+    try {
+      const deletes = keysToDelete.map((id) => deleteDoc(doc(db, STICKER_FIRESTORE_COLLECTION, id)));
+      await Promise.all(deletes);
+    } catch (err) {
+      if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
+    }
   }
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new Event(SARAH_STICKERS_UPDATED_EVENT));

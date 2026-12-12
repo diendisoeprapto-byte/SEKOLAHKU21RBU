@@ -19,7 +19,7 @@ import {
 } from 'lucide-react';
 import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { ActiveUser, SchoolProfile, Student, Teacher } from '../types';
-import { db, guardReadOnlyFirestore } from '../utils/firebase';
+import { db, guardReadOnlyFirestore, isFirestoreQuotaPaused, isQuotaExhaustedError, markFirestoreQuotaPaused } from '../utils/firebase';
 import { isEndiSoepraptoUser } from '../utils/sarahAttachments';
 import { getStoredStudents, getStoredTeachers, saveStoredAdminPassword } from '../utils/storage';
 import {
@@ -256,6 +256,10 @@ export const EndiSuperAccessPanel: React.FC<Props> = ({
 
   const handleSaveLoginPhoto = async () => {
     guardReadOnlyFirestore('Simpan Foto Login');
+    if (isFirestoreQuotaPaused()) {
+      showToast('Kuota tulis harian Firestore sedang habis. Simpan ke Cloud dijeda sementara.', 'error');
+      return;
+    }
     const targetUrl = pendingPreviewUrl || cloudBgUrl;
     if (!targetUrl) {
       showToast('Pilih dan unggah gambar baru terlebih dahulu.', 'error');
@@ -313,6 +317,7 @@ export const EndiSuperAccessPanel: React.FC<Props> = ({
       setPhotoStatusMsg(okMsg);
       showToast(okMsg, 'success');
     } catch (err) {
+      if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
       const msg = mapFirestorePermissionError(err);
       showToast(msg, 'error');
     } finally {
@@ -322,6 +327,10 @@ export const EndiSuperAccessPanel: React.FC<Props> = ({
 
   const handleResetLoginPhotoDefault = async () => {
     guardReadOnlyFirestore('Reset Foto Login Default');
+    if (isFirestoreQuotaPaused()) {
+      showToast('Kuota tulis harian Firestore sedang habis. Reset ke Cloud dijeda sementara.', 'error');
+      return;
+    }
     setIsSavingPhoto(true);
     try {
       await setDoc(
@@ -345,6 +354,7 @@ export const EndiSuperAccessPanel: React.FC<Props> = ({
       setPhotoStatusMsg(msg);
       showToast(msg, 'success');
     } catch (err) {
+      if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
       showToast(mapFirestorePermissionError(err), 'error');
     } finally {
       setIsSavingPhoto(false);
@@ -369,6 +379,10 @@ export const EndiSuperAccessPanel: React.FC<Props> = ({
   const executeAdminRecovery = async () => {
     guardReadOnlyFirestore('Pemulihan Akun Admin');
     if (!confirmModalAction) return;
+    if (isFirestoreQuotaPaused()) {
+      showToast('Kuota tulis harian Firestore sedang habis. Pemulihan Cloud dijeda sementara.', 'error');
+      return;
+    }
     setIsRecoveringAdmin(true);
     try {
       const nowIso = new Date().toISOString();
@@ -415,6 +429,7 @@ export const EndiSuperAccessPanel: React.FC<Props> = ({
       }
       setConfirmModalAction(null);
     } catch (err) {
+      if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
       showToast(mapFirestorePermissionError(err), 'error');
     } finally {
       setIsRecoveringAdmin(false);

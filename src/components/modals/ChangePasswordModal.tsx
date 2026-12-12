@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { KeyRound, Eye, EyeOff, ShieldCheck, Check, AlertCircle, RotateCcw } from 'lucide-react';
 import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
-import { db } from '../../utils/firebase';
+import { db, isFirestoreQuotaPaused, isQuotaExhaustedError, markFirestoreQuotaPaused } from '../../utils/firebase';
 import { clearLocalAdminLockout } from '../../utils/authSession';
 import {
   getStoredAdminPassword,
@@ -57,18 +57,22 @@ export const ChangePasswordModal: React.FC<Props> = ({
 
     saveStoredAdminPassword(newPassword);
     clearLocalAdminLockout();
-    void setDoc(
-      doc(db, 'settings', 'admin_credentials'),
-      {
-        password: newPassword,
-        active: true,
-        failedAttempts: 0,
-        lockedUntil: null,
-        updatedAt: new Date().toISOString(),
-        serverTime: serverTimestamp(),
-      },
-      { merge: true }
-    ).catch(() => {});
+    if (!isFirestoreQuotaPaused()) {
+      void setDoc(
+        doc(db, 'settings', 'admin_credentials'),
+        {
+          password: newPassword,
+          active: true,
+          failedAttempts: 0,
+          lockedUntil: null,
+          updatedAt: new Date().toISOString(),
+          serverTime: serverTimestamp(),
+        },
+        { merge: true }
+      ).catch((err) => {
+        if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
+      });
+    }
     showToast('Password administrator berhasil diubah!', 'success');
     setOldPassword('');
     setNewPassword('');
@@ -82,18 +86,22 @@ export const ChangePasswordModal: React.FC<Props> = ({
     if (!allowResetAdmin) return;
     resetStoredAdminPassword();
     clearLocalAdminLockout();
-    void setDoc(
-      doc(db, 'settings', 'admin_credentials'),
-      {
-        password: 'admin',
-        active: true,
-        failedAttempts: 0,
-        lockedUntil: null,
-        updatedAt: new Date().toISOString(),
-        serverTime: serverTimestamp(),
-      },
-      { merge: true }
-    ).catch(() => {});
+    if (!isFirestoreQuotaPaused()) {
+      void setDoc(
+        doc(db, 'settings', 'admin_credentials'),
+        {
+          password: 'admin',
+          active: true,
+          failedAttempts: 0,
+          lockedUntil: null,
+          updatedAt: new Date().toISOString(),
+          serverTime: serverTimestamp(),
+        },
+        { merge: true }
+      ).catch((err) => {
+        if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
+      });
+    }
     showToast('Password administrator berhasil di-reset ke default ("admin")!', 'success');
     setOldPassword('');
     setNewPassword('');

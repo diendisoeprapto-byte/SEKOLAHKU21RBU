@@ -9,7 +9,15 @@ import {
   deleteDoc,
   deleteField,
 } from 'firebase/firestore';
-import { db, guardReadOnlyFirestore, enqueueOutboxWrite, notifyCloudSyncState } from './firebase';
+import {
+  db,
+  guardReadOnlyFirestore,
+  enqueueOutboxWrite,
+  notifyCloudSyncState,
+  isFirestoreQuotaPaused,
+  isQuotaExhaustedError,
+  markFirestoreQuotaPaused,
+} from './firebase';
 import { getActiveSchoolNpsn } from './examAnswerKeyFirestore';
 import { Subject } from '../types';
 import { getStoredAssessments, getAssessmentCount } from './storage';
@@ -409,6 +417,36 @@ export async function saveFinalGradesBatchWithNestedMerge(
     byBundleId[bId].push(stripUndefinedDeep(item));
   });
 
+  const enqueueAllToOutbox = () => {
+    Object.entries(byBundleId).forEach(([bundleDocId, groupItems]) => {
+      const outboxBundle = stripUndefinedDeep(buildBundledNestedPayload(groupItems));
+      delete outboxBundle.serverTime;
+      enqueueOutboxWrite(['schools', tenant, 'bundled', bundleDocId], 'set', outboxBundle, true);
+    });
+    items.forEach((item) => {
+      const docId = getFinalGradeDocId(
+        item.academicYear,
+        item.semester,
+        item.className,
+        item.subjectId,
+        item.studentId
+      );
+      const payload = stripUndefinedDeep({
+        ...item,
+        id: docId,
+        updatedAt: item.updatedAt || new Date().toISOString(),
+      });
+      enqueueOutboxWrite(['schools', tenant, 'final_grades', docId], 'set', payload, true);
+      enqueueOutboxWrite(['schools', tenant, 'grades', docId], 'set', payload, true);
+    });
+  };
+
+  if (isFirestoreQuotaPaused()) {
+    enqueueAllToOutbox();
+    notifyCloudSyncState('offline');
+    return;
+  }
+
   const writeTasks: Array<Promise<void>> = [];
 
   Object.entries(byBundleId).forEach(([bundleDocId, groupItems]) => {
@@ -451,46 +489,32 @@ export async function saveFinalGradesBatchWithNestedMerge(
 
   notifyCloudSyncState('syncing');
   try {
+    let firstWriteError: unknown = null;
     const ok = await Promise.race([
       Promise.all(writeTasks)
         .then(() => true)
-        .catch(() => false),
+        .catch((writeErr) => {
+          firstWriteError = writeErr;
+          return false;
+        }),
       new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 6000)),
     ]);
 
     if (ok) {
       notifyCloudSyncState('connected');
     } else {
+      if (isQuotaExhaustedError(firstWriteError)) {
+        markFirestoreQuotaPaused(firstWriteError);
+      }
       notifyCloudSyncState('offline');
-      Object.entries(byBundleId).forEach(([bundleDocId, groupItems]) => {
-        const outboxBundle = stripUndefinedDeep(buildBundledNestedPayload(groupItems));
-        delete outboxBundle.serverTime;
-        enqueueOutboxWrite(['schools', tenant, 'bundled', bundleDocId], 'set', outboxBundle, true);
-      });
-      items.forEach((item) => {
-        const docId = getFinalGradeDocId(
-          item.academicYear,
-          item.semester,
-          item.className,
-          item.subjectId,
-          item.studentId
-        );
-        const payload = stripUndefinedDeep({
-          ...item,
-          id: docId,
-          updatedAt: item.updatedAt || new Date().toISOString(),
-        });
-        enqueueOutboxWrite(['schools', tenant, 'final_grades', docId], 'set', payload, true);
-        enqueueOutboxWrite(['schools', tenant, 'grades', docId], 'set', payload, true);
-      });
+      enqueueAllToOutbox();
     }
   } catch (err) {
+    if (isQuotaExhaustedError(err)) {
+      markFirestoreQuotaPaused(err);
+    }
     notifyCloudSyncState('offline');
-    Object.entries(byBundleId).forEach(([bundleDocId, groupItems]) => {
-      const outboxBundle = stripUndefinedDeep(buildBundledNestedPayload(groupItems));
-      delete outboxBundle.serverTime;
-      enqueueOutboxWrite(['schools', tenant, 'bundled', bundleDocId], 'set', outboxBundle, true);
-    });
+    enqueueAllToOutbox();
     console.warn('Simpan final grade ke cloud tertunda:', err);
   }
 }
@@ -524,6 +548,10 @@ export async function clearFinalGradesForSubjectClass(
     }
   } catch {
     // ignore
+  }
+
+  if (isFirestoreQuotaPaused()) {
+    return;
   }
 
   try {
@@ -589,6 +617,9 @@ export async function clearFinalGradesForSubjectClass(
     }
     await Promise.all(batchDeletes);
   } catch (err) {
+    if (isQuotaExhaustedError(err)) {
+      markFirestoreQuotaPaused(err);
+    }
     console.warn('Gagal menghapus nilai akhir rapor di cloud:', err);
   }
 }
@@ -644,6 +675,11 @@ export async function saveFinalGradeLockStatus(
     // ignore
   }
 
+  if (isFirestoreQuotaPaused()) {
+    enqueueOutboxWrite(['schools', tenant, 'settings', getFinalGradeLockDocId(tenant)], 'set', payload, true);
+    return;
+  }
+
   try {
     await setDoc(
       doc(db, 'schools', tenant, 'settings', getFinalGradeLockDocId(tenant)),
@@ -654,6 +690,10 @@ export async function saveFinalGradeLockStatus(
       { merge: true }
     );
   } catch (err) {
+    if (isQuotaExhaustedError(err)) {
+      markFirestoreQuotaPaused(err);
+      enqueueOutboxWrite(['schools', tenant, 'settings', getFinalGradeLockDocId(tenant)], 'set', payload, true);
+    }
     console.warn('Gagal menyimpan status kunci nilai akhir ke cloud:', err);
   }
 }

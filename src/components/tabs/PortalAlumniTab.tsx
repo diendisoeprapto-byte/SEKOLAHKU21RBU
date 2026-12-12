@@ -28,7 +28,7 @@ import {
   updateDoc,
   writeBatch,
 } from 'firebase/firestore';
-import { db, guardReadOnlyFirestore } from '../../utils/firebase';
+import { db, guardReadOnlyFirestore, isFirestoreQuotaPaused, isQuotaExhaustedError, markFirestoreQuotaPaused } from '../../utils/firebase';
 import { ActiveUser, SchoolProfile, Student, hasAdminMenuAccess } from '../../types';
 import { formatTanggalIndo } from '../../utils/dateUtils';
 import { sanitizeHtmlFragment } from '../../utils/sanitize';
@@ -579,6 +579,10 @@ export const PortalAlumniTab: React.FC<Props> = ({
       showToast('Pilih minimal 1 siswa Kelas 6 untuk dimigrasi.', 'error');
       return;
     }
+    if (isFirestoreQuotaPaused()) {
+      showToast('Kuota tulis harian Firestore sedang habis. Migrasi alumni dijeda sementara.', 'error');
+      return;
+    }
 
     try {
       const batch = writeBatch(db);
@@ -671,6 +675,7 @@ export const PortalAlumniTab: React.FC<Props> = ({
       setIsMigModalOpen(false);
       showToast(`Berhasil memigrasikan ${migSelectedIds.size} lulusan Kelas 6 ke koleksi alumni!`, 'success');
     } catch (err) {
+      if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
       console.error('Migration error:', err);
       showToast('Gagal memigrasikan data lulusan.', 'error');
     }
@@ -734,11 +739,16 @@ export const PortalAlumniTab: React.FC<Props> = ({
       updatedAt: new Date().toISOString(),
     };
 
+    if (isFirestoreQuotaPaused()) {
+      showToast('Kuota tulis harian Firestore sedang habis. Penambahan alumni dijeda sementara.', 'error');
+      return;
+    }
     try {
       await setDoc(doc(db, 'alumni', docId), payload, { merge: true });
       setIsAddModalOpen(false);
       showToast(`Alumni ${payload.biodata.nama} berhasil ditambahkan ke arsip!`, 'success');
     } catch (err) {
+      if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
       console.error('Add alumni error:', err);
       showToast('Gagal menyimpan alumni baru.', 'error');
     }
@@ -749,6 +759,10 @@ export const PortalAlumniTab: React.FC<Props> = ({
     e.preventDefault();
     guardReadOnlyFirestore('Ubah Biodata Alumni');
     if (!isAdmin || !selectedAlumni || !bioDraft || !kelDraft) return;
+    if (isFirestoreQuotaPaused()) {
+      showToast('Kuota tulis harian Firestore sedang habis. Perubahan biodata dijeda sementara.', 'error');
+      return;
+    }
     try {
       await updateDoc(doc(db, 'alumni', selectedAlumni.id), {
         biodata: bioDraft,
@@ -758,6 +772,7 @@ export const PortalAlumniTab: React.FC<Props> = ({
       setIsEditingBio(false);
       showToast('Biodata & data kelulusan alumni berhasil diperbarui!', 'success');
     } catch (err) {
+      if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
       console.error('Update bio error:', err);
       showToast('Gagal memperbarui biodata alumni.', 'error');
     }
@@ -767,6 +782,10 @@ export const PortalAlumniTab: React.FC<Props> = ({
   const handleSaveNilaiEdit = async () => {
     guardReadOnlyFirestore('Simpan Nilai Alumni');
     if (!isAdmin || !selectedAlumni || !nilaiDraft) return;
+    if (isFirestoreQuotaPaused()) {
+      showToast('Kuota tulis harian Firestore sedang habis. Penyimpanan nilai dijeda sementara.', 'error');
+      return;
+    }
     const ijVals = Object.values(nilaiDraft.nilaiIjazah || {}).filter((v) => Number(v) > 0);
     const asajVals = Object.values(nilaiDraft.asajPerMapel || {}).filter((v) => Number(v) > 0);
     const avgIj =
@@ -787,6 +806,7 @@ export const PortalAlumniTab: React.FC<Props> = ({
       setIsEditingNilai(false);
       showToast('Rekap nilai Kelas 1–6 & Nilai Ijazah tersimpan ke Firestore!', 'success');
     } catch (err) {
+      if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
       console.error('Save nilai error:', err);
       showToast('Gagal menyimpan rekap nilai.', 'error');
     }
@@ -797,6 +817,10 @@ export const PortalAlumniTab: React.FC<Props> = ({
     e.preventDefault();
     guardReadOnlyFirestore('Simpan Tautan Dokumen Alumni');
     if (!isAdmin || !docEditTarget || !selectedAlumni) return;
+    if (isFirestoreQuotaPaused()) {
+      showToast('Kuota tulis harian Firestore sedang habis. Penyimpanan tautan dijeda sementara.', 'error');
+      return;
+    }
     try {
       await updateDoc(doc(db, 'alumni', selectedAlumni.id), {
         dokumen: {
@@ -813,6 +837,7 @@ export const PortalAlumniTab: React.FC<Props> = ({
       );
       setDocEditTarget(null);
     } catch (err) {
+      if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
       console.error('Save doc url error:', err);
       showToast('Gagal menyimpan tautan dokumen.', 'error');
     }
@@ -822,12 +847,17 @@ export const PortalAlumniTab: React.FC<Props> = ({
   const handleConfirmDelete = async () => {
     guardReadOnlyFirestore('Hapus Arsip Alumni');
     if (!isAdmin || !deleteTarget) return;
+    if (isFirestoreQuotaPaused()) {
+      showToast('Kuota tulis harian Firestore sedang habis. Penghapusan dijeda sementara.', 'error');
+      return;
+    }
     try {
       await deleteDoc(doc(db, 'alumni', deleteTarget.id));
       if (selectedAlumniId === deleteTarget.id) setSelectedAlumniId(null);
       setDeleteTarget(null);
       showToast('Data arsip alumni berhasil dihapus.', 'success');
     } catch (err) {
+      if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
       console.error('Delete alumni error:', err);
       showToast('Gagal menghapus arsip alumni.', 'error');
     }
@@ -922,7 +952,7 @@ export const PortalAlumniTab: React.FC<Props> = ({
             <div>${escHtml(profile.kota)}, ${escHtml(todayFormatted)}</div>
             <div>Kepala ${escHtml(profile.name)},</div>
             <div style="height: 58px;"></div>
-            <div style="font-weight: bold; text-decoration: underline;">${escHtml(profile.kepalaSekolah?.nama || '-')}</div>
+            <div style="font-weight: bold;">${escHtml(profile.kepalaSekolah?.nama || '-')}</div>
             <div>${escHtml(formatNipLabel(profile.kepalaSekolah?.status, profile.kepalaSekolah?.nip))}</div>
           </div>
         </div>

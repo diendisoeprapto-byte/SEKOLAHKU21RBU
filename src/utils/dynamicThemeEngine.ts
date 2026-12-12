@@ -1185,18 +1185,27 @@ export async function saveDynamicThemeToSchoolFirestore(
   npsn?: string
 ): Promise<void> {
   guardReadOnlyFirestore('Simpan Tema Sekolah');
+  if (isFirestoreQuotaPaused()) return;
   const tenant = getActiveSchoolNpsn(npsn);
   const schoolRef = doc(db, SCHOOLS_COLLECTION, tenant);
-  await setDoc(
-    schoolRef,
-    {
-      npsn: tenant,
-      dynamicTheme: config,
-      dynamicThemeUpdatedAt: new Date().toISOString(),
-      serverTime: serverTimestamp(),
-    },
-    { merge: true }
-  );
+  try {
+    await setDoc(
+      schoolRef,
+      {
+        npsn: tenant,
+        dynamicTheme: config,
+        dynamicThemeUpdatedAt: new Date().toISOString(),
+        serverTime: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  } catch (err) {
+    if (isQuotaExhaustedError(err)) {
+      markFirestoreQuotaPaused(err);
+      return;
+    }
+    throw err;
+  }
 }
 
 export function subscribeToSchoolDynamicTheme(
@@ -1566,34 +1575,37 @@ export async function saveCustomVersionWallpaper(
 
   await idbSet(getVersionWallpapersIdbKey(tenant), nextMap);
 
-  try {
-    await setDoc(doc(db, 'settings', getVersionWallpaperDocId(tenant, versionKey)), {
-      npsn: tenant,
-      versionKey,
-      imageDataUrl,
-      title: title || '',
-      updatedAt: nowIso,
-      updatedBy: updatedBy || '',
-      serverTime: serverTimestamp(),
-    });
-
-    await setDoc(
-      doc(db, 'settings', getVersionWallpapersIndexDocId(tenant)),
-      {
+  if (!isFirestoreQuotaPaused()) {
+    try {
+      await setDoc(doc(db, 'settings', getVersionWallpaperDocId(tenant, versionKey)), {
         npsn: tenant,
+        versionKey,
+        imageDataUrl,
+        title: title || '',
         updatedAt: nowIso,
-        versions: {
-          [versionKey]: {
-            updatedAt: nowIso,
-            title: title || '',
-            hasCustom: true,
+        updatedBy: updatedBy || '',
+        serverTime: serverTimestamp(),
+      });
+
+      await setDoc(
+        doc(db, 'settings', getVersionWallpapersIndexDocId(tenant)),
+        {
+          npsn: tenant,
+          updatedAt: nowIso,
+          versions: {
+            [versionKey]: {
+              updatedAt: nowIso,
+              title: title || '',
+              hasCustom: true,
+            },
           },
         },
-      },
-      { merge: true }
-    );
-  } catch (err) {
-    console.warn(`Wallpaper versi ${versionKey} tersimpan lokal (cloud tertunda):`, err);
+        { merge: true }
+      );
+    } catch (err) {
+      if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
+      console.warn(`Wallpaper versi ${versionKey} tersimpan lokal (cloud tertunda):`, err);
+    }
   }
 
   if (typeof window !== 'undefined') {
@@ -1620,25 +1632,28 @@ export async function removeCustomVersionWallpaper(
 
   await idbSet(getVersionWallpapersIdbKey(tenant), nextMap);
 
-  try {
-    await deleteDoc(doc(db, 'settings', getVersionWallpaperDocId(tenant, versionKey)));
-    await setDoc(
-      doc(db, 'settings', getVersionWallpapersIndexDocId(tenant)),
-      {
-        npsn: tenant,
-        updatedAt: nowIso,
-        versions: {
-          [versionKey]: {
-            updatedAt: nowIso,
-            title: '',
-            hasCustom: false,
+  if (!isFirestoreQuotaPaused()) {
+    try {
+      await deleteDoc(doc(db, 'settings', getVersionWallpaperDocId(tenant, versionKey)));
+      await setDoc(
+        doc(db, 'settings', getVersionWallpapersIndexDocId(tenant)),
+        {
+          npsn: tenant,
+          updatedAt: nowIso,
+          versions: {
+            [versionKey]: {
+              updatedAt: nowIso,
+              title: '',
+              hasCustom: false,
+            },
           },
         },
-      },
-      { merge: true }
-    );
-  } catch (err) {
-    console.warn(`Gagal menghapus wallpaper kustom ${versionKey} di cloud:`, err);
+        { merge: true }
+      );
+    } catch (err) {
+      if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
+      console.warn(`Gagal menghapus wallpaper kustom ${versionKey} di cloud:`, err);
+    }
   }
 
   if (typeof window !== 'undefined') {

@@ -319,6 +319,10 @@ export async function saveSingleAttendanceToFirestore(
 
   safeSetLocalStorage('sekolahku_attendance_seeded', 'true');
   enqueuePendingAttendanceUpserts([cleanRecord]);
+  if (isFirestoreQuotaPaused()) {
+    notifyCloudSyncState('offline');
+    return false;
+  }
   notifyCloudSyncState('syncing');
 
   try {
@@ -334,6 +338,7 @@ export async function saveSingleAttendanceToFirestore(
       )
         .then(() => true)
         .catch((err) => {
+          if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
           console.warn('Gagal menyimpan kehadiran siswa ke Firestore:', err);
           return false;
         }),
@@ -342,7 +347,7 @@ export async function saveSingleAttendanceToFirestore(
     );
     if (ok) {
       removePendingAttendanceUpserts([docId, `${cleanRecord.date}_${cleanRecord.studentId}`]);
-      if (cleanRecord.date && cleanRecord.studentId) {
+      if (cleanRecord.date && cleanRecord.studentId && !isFirestoreQuotaPaused()) {
         void safeMergeBundledField({
           bundleId: IMMUTABLE_BUNDLE_IDS.ATTENDANCE,
           rootField: 'scanByDate',
@@ -361,7 +366,8 @@ export async function saveSingleAttendanceToFirestore(
     }
     return ok;
   } catch (error) {
-    notifyCloudSyncState('offline');
+    if (isQuotaExhaustedError(error)) markFirestoreQuotaPaused(error);
+    else notifyCloudSyncState('offline');
     console.warn('Gagal menyimpan kehadiran siswa ke Firestore:', error);
     return false;
   }
@@ -478,6 +484,10 @@ export async function replaceAttendanceInFirestore(
     console.warn('[Write-Guard] replaceAttendanceInFirestore diblokir agar tidak menghapus seluruh riwayat kehadiran di Cloud.');
     return false;
   }
+  if (isFirestoreQuotaPaused()) {
+    notifyCloudSyncState('offline');
+    return false;
+  }
   notifyCloudSyncState('syncing');
   try {
     localStorage.removeItem(PENDING_ATTENDANCE_UPSERTS_KEY);
@@ -500,6 +510,7 @@ export async function replaceAttendanceInFirestore(
     if (staleIds.length > 0) {
       const CHUNK_SIZE = 350;
       for (let i = 0; i < staleIds.length; i += CHUNK_SIZE) {
+        if (isFirestoreQuotaPaused()) return false;
         const chunk = staleIds.slice(i, i + CHUNK_SIZE);
         const batch = writeBatch(db);
         chunk.forEach((id) => batch.delete(tenantDoc(ATTENDANCE_COLLECTION, id)));
@@ -509,6 +520,7 @@ export async function replaceAttendanceInFirestore(
 
     const CHUNK_SIZE = 350;
     for (let i = 0; i < normalized.length; i += CHUNK_SIZE) {
+      if (isFirestoreQuotaPaused()) return false;
       const chunk = normalized.slice(i, i + CHUNK_SIZE);
       const batch = writeBatch(db);
       chunk.forEach((rec) => {
@@ -526,6 +538,10 @@ export async function replaceAttendanceInFirestore(
     notifyCloudSyncState('connected');
     return true;
   } catch (error) {
+    if (isQuotaExhaustedError(error)) {
+      markFirestoreQuotaPaused(error);
+      return false;
+    }
     notifyCloudSyncState('offline');
     console.error('Gagal mengganti koleksi kehadiran di Firestore:', error);
     throw error;
@@ -648,6 +664,7 @@ export function subscribeToAttendanceCollection(
  */
 export async function saveKaldikToFirestore(days: KaldikDay[]): Promise<boolean> {
   guardReadOnlyFirestore('Simpan Kalender Pendidikan');
+  if (isFirestoreQuotaPaused()) return false;
   try {
     const docRef = tenantDoc(KALDIK_DOC_COLLECTION, KALDIK_DOC_ID);
     await setDoc(
@@ -661,6 +678,7 @@ export async function saveKaldikToFirestore(days: KaldikDay[]): Promise<boolean>
     );
     return true;
   } catch (error) {
+    if (isQuotaExhaustedError(error)) markFirestoreQuotaPaused(error);
     console.error('Gagal menyimpan kaldik ke Firestore:', error);
     return false;
   }

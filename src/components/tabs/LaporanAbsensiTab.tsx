@@ -26,7 +26,7 @@ import {
 import { Student, KaldikDay, Teacher, SchoolProfile } from '../../types';
 import { AttendanceRecordItem } from '../../utils/storage';
 import { getLocalTodayStr, getLocalYearMonthStr, parseLocalDate } from '../../utils/dateUtils';
-import { formatNipLabel, resolveKepalaSekolah, resolveWaliKelas } from '../../utils/teacherSync';
+import { formatNipLabel, formatWaliKelasLabel, resolveKepalaSekolah, resolveWaliKelas } from '../../utils/teacherSync';
 import {
   isDateInSemester,
   getDefaultMonthForSemester,
@@ -1282,7 +1282,7 @@ export const LaporanAbsensiTab: React.FC<Props> = ({
                   return (
                     <div className="pt-6 grid grid-cols-2 gap-8 text-xs text-slate-800">
                       <div>
-                        <p>Mengetahui,<br />Guru / Wali Kelas {selectedPiagam.student.kelas}</p>
+                        <p>Mengetahui,<br />{formatWaliKelasLabel(selectedPiagam.student.kelas, 'Guru / Wali Kelas')}</p>
                         <div style={{ height: '4cm' }} />
                         <div>
                           <p className="font-display font-black text-slate-900 underline">

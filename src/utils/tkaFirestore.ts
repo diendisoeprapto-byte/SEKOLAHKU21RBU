@@ -319,16 +319,18 @@ export function alignTkaSubmissionsWithStudents(
 
 export async function deleteTkaSubmissionDocsInFirestore(docIds: string[]): Promise<void> {
   guardReadOnlyFirestore('Hapus Dokumen TKA');
-  if (!docIds || docIds.length === 0) return;
+  if (!docIds || docIds.length === 0 || isFirestoreQuotaPaused()) return;
   try {
     const CHUNK_SIZE = 350;
     for (let i = 0; i < docIds.length; i += CHUNK_SIZE) {
+      if (isFirestoreQuotaPaused()) return;
       const chunk = docIds.slice(i, i + CHUNK_SIZE);
       const batch = writeBatch(db);
       chunk.forEach((id) => batch.delete(doc(db, TKA_SUBMISSIONS_COLLECTION, id)));
       await batch.commit();
     }
   } catch (err) {
+    if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
     console.warn('Hapus dokumen TKA duplikat/lama warning:', err);
   }
 }
@@ -362,11 +364,13 @@ export async function syncTkaSubmissionsWithLiveStudents(
     window.dispatchEvent(new Event('sekolahku-exam-results-updated'));
   }
 
-  if (staleDocIds.length > 0) {
-    await deleteTkaSubmissionDocsInFirestore(staleDocIds);
-  }
-  if (updatedItems.length > 0) {
-    await saveTkaSubmissionsBatchToFirestore(updatedItems);
+  if (!isFirestoreQuotaPaused()) {
+    if (staleDocIds.length > 0) {
+      await deleteTkaSubmissionDocsInFirestore(staleDocIds);
+    }
+    if (updatedItems.length > 0) {
+      await saveTkaSubmissionsBatchToFirestore(updatedItems);
+    }
   }
 
   return alignedSubmissions;
@@ -457,6 +461,7 @@ export async function saveSingleTkaQuestionToFirestore(
   orderIndex?: number
 ): Promise<boolean> {
   guardReadOnlyFirestore('Simpan Soal TKA');
+  if (isFirestoreQuotaPaused()) return false;
   try {
     const questionId = sanitizeQuestionId(question.id);
     const sizeSafeQuestion = await ensureTkaQuestionWithinFirestoreLimit(question);
@@ -479,6 +484,7 @@ export async function saveSingleTkaQuestionToFirestore(
       );
       await setDoc(tenantDocRef, cleanQuestion, { merge: true });
     } catch (tenantErr) {
+      if (isQuotaExhaustedError(tenantErr)) markFirestoreQuotaPaused(tenantErr);
       console.warn('Mirror soal TKA ke tenant warning:', tenantErr);
     }
     const mergedBucket = [
@@ -490,14 +496,17 @@ export async function saveSingleTkaQuestionToFirestore(
       ),
       { ...sizeSafeQuestion, id: questionId },
     ];
-    await syncSeparatedTkaBucketToTenant(
-      mergedBucket,
-      sizeSafeQuestion.jenisTka,
-      sizeSafeQuestion.mapel
-    );
+    if (!isFirestoreQuotaPaused()) {
+      await syncSeparatedTkaBucketToTenant(
+        mergedBucket,
+        sizeSafeQuestion.jenisTka,
+        sizeSafeQuestion.mapel
+      );
+    }
     safeSetLocalStorage('sekolahku_tka_questions_seeded', 'true');
     return true;
   } catch (error) {
+    if (isQuotaExhaustedError(error)) markFirestoreQuotaPaused(error);
     console.error(`Gagal menyimpan soal TKA ${question.id} ke Firestore:`, error);
     return false;
   }
@@ -508,6 +517,7 @@ export async function saveSingleTkaQuestionToFirestore(
  */
 export async function deleteTkaQuestionFromFirestore(questionId: string): Promise<boolean> {
   guardReadOnlyFirestore('Hapus Soal TKA');
+  if (isFirestoreQuotaPaused()) return false;
   try {
     const safeId = sanitizeQuestionId(questionId);
     const localBefore = getStoredTKAQuestions();
@@ -518,20 +528,24 @@ export async function deleteTkaQuestionFromFirestore(questionId: string): Promis
         doc(db, SCHOOLS_COLLECTION, getActiveSchoolNpsn(), TKA_QUESTIONS_COLLECTION, safeId)
       );
     } catch (tenantErr) {
+      if (isQuotaExhaustedError(tenantErr)) markFirestoreQuotaPaused(tenantErr);
       console.warn('Hapus mirror soal TKA tenant warning:', tenantErr);
     }
-    if (targetQ) {
-      const remainingBucket = localBefore.filter(
-        (q) =>
-          q.id !== safeId && q.jenisTka === targetQ.jenisTka && q.mapel === targetQ.mapel
-      );
-      await syncSeparatedTkaBucketToTenant(remainingBucket, targetQ.jenisTka, targetQ.mapel);
-    } else {
-      await syncSeparatedAllTkaQuestionsToTenant(localBefore.filter((q) => q.id !== safeId));
+    if (!isFirestoreQuotaPaused()) {
+      if (targetQ) {
+        const remainingBucket = localBefore.filter(
+          (q) =>
+            q.id !== safeId && q.jenisTka === targetQ.jenisTka && q.mapel === targetQ.mapel
+        );
+        await syncSeparatedTkaBucketToTenant(remainingBucket, targetQ.jenisTka, targetQ.mapel);
+      } else {
+        await syncSeparatedAllTkaQuestionsToTenant(localBefore.filter((q) => q.id !== safeId));
+      }
     }
     safeSetLocalStorage('sekolahku_tka_questions_seeded', 'true');
     return true;
   } catch (error) {
+    if (isQuotaExhaustedError(error)) markFirestoreQuotaPaused(error);
     console.error(`Gagal menghapus soal TKA ${questionId} dari Firestore:`, error);
     return false;
   }
@@ -545,6 +559,7 @@ export async function saveTkaQuestionsBatchToFirestore(
   startOrderIndex: number = 0
 ): Promise<boolean> {
   guardReadOnlyFirestore('Simpan Batch Soal TKA');
+  if (isFirestoreQuotaPaused()) return false;
   try {
     if (questions && questions.length > 0) {
       const sizeSafeQuestions = await Promise.all(
@@ -588,6 +603,7 @@ export async function saveTkaQuestionsBatchToFirestore(
 
       const BATCH_CONCURRENCY = 3;
       for (let i = 0; i < preparedChunks.length; i += BATCH_CONCURRENCY) {
+        if (isFirestoreQuotaPaused()) return false;
         const group = preparedChunks.slice(i, i + BATCH_CONCURRENCY);
         await Promise.all(
           group.map(async (items) => {
@@ -605,6 +621,7 @@ export async function saveTkaQuestionsBatchToFirestore(
               withTkaThrowTimeout(batch.commit(), 6000, 'Simpan Batch Soal TKA'),
               withTkaFirestoreTimeout(
                 tenantBatch.commit().catch((tenantBatchErr) => {
+                  if (isQuotaExhaustedError(tenantBatchErr)) markFirestoreQuotaPaused(tenantBatchErr);
                   console.warn('Mirror batch soal TKA ke tenant warning:', tenantBatchErr);
                 }),
                 5000,
@@ -614,6 +631,8 @@ export async function saveTkaQuestionsBatchToFirestore(
           })
         );
       }
+
+      if (isFirestoreQuotaPaused()) return false;
 
       const existingAll = getStoredTKAQuestions();
       const mapById = new Map<string, TKAQuestion>();
@@ -633,6 +652,7 @@ export async function saveTkaQuestionsBatchToFirestore(
       const pairList = Array.from(affectedPairs.values());
       const PAIR_CONCURRENCY = 4;
       for (let i = 0; i < pairList.length; i += PAIR_CONCURRENCY) {
+        if (isFirestoreQuotaPaused()) return false;
         await Promise.all(
           pairList.slice(i, i + PAIR_CONCURRENCY).map((pair) => {
             const bucketQs = mergedAll.filter(
@@ -650,6 +670,7 @@ export async function saveTkaQuestionsBatchToFirestore(
     safeSetLocalStorage('sekolahku_tka_questions_seeded', 'true');
     return true;
   } catch (error) {
+    if (isQuotaExhaustedError(error)) markFirestoreQuotaPaused(error);
     console.error('Gagal menyimpan batch soal TKA ke Firestore:', error);
     return false;
   }
@@ -662,11 +683,16 @@ export async function replaceTkaQuestionsInFirestore(
   questions: TKAQuestion[]
 ): Promise<boolean> {
   guardReadOnlyFirestore('Sinkronisasi Koleksi Soal TKA');
+  const normalized = (questions || []).map((q, idx) => ({
+    ...q,
+    id: sanitizeQuestionId(q.id, idx),
+  }));
+  safeSetLocalStorage('sekolahku_tka_questions_seeded', 'true');
+  runWithoutStorageSync(() => {
+    saveStoredTKAQuestions(normalized);
+  });
+  if (isFirestoreQuotaPaused()) return false;
   try {
-    const normalized = (questions || []).map((q, idx) => ({
-      ...q,
-      id: sanitizeQuestionId(q.id, idx),
-    }));
     const targetIds = new Set(normalized.map((q) => q.id));
 
     const existingSnap = await getDocs(collection(db, TKA_QUESTIONS_COLLECTION));
@@ -680,6 +706,7 @@ export async function replaceTkaQuestionsInFirestore(
     if (staleIds.length > 0) {
       const CHUNK_SIZE = 350;
       for (let i = 0; i < staleIds.length; i += CHUNK_SIZE) {
+        if (isFirestoreQuotaPaused()) return false;
         const chunk = staleIds.slice(i, i + CHUNK_SIZE);
         const batch = writeBatch(db);
         chunk.forEach((id) => batch.delete(doc(db, TKA_QUESTIONS_COLLECTION, id)));
@@ -687,17 +714,18 @@ export async function replaceTkaQuestionsInFirestore(
       }
     }
 
-    if (normalized.length > 0) {
+    if (normalized.length > 0 && !isFirestoreQuotaPaused()) {
       await saveTkaQuestionsBatchToFirestore(normalized);
     }
-    await syncSeparatedAllTkaQuestionsToTenant(normalized);
-
-    safeSetLocalStorage('sekolahku_tka_questions_seeded', 'true');
-    runWithoutStorageSync(() => {
-      saveStoredTKAQuestions(normalized);
-    });
+    if (!isFirestoreQuotaPaused()) {
+      await syncSeparatedAllTkaQuestionsToTenant(normalized);
+    }
     return true;
   } catch (error) {
+    if (isQuotaExhaustedError(error)) {
+      markFirestoreQuotaPaused(error);
+      return false;
+    }
     console.error('Gagal mengganti koleksi soal TKA di Firestore:', error);
     throw error;
   }
@@ -1396,6 +1424,7 @@ export async function saveTkaSubmissionsBatchToFirestore(
         batchDocs > 0 &&
         (batchDocs >= MAX_DOCS_PER_BATCH || batchBytes + approxBytes > MAX_BYTES_PER_BATCH)
       ) {
+        if (isFirestoreQuotaPaused()) return false;
         await batch.commit();
         batch = writeBatch(db);
         batchDocs = 0;
@@ -1415,13 +1444,14 @@ export async function saveTkaSubmissionsBatchToFirestore(
       batchBytes += approxBytes;
     }
 
-    if (batchDocs > 0) {
+    if (batchDocs > 0 && !isFirestoreQuotaPaused()) {
       await batch.commit();
     }
 
     safeSetLocalStorage('sekolahku_tka_submissions_seeded', 'true');
     return true;
   } catch (error) {
+    if (isQuotaExhaustedError(error)) markFirestoreQuotaPaused(error);
     console.error('Gagal menyimpan batch hasil TKA ke Firestore:', error);
     return false;
   }
@@ -1452,10 +1482,15 @@ export async function replaceTkaSubmissionsInFirestore(
   submissions: TKASubmissionItem[]
 ): Promise<boolean> {
   guardReadOnlyFirestore('Sinkronisasi Koleksi Hasil TKA');
+  const sanitized = (submissions || []).map((sub, idx) =>
+    sanitizeSubmissionForStorage(sub, sub.id || `rest_${idx}`) as TKASubmissionItem
+  );
+  safeSetLocalStorage('sekolahku_tka_submissions_seeded', 'true');
+  runWithoutStorageSync(() => {
+    saveStoredTKASubmissions(sanitized);
+  });
+  if (isFirestoreQuotaPaused()) return false;
   try {
-    const sanitized = (submissions || []).map((sub, idx) =>
-      sanitizeSubmissionForStorage(sub, sub.id || `rest_${idx}`) as TKASubmissionItem
-    );
     const targetIds = new Set(sanitized.map((s) => s.id));
 
     const existingSnap = await getDocs(collection(db, TKA_SUBMISSIONS_COLLECTION));
@@ -1469,6 +1504,7 @@ export async function replaceTkaSubmissionsInFirestore(
     if (staleIds.length > 0) {
       const CHUNK_SIZE = 350;
       for (let i = 0; i < staleIds.length; i += CHUNK_SIZE) {
+        if (isFirestoreQuotaPaused()) return false;
         const chunk = staleIds.slice(i, i + CHUNK_SIZE);
         const batch = writeBatch(db);
         chunk.forEach((id) => batch.delete(doc(db, TKA_SUBMISSIONS_COLLECTION, id)));
@@ -1476,35 +1512,40 @@ export async function replaceTkaSubmissionsInFirestore(
       }
     }
 
-    if (sanitized.length > 0) {
+    if (sanitized.length > 0 && !isFirestoreQuotaPaused()) {
       await saveTkaSubmissionsBatchToFirestore(sanitized);
     }
 
-    safeSetLocalStorage('sekolahku_tka_submissions_seeded', 'true');
-    runWithoutStorageSync(() => {
-      saveStoredTKASubmissions(sanitized);
-    });
     return true;
   } catch (error) {
+    if (isQuotaExhaustedError(error)) markFirestoreQuotaPaused(error);
     console.error('Gagal mengganti koleksi tka_submissions di Firestore:', error);
     return false;
   }
 }
 
 const commitTkaDeleteChunksParallel = async (ids: string[]): Promise<void> => {
-  if (ids.length === 0) return;
+  if (ids.length === 0 || isFirestoreQuotaPaused()) return;
   const uniqueIds = Array.from(new Set(ids.filter(Boolean)));
   const chunks: string[][] = [];
   for (let i = 0; i < uniqueIds.length; i += 250) {
     chunks.push(uniqueIds.slice(i, i + 250));
   }
   for (let i = 0; i < chunks.length; i += 3) {
+    if (isFirestoreQuotaPaused()) return;
     const group = chunks.slice(i, i + 3);
     await Promise.all(
       group.map((chunk) => {
         const batch = writeBatch(db);
         chunk.forEach((id) => batch.delete(doc(db, TKA_SUBMISSIONS_COLLECTION, id)));
-        return withTkaFirestoreTimeout(batch.commit().catch(() => undefined), 4500, undefined);
+        return withTkaFirestoreTimeout(
+          batch.commit().catch((err) => {
+            if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
+            return undefined;
+          }),
+          4500,
+          undefined
+        );
       })
     );
   }

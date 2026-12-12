@@ -20,7 +20,7 @@ import { upsertStudentsToFirestore } from '../../utils/studentFirestore';
 import { saveTeachersToFirestoreBatch } from '../../utils/teacherFirestore';
 import { saveStoredProfile } from '../../utils/storage';
 import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
-import { db, guardReadOnlyFirestore } from '../../utils/firebase';
+import { db, guardReadOnlyFirestore, isFirestoreQuotaPaused, isQuotaExhaustedError, markFirestoreQuotaPaused } from '../../utils/firebase';
 import { SCHOOLS_COLLECTION } from '../../utils/examAnswerKeyFirestore';
 import { cleanSchoolNpsn } from '../../utils/learningAdminFirestore';
 
@@ -622,21 +622,26 @@ export const DapodikImportModal: React.FC<Props> = ({
         saveStoredProfile(updatedProfile);
         onUpdateProfile?.(updatedProfile);
         const npsnKey = cleanSchoolNpsn(updatedProfile.npsn);
-        await setDoc(
-          doc(db, SCHOOLS_COLLECTION, npsnKey),
-          {
-            ...updatedProfile,
-            npsn: npsnKey,
-            updatedAt: new Date().toISOString(),
-            serverTime: serverTimestamp(),
-          },
-          { merge: true }
-        );
-        showToast('Identitas Profil Sekolah dari Dapodik berhasil disinkronkan!', 'success');
+        if (isFirestoreQuotaPaused()) {
+          showToast('Profil sekolah disimpan lokal (kuota tulis harian Cloud sedang habis).', 'success');
+        } else {
+          await setDoc(
+            doc(db, SCHOOLS_COLLECTION, npsnKey),
+            {
+              ...updatedProfile,
+              npsn: npsnKey,
+              updatedAt: new Date().toISOString(),
+              serverTime: serverTimestamp(),
+            },
+            { merge: true }
+          );
+          showToast('Identitas Profil Sekolah dari Dapodik berhasil disinkronkan!', 'success');
+        }
       }
       setPreviewSummary(null);
       onClose();
     } catch (err: any) {
+      if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
       showToast('Gagal sinkronisasi Dapodik: ' + (err?.message || err), 'error');
     } finally {
       setIsLoading(false);

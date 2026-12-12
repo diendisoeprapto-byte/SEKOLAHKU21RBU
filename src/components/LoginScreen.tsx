@@ -28,7 +28,7 @@ import {
   saveStoredTeachers,
 } from '../utils/storage';
 import { SYSTEM_CREDIT_TEXT } from '../utils/ownershipWatermark';
-import { db } from '../utils/firebase';
+import { db, isFirestoreQuotaPaused, isQuotaExhaustedError, markFirestoreQuotaPaused } from '../utils/firebase';
 import { fetchTeachersFromFirestore } from '../utils/teacherFirestore';
 import { fetchStudentsFromFirestore } from '../utils/studentFirestore';
 import {
@@ -310,12 +310,14 @@ export const LoginScreen: React.FC<Props> = ({
 
         if (p === storedAdminPass || (!isAdminPassCustomized && (p === 'admin' || p === '123'))) {
           clearLocalAdminLockout();
-          if (liveAdminCreds && ((liveAdminCreds.failedAttempts || 0) > 0 || liveAdminCreds.lockedUntil)) {
+          if (liveAdminCreds && ((liveAdminCreds.failedAttempts || 0) > 0 || liveAdminCreds.lockedUntil) && !isFirestoreQuotaPaused()) {
             void setDoc(
               doc(db, 'settings', 'admin_credentials'),
               { failedAttempts: 0, lockedUntil: null, updatedAt: new Date().toISOString(), serverTime: serverTimestamp() },
               { merge: true }
-            ).catch(() => {});
+            ).catch((err) => {
+              if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
+            });
           }
           persistRememberPreference(rememberMe, username, 'admin');
           onLoginSuccess({
@@ -332,16 +334,20 @@ export const LoginScreen: React.FC<Props> = ({
         const nextFailed = Math.max(Number(liveAdminCreds?.failedAttempts || 0), localLock.failedAttempts) + 1;
         const nextLockedUntil = nextFailed >= 5 ? Date.now() + 15 * 60 * 1000 : null;
         saveLocalAdminLockout({ failedAttempts: nextFailed, lockedUntil: nextLockedUntil });
-        void setDoc(
-          doc(db, 'settings', 'admin_credentials'),
-          {
-            failedAttempts: nextFailed,
-            lockedUntil: nextLockedUntil,
-            updatedAt: new Date().toISOString(),
-            serverTime: serverTimestamp(),
-          },
-          { merge: true }
-        ).catch(() => {});
+        if (!isFirestoreQuotaPaused()) {
+          void setDoc(
+            doc(db, 'settings', 'admin_credentials'),
+            {
+              failedAttempts: nextFailed,
+              lockedUntil: nextLockedUntil,
+              updatedAt: new Date().toISOString(),
+              serverTime: serverTimestamp(),
+            },
+            { merge: true }
+          ).catch((err) => {
+            if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
+          });
+        }
 
         const msg = nextLockedUntil
           ? 'Terlalu banyak percobaan salah. Akun Admin dikunci sementara 15 menit (dapat dibuka oleh Endi Soeprapto).'

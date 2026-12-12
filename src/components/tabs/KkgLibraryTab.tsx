@@ -24,7 +24,7 @@ import {
   cleanSchoolNpsn,
   saveLearningDocToFirestore,
 } from '../../utils/learningAdminFirestore';
-import { db, auth, guardReadOnlyFirestore } from '../../utils/firebase';
+import { db, auth, guardReadOnlyFirestore, isFirestoreQuotaPaused, isQuotaExhaustedError, markFirestoreQuotaPaused } from '../../utils/firebase';
 import { sanitizeInput } from '../../utils/sanitize';
 import { convertDriveUrlToEmbedUrl } from './MediaAjarTab';
 
@@ -84,6 +84,11 @@ export const KkgLibraryTab: React.FC<Props> = ({
     const cleanDrive = pubDriveUrl.trim();
     const embedUrl = cleanDrive ? convertDriveUrlToEmbedUrl(cleanDrive) : null;
 
+    if (isFirestoreQuotaPaused()) {
+      showToast('Kuota tulis harian Firestore sedang habis. Publikasi ke KKG dijeda sementara.', 'error');
+      return;
+    }
+
     setIsPublishing(true);
     try {
       await publishItemToKkgLibrary({
@@ -107,6 +112,7 @@ export const KkgLibraryTab: React.FC<Props> = ({
       setPubTopik('');
       setPubDriveUrl('');
     } catch (err: any) {
+      if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
       showToast('Gagal membagikan perangkat: ' + (err?.message || err), 'error');
     } finally {
       setIsPublishing(false);
@@ -156,6 +162,10 @@ export const KkgLibraryTab: React.FC<Props> = ({
           convertDriveUrlToEmbedUrl(rawDrive) ||
           rawDrive;
 
+        if (isFirestoreQuotaPaused()) {
+          showToast('Kuota tulis harian Firestore sedang habis. Salin ke Bank Media Ajar Cloud dijeda sementara.', 'error');
+          return;
+        }
         await addDoc(collection(db, 'media_ajar'), {
           judul: `${item.title} (Salinan KKG: ${item.schoolName})`,
           kelas: targetKelasNum,
@@ -175,6 +185,7 @@ export const KkgLibraryTab: React.FC<Props> = ({
         'success'
       );
     } catch (err: any) {
+      if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
       showToast('Gagal menyalin perangkat ke kelas Anda: ' + (err?.message || err), 'error');
     } finally {
       setCopyingId(null);

@@ -6,7 +6,7 @@ import {
   serverTimestamp,
   writeBatch,
 } from 'firebase/firestore';
-import { db, guardReadOnlyFirestore } from './firebase';
+import { db, guardReadOnlyFirestore, isFirestoreQuotaPaused, isQuotaExhaustedError, markFirestoreQuotaPaused } from './firebase';
 import { APP_VERSION, APP_VERSION_FOOTER_TEXT } from './appVersion';
 import { getLocalTodayStr } from './dateUtils';
 import {
@@ -544,6 +544,10 @@ async function executeStagedBatches(
       totalDocs: ops.length,
     });
 
+    if (isFirestoreQuotaPaused()) {
+      warningsCount += ops.length - i;
+      break;
+    }
     try {
       const batch = writeBatch(db);
       chunk.forEach((op) => {
@@ -560,6 +564,11 @@ async function executeStagedBatches(
       await batch.commit();
       committedCount += chunk.length;
     } catch (batchErr) {
+      if (isQuotaExhaustedError(batchErr)) {
+        markFirestoreQuotaPaused(batchErr);
+        warningsCount += ops.length - i;
+        break;
+      }
       console.warn(
         `[schoolBackupService] Batch ${batchIdx}/${totalBatches} gagal massal, beralih ke penulisan individual aman:`,
         batchErr
@@ -567,6 +576,10 @@ async function executeStagedBatches(
       // Fallback per sub-batch 25 dokumen agar 1 dokumen bermasalah tidak membatalkan ratusan dokumen valid
       const { setDoc, deleteDoc } = await import('firebase/firestore');
       for (const op of chunk) {
+        if (isFirestoreQuotaPaused()) {
+          warningsCount += 1;
+          continue;
+        }
         try {
           if (op.type === 'delete') {
             await deleteDoc(op.ref);
@@ -574,7 +587,10 @@ async function executeStagedBatches(
             await setDoc(op.ref, op.data, op.merge ? { merge: true } : {});
           }
           committedCount += 1;
-        } catch {
+        } catch (opErr) {
+          if (isQuotaExhaustedError(opErr)) {
+            markFirestoreQuotaPaused(opErr);
+          }
           warningsCount += 1;
         }
       }

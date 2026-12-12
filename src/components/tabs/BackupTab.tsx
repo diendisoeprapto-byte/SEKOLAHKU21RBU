@@ -45,7 +45,7 @@ import {
   resetStoredAdminPassword,
 } from '../../utils/storage';
 import { cleanAndCompressLogoFile, compressQuestionImage } from '../../utils/imageUtils';
-import { testConnection, handleFirestoreError, OperationType, db, notifyCloudSyncState } from '../../utils/firebase';
+import { testConnection, handleFirestoreError, OperationType, db, notifyCloudSyncState, isFirestoreQuotaPaused, isQuotaExhaustedError, markFirestoreQuotaPaused } from '../../utils/firebase';
 import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { saveTeachersToFirestoreBatch } from '../../utils/teacherFirestore';
 import { saveStudentsToFirestoreBatch } from '../../utils/studentFirestore';
@@ -234,6 +234,11 @@ export const BackupTab: React.FC<Props> = ({
 
   const handleSyncLocalAccountsToCloud = async () => {
     if (isSyncingAccounts) return;
+    if (isFirestoreQuotaPaused()) {
+      notifyCloudSyncState('offline');
+      showToast('Kuota tulis harian Firestore sedang habis. Sinkronisasi dijeda sementara.', 'error');
+      return;
+    }
     setIsSyncingAccounts(true);
     notifyCloudSyncState('syncing');
     try {
@@ -261,6 +266,7 @@ export const BackupTab: React.FC<Props> = ({
         'success'
       );
     } catch (error) {
+      if (isQuotaExhaustedError(error)) markFirestoreQuotaPaused(error);
       notifyCloudSyncState('offline');
       showToast('Gagal menyinkronkan akun lokal ke Cloud Firestore.', 'error');
       console.error(error);

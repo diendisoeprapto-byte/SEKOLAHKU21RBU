@@ -29,7 +29,14 @@ import {
   WorkPerformanceCustomHoliday,
   WorkPerformanceProfileSettings,
 } from '../types';
-import { db, guardReadOnlyFirestore, isCurrentSessionReadOnly } from './firebase';
+import {
+  db,
+  guardReadOnlyFirestore,
+  isCurrentSessionReadOnly,
+  isFirestoreQuotaPaused,
+  isQuotaExhaustedError,
+  markFirestoreQuotaPaused,
+} from './firebase';
 import { DEFAULT_NPSN } from './attendanceSettings';
 import { cleanTenantId, SCHOOLS_COLLECTION } from './examAnswerKeyFirestore';
 import { safeSetLocalStorage } from './storage';
@@ -2534,6 +2541,7 @@ export async function saveWorkActivity(
   record: WorkActivityRecord
 ): Promise<void> {
   guardReadOnlyFirestore('Simpan Aktivitas Kinerja');
+  if (isFirestoreQuotaPaused()) return;
   const safeNpsn = cleanTenantId(npsn || DEFAULT_NPSN) || DEFAULT_NPSN;
   const docId = cleanTenantId(record.id) || `act_${Date.now()}`;
   const cleanRecord = stripUndefinedFields({
@@ -2543,14 +2551,22 @@ export async function saveWorkActivity(
     updatedAt: new Date().toISOString(),
   });
 
-  await setDoc(
-    doc(db, SCHOOLS_COLLECTION, safeNpsn, WORK_ACTIVITIES_SUBCOLLECTION, docId),
-    {
-      ...cleanRecord,
-      serverUpdatedAt: serverTimestamp(),
-    },
-    { merge: true }
-  );
+  try {
+    await setDoc(
+      doc(db, SCHOOLS_COLLECTION, safeNpsn, WORK_ACTIVITIES_SUBCOLLECTION, docId),
+      {
+        ...cleanRecord,
+        serverUpdatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  } catch (err) {
+    if (isQuotaExhaustedError(err)) {
+      markFirestoreQuotaPaused(err);
+      return;
+    }
+    throw err;
+  }
 }
 
 export async function saveWorkActivitiesBatch(
@@ -2558,31 +2574,40 @@ export async function saveWorkActivitiesBatch(
   records: WorkActivityRecord[]
 ): Promise<number> {
   guardReadOnlyFirestore('Impor Batch Aktivitas Kinerja');
-  if (records.length === 0) return 0;
+  if (records.length === 0 || isFirestoreQuotaPaused()) return 0;
   const safeNpsn = cleanTenantId(npsn || DEFAULT_NPSN) || DEFAULT_NPSN;
   let savedCount = 0;
 
-  for (let i = 0; i < records.length; i += 300) {
-    const chunk = records.slice(i, i + 300);
-    const batch = writeBatch(db);
-    chunk.forEach((rec) => {
-      const docId = cleanTenantId(rec.id) || `act_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-      const cleanRec = stripUndefinedFields({
-        ...rec,
-        id: docId,
-        npsn: safeNpsn,
+  try {
+    for (let i = 0; i < records.length; i += 300) {
+      if (isFirestoreQuotaPaused()) break;
+      const chunk = records.slice(i, i + 300);
+      const batch = writeBatch(db);
+      chunk.forEach((rec) => {
+        const docId = cleanTenantId(rec.id) || `act_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        const cleanRec = stripUndefinedFields({
+          ...rec,
+          id: docId,
+          npsn: safeNpsn,
+        });
+        batch.set(
+          doc(db, SCHOOLS_COLLECTION, safeNpsn, WORK_ACTIVITIES_SUBCOLLECTION, docId),
+          {
+            ...cleanRec,
+            serverUpdatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
       });
-      batch.set(
-        doc(db, SCHOOLS_COLLECTION, safeNpsn, WORK_ACTIVITIES_SUBCOLLECTION, docId),
-        {
-          ...cleanRec,
-          serverUpdatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      );
-    });
-    await batch.commit();
-    savedCount += chunk.length;
+      await batch.commit();
+      savedCount += chunk.length;
+    }
+  } catch (err) {
+    if (isQuotaExhaustedError(err)) {
+      markFirestoreQuotaPaused(err);
+      return savedCount;
+    }
+    throw err;
   }
 
   return savedCount;
@@ -2593,10 +2618,19 @@ export async function deleteWorkActivity(
   activityId: string
 ): Promise<void> {
   guardReadOnlyFirestore('Hapus Aktivitas Kinerja');
+  if (isFirestoreQuotaPaused()) return;
   const safeNpsn = cleanTenantId(npsn || DEFAULT_NPSN) || DEFAULT_NPSN;
   const docId = cleanTenantId(activityId);
   if (!docId) return;
-  await deleteDoc(doc(db, SCHOOLS_COLLECTION, safeNpsn, WORK_ACTIVITIES_SUBCOLLECTION, docId));
+  try {
+    await deleteDoc(doc(db, SCHOOLS_COLLECTION, safeNpsn, WORK_ACTIVITIES_SUBCOLLECTION, docId));
+  } catch (err) {
+    if (isQuotaExhaustedError(err)) {
+      markFirestoreQuotaPaused(err);
+      return;
+    }
+    throw err;
+  }
 }
 
 function shouldReplaceWithUploadedFinalIndicators(
@@ -2743,14 +2777,24 @@ export async function saveRenkinIndicatorsForYear(params: {
   } catch {
     // Ignore storage error
   }
-  await setDoc(
-    doc(db, SCHOOLS_COLLECTION, safeNpsn, RENKIN_INDICATORS_SUBCOLLECTION, String(params.year)),
-    {
-      ...payload,
-      serverUpdatedAt: serverTimestamp(),
-    },
-    { merge: true }
-  );
+  if (!isFirestoreQuotaPaused()) {
+    try {
+      await setDoc(
+        doc(db, SCHOOLS_COLLECTION, safeNpsn, RENKIN_INDICATORS_SUBCOLLECTION, String(params.year)),
+        {
+          ...payload,
+          serverUpdatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+    } catch (err) {
+      if (isQuotaExhaustedError(err)) {
+        markFirestoreQuotaPaused(err);
+        return payload;
+      }
+      throw err;
+    }
+  }
   return payload;
 }
 
@@ -2843,14 +2887,24 @@ export async function saveWorkPerformanceProfile(
   } catch {
     // Ignore storage error
   }
-  await setDoc(
-    doc(db, SCHOOLS_COLLECTION, safeNpsn, 'settings', EKINERJA_PROFILE_SETTING_DOC_ID),
-    {
-      ...normalized,
-      serverUpdatedAt: serverTimestamp(),
-    },
-    { merge: true }
-  );
+  if (!isFirestoreQuotaPaused()) {
+    try {
+      await setDoc(
+        doc(db, SCHOOLS_COLLECTION, safeNpsn, 'settings', EKINERJA_PROFILE_SETTING_DOC_ID),
+        {
+          ...normalized,
+          serverUpdatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+    } catch (err) {
+      if (isQuotaExhaustedError(err)) {
+        markFirestoreQuotaPaused(err);
+        return normalized;
+      }
+      throw err;
+    }
+  }
   return normalized;
 }
 
@@ -3243,14 +3297,23 @@ export async function saveBehaviorAssessment(
   const existingLocal = getStoredBehaviorAssessmentsLocal().filter((x) => x.id !== docId);
   saveStoredBehaviorAssessmentsLocal([cleanRecord, ...existingLocal]);
 
-  await setDoc(
-    doc(db, SCHOOLS_COLLECTION, safeNpsn, BEHAVIOR_ASSESSMENTS_SUBCOLLECTION, docId),
-    {
-      ...cleanRecord,
-      serverUpdatedAt: serverTimestamp(),
-    },
-    { merge: true }
-  );
+  if (isFirestoreQuotaPaused()) return;
+  try {
+    await setDoc(
+      doc(db, SCHOOLS_COLLECTION, safeNpsn, BEHAVIOR_ASSESSMENTS_SUBCOLLECTION, docId),
+      {
+        ...cleanRecord,
+        serverUpdatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  } catch (err) {
+    if (isQuotaExhaustedError(err)) {
+      markFirestoreQuotaPaused(err);
+      return;
+    }
+    throw err;
+  }
 }
 
 // ============================================================================
@@ -3417,14 +3480,24 @@ export async function saveIndicatorRealization(
   const existingLocal = getStoredIndicatorRealizationsLocal().filter((x) => x.id !== docId);
   saveStoredIndicatorRealizationsLocal([cleanRecord, ...existingLocal]);
 
-  await setDoc(
-    doc(db, SCHOOLS_COLLECTION, safeNpsn, INDICATOR_REALIZATIONS_SUBCOLLECTION, docId),
-    {
-      ...cleanRecord,
-      serverUpdatedAt: serverTimestamp(),
-    },
-    { merge: true }
-  );
+  if (!isFirestoreQuotaPaused()) {
+    try {
+      await setDoc(
+        doc(db, SCHOOLS_COLLECTION, safeNpsn, INDICATOR_REALIZATIONS_SUBCOLLECTION, docId),
+        {
+          ...cleanRecord,
+          serverUpdatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+    } catch (err) {
+      if (isQuotaExhaustedError(err)) {
+        markFirestoreQuotaPaused(err);
+        return cleanRecord;
+      }
+      throw err;
+    }
+  }
 
   return cleanRecord;
 }
@@ -3441,9 +3514,18 @@ export async function deleteIndicatorRealization(
   const existingLocal = getStoredIndicatorRealizationsLocal().filter((x) => x.id !== cleanId);
   saveStoredIndicatorRealizationsLocal(existingLocal);
 
-  await deleteDoc(
-    doc(db, SCHOOLS_COLLECTION, safeNpsn, INDICATOR_REALIZATIONS_SUBCOLLECTION, cleanId)
-  );
+  if (isFirestoreQuotaPaused()) return;
+  try {
+    await deleteDoc(
+      doc(db, SCHOOLS_COLLECTION, safeNpsn, INDICATOR_REALIZATIONS_SUBCOLLECTION, cleanId)
+    );
+  } catch (err) {
+    if (isQuotaExhaustedError(err)) {
+      markFirestoreQuotaPaused(err);
+      return;
+    }
+    throw err;
+  }
 }
 
 export interface ThreePerformancePercentagesSummary {

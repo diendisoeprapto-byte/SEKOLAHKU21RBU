@@ -1,18 +1,9 @@
-import { doc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
+import { doc, onSnapshot } from 'firebase/firestore';
 import { ActiveUser } from '../types';
+import { auth, db } from './firebase';
 import {
-  auth,
-  db,
-  isFirestoreQuotaPaused,
-  isQuotaExhaustedError,
-  markFirestoreQuotaPaused,
-  tenantDoc,
-} from './firebase';
-import {
-  IMMUTABLE_BUNDLE_IDS,
   IMMUTABLE_LOCAL_KEYS,
   readLocalJsonWithMigration,
-  safeMergeBundledField,
   writeImmutableLocalJson,
 } from './immutableStorage';
 
@@ -44,10 +35,15 @@ export interface AdminLockoutState {
 }
 
 /**
- * Memanfaatkan auth.currentUser atau menghasilkan pseudo uid stabil berbasis username/role tanpa signInAnonymously.
+ * Memanfaatkan auth.currentUser atau menghasilkan pseudo uid stabil berbasis username/role
+ * tanpa menulis otomatis ke Firestore pada setiap proses login/refresh.
  */
 export async function ensureFirebaseSessionUser(user: ActiveUser): Promise<string | null> {
   try {
+    if (user.role === 'guest' || user.role === 'wali_murid') {
+      return null;
+    }
+
     const fbUser = auth.currentUser;
     const uid = fbUser?.uid || `user_${String(user.username || user.role || 'guest').toLowerCase().replace(/[^a-z0-9]/g, '_')}`;
 
@@ -60,13 +56,16 @@ export async function ensureFirebaseSessionUser(user: ActiveUser): Promise<strin
     let cachedSig = lastSyncedSessionSig;
     if (!cachedSig) {
       try {
-        cachedSig = window.sessionStorage?.getItem(SESSION_USER_SIG_KEY) || '';
+        cachedSig =
+          window.localStorage?.getItem(SESSION_USER_SIG_KEY) ||
+          window.sessionStorage?.getItem(SESSION_USER_SIG_KEY) ||
+          '';
       } catch {
         cachedSig = '';
       }
     }
 
-    if (cachedSig === sig || isFirestoreQuotaPaused()) {
+    if (cachedSig === sig) {
       lastSyncedSessionSig = sig;
       return uid;
     }
@@ -94,51 +93,16 @@ export async function ensureFirebaseSessionUser(user: ActiveUser): Promise<strin
       });
     } catch {}
 
-    const payload = {
-      ...bundleUserEntry,
-      serverTime: serverTimestamp(),
-    };
-
-    if (fbUser?.uid && !isFirestoreQuotaPaused()) {
-      const results = await Promise.allSettled([
-        setDoc(tenantDoc('users', uid), payload, { merge: true }),
-        setDoc(doc(db, 'users', uid), payload, { merge: true }),
-        safeMergeBundledField({
-          bundleId: IMMUTABLE_BUNDLE_IDS.USERS,
-          rootField: 'usersById',
-          entryKey: uid,
-          entryValue: bundleUserEntry,
-        }),
-      ]);
-
-      const quotaErr = results.find(
-        (r): r is PromiseRejectedResult => r.status === 'rejected' && isQuotaExhaustedError(r.reason)
-      );
-      if (quotaErr) {
-        markFirestoreQuotaPaused(quotaErr.reason);
-        return uid;
-      }
-    } else if (!isFirestoreQuotaPaused()) {
-      void safeMergeBundledField({
-        bundleId: IMMUTABLE_BUNDLE_IDS.USERS,
-        rootField: 'usersById',
-        entryKey: uid,
-        entryValue: bundleUserEntry,
-      });
-    }
-
     lastSyncedSessionSig = sig;
     try {
       window.sessionStorage?.setItem(SESSION_USER_SIG_KEY, sig);
+      window.localStorage?.setItem(SESSION_USER_SIG_KEY, sig);
     } catch {
       // ignore
     }
 
     return uid;
-  } catch (err) {
-    if (isQuotaExhaustedError(err)) {
-      markFirestoreQuotaPaused(err);
-    }
+  } catch {
     return null;
   }
 }

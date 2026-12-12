@@ -11,7 +11,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { ActiveUser, Student } from '../types';
-import { db, guardReadOnlyFirestore } from './firebase';
+import { db, guardReadOnlyFirestore, isFirestoreQuotaPaused, isQuotaExhaustedError, markFirestoreQuotaPaused } from './firebase';
 import { isEndiSoepraptoUser } from './sarahAttachments';
 import { getStoredCBTResults, getStoredTKAResults, getStoredTKASubmissions } from './storage';
 
@@ -161,17 +161,20 @@ export async function saveHasilUjianToFirestore(payload: {
 
   writeLocalHasilUjianCache(docId, record);
 
-  try {
-    await setDoc(
-      doc(db, 'hasil_ujian', docId),
-      {
-        ...record,
-        serverTime: serverTimestamp(),
-      },
-      { merge: true }
-    );
-  } catch (err) {
-    console.warn('[hasil_ujian] Cloud sync tertunda (tersimpan di cache lokal):', err);
+  if (!isFirestoreQuotaPaused()) {
+    try {
+      await setDoc(
+        doc(db, 'hasil_ujian', docId),
+        {
+          ...record,
+          serverTime: serverTimestamp(),
+        },
+        { merge: true }
+      );
+    } catch (err) {
+      if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
+      console.warn('[hasil_ujian] Cloud sync tertunda (tersimpan di cache lokal):', err);
+    }
   }
 
   return record;
@@ -433,36 +436,39 @@ export async function appendEndiPrivateChatMessage(
   deduped.push(message);
   writeLocalEndiPrivateChats(deduped);
 
-  try {
-    const parentRef = doc(db, 'sarah_private_chats', ENDI_PRIVATE_DOC_ID);
-    await setDoc(
-      parentRef,
-      {
-        owner: 'Endi Soeprapto',
-        isolated: true,
-        updated_at: new Date().toISOString(),
-        serverTime: serverTimestamp(),
-      },
-      { merge: true }
-    );
+  if (!isFirestoreQuotaPaused()) {
+    try {
+      const parentRef = doc(db, 'sarah_private_chats', ENDI_PRIVATE_DOC_ID);
+      await setDoc(
+        parentRef,
+        {
+          owner: 'Endi Soeprapto',
+          isolated: true,
+          updated_at: new Date().toISOString(),
+          serverTime: serverTimestamp(),
+        },
+        { merge: true }
+      );
 
-    const msgRef = doc(
-      db,
-      'sarah_private_chats',
-      ENDI_PRIVATE_DOC_ID,
-      'messages',
-      message.id
-    );
-    await setDoc(msgRef, {
-      sender: message.sender,
-      text: String(message.text || '').slice(0, 40000),
-      timestamp: message.timestamp || new Date().toISOString(),
-      ...(message.stickerId ? { stickerId: message.stickerId } : {}),
-      ...(message.attachmentsMeta ? { attachmentsMeta: message.attachmentsMeta } : {}),
-      serverTime: serverTimestamp(),
-    });
-  } catch (err) {
-    console.warn('[sarah_private_chats] Simpan cloud tertunda (aman di lokal):', err);
+      const msgRef = doc(
+        db,
+        'sarah_private_chats',
+        ENDI_PRIVATE_DOC_ID,
+        'messages',
+        message.id
+      );
+      await setDoc(msgRef, {
+        sender: message.sender,
+        text: String(message.text || '').slice(0, 40000),
+        timestamp: message.timestamp || new Date().toISOString(),
+        ...(message.stickerId ? { stickerId: message.stickerId } : {}),
+        ...(message.attachmentsMeta ? { attachmentsMeta: message.attachmentsMeta } : {}),
+        serverTime: serverTimestamp(),
+      });
+    } catch (err) {
+      if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
+      console.warn('[sarah_private_chats] Simpan cloud tertunda (aman di lokal):', err);
+    }
   }
 }
 
@@ -474,6 +480,7 @@ export async function clearEndiPrivateChatMessages(
     return;
   }
   writeLocalEndiPrivateChats([]);
+  if (isFirestoreQuotaPaused()) return;
   try {
     const msgRef = collection(db, 'sarah_private_chats', ENDI_PRIVATE_DOC_ID, 'messages');
     const snap = await getDocs(msgRef);
@@ -483,6 +490,7 @@ export async function clearEndiPrivateChatMessages(
       await batch.commit();
     }
   } catch (err) {
+    if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
     console.warn('[sarah_private_chats] Hapus cloud gagal:', err);
   }
 }

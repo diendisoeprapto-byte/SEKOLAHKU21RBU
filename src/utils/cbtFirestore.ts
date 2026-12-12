@@ -11,7 +11,13 @@ import {
   QuerySnapshot,
   DocumentData,
 } from 'firebase/firestore';
-import { db, guardReadOnlyFirestore } from './firebase';
+import {
+  db,
+  guardReadOnlyFirestore,
+  isFirestoreQuotaPaused,
+  isQuotaExhaustedError,
+  markFirestoreQuotaPaused,
+} from './firebase';
 import { CBTExam, CBTQuestion } from '../types';
 import { runWithoutStorageSync, saveStoredCBTExams, safeSetLocalStorage } from './storage';
 import {
@@ -198,6 +204,7 @@ export async function saveCbtExamToFirestore(
   orderIndex?: number
 ): Promise<boolean> {
   guardReadOnlyFirestore('Simpan Paket Ujian CBT');
+  if (isFirestoreQuotaPaused()) return false;
   try {
     const examId = sanitizeExamId(exam.id);
     const docRef = doc(db, CBT_EXAMS_COLLECTION, examId);
@@ -312,6 +319,7 @@ export async function saveCbtExamToFirestore(
     safeSetLocalStorage('sekolahku_cbt_exams_seeded', 'true');
     return primaryWriteOk;
   } catch (error) {
+    if (isQuotaExhaustedError(error)) markFirestoreQuotaPaused(error);
     console.error(`Gagal menyimpan paket CBT ${exam.id} ke Firestore:`, error);
     return false;
   }
@@ -322,6 +330,7 @@ export async function saveCbtExamToFirestore(
  */
 export async function deleteCbtExamFromFirestore(examId: string): Promise<boolean> {
   guardReadOnlyFirestore('Hapus Paket Ujian CBT');
+  if (isFirestoreQuotaPaused()) return false;
   try {
     const safeId = sanitizeExamId(examId);
     let prevChunkCount = 0;
@@ -335,13 +344,16 @@ export async function deleteCbtExamFromFirestore(examId: string): Promise<boolea
     }
 
     await deleteDoc(doc(db, CBT_EXAMS_COLLECTION, safeId));
-    if (prevChunkCount > 0) {
+    if (prevChunkCount > 0 && !isFirestoreQuotaPaused()) {
       await deleteChunkDocsRange(safeId, 0, prevChunkCount);
     }
-    await deleteSeparatedExamFromTenant(safeId);
+    if (!isFirestoreQuotaPaused()) {
+      await deleteSeparatedExamFromTenant(safeId);
+    }
     safeSetLocalStorage('sekolahku_cbt_exams_seeded', 'true');
     return true;
   } catch (error) {
+    if (isQuotaExhaustedError(error)) markFirestoreQuotaPaused(error);
     console.error(`Gagal menghapus paket CBT ${examId} dari Firestore:`, error);
     return false;
   }
@@ -352,11 +364,13 @@ export async function deleteCbtExamFromFirestore(examId: string): Promise<boolea
  */
 export async function saveCbtExamsBatchToFirestore(exams: CBTExam[]): Promise<boolean> {
   guardReadOnlyFirestore('Simpan Batch Paket Ujian CBT');
+  if (isFirestoreQuotaPaused()) return false;
   try {
     let allOk = true;
     if (exams && exams.length > 0) {
       const CONCURRENCY = 4;
       for (let i = 0; i < exams.length; i += CONCURRENCY) {
+        if (isFirestoreQuotaPaused()) return false;
         const results = await Promise.all(
           exams.slice(i, i + CONCURRENCY).map((exam, offset) => saveCbtExamToFirestore(exam, i + offset))
         );
@@ -368,6 +382,7 @@ export async function saveCbtExamsBatchToFirestore(exams: CBTExam[]): Promise<bo
     safeSetLocalStorage('sekolahku_cbt_exams_seeded', 'true');
     return allOk;
   } catch (error) {
+    if (isQuotaExhaustedError(error)) markFirestoreQuotaPaused(error);
     console.error('Gagal menyimpan batch paket CBT ke Firestore:', error);
     return false;
   }
@@ -378,11 +393,16 @@ export async function saveCbtExamsBatchToFirestore(exams: CBTExam[]): Promise<bo
  */
 export async function replaceCbtExamsInFirestore(exams: CBTExam[]): Promise<boolean> {
   guardReadOnlyFirestore('Sinkronisasi Koleksi Ujian CBT');
+  const normalized = (exams || []).map((ex, idx) => ({
+    ...ex,
+    id: sanitizeExamId(ex.id, idx),
+  }));
+  safeSetLocalStorage('sekolahku_cbt_exams_seeded', 'true');
+  runWithoutStorageSync(() => {
+    saveStoredCBTExams(normalized);
+  });
+  if (isFirestoreQuotaPaused()) return false;
   try {
-    const normalized = (exams || []).map((ex, idx) => ({
-      ...ex,
-      id: sanitizeExamId(ex.id, idx),
-    }));
     const targetIds = new Set(normalized.map((ex) => ex.id));
 
     const existingSnap = await getDocs(collection(db, CBT_EXAMS_COLLECTION));
@@ -395,31 +415,32 @@ export async function replaceCbtExamsInFirestore(exams: CBTExam[]): Promise<bool
       }
     });
 
-      if (staleIds.length > 0) {
+    if (staleIds.length > 0) {
       const CHUNK_SIZE = 350;
       for (let i = 0; i < staleIds.length; i += CHUNK_SIZE) {
+        if (isFirestoreQuotaPaused()) return false;
         const chunk = staleIds.slice(i, i + CHUNK_SIZE);
         const batch = writeBatch(db);
         chunk.forEach((id) => batch.delete(doc(db, CBT_EXAMS_COLLECTION, id)));
         await batch.commit();
         for (const staleId of chunk) {
-          if (!staleId.includes(SOAL_CHUNK_MARKER)) {
+          if (!staleId.includes(SOAL_CHUNK_MARKER) && !isFirestoreQuotaPaused()) {
             await deleteSeparatedExamFromTenant(staleId);
           }
         }
       }
     }
 
-    if (normalized.length > 0) {
+    if (normalized.length > 0 && !isFirestoreQuotaPaused()) {
       await saveCbtExamsBatchToFirestore(normalized);
     }
 
-    safeSetLocalStorage('sekolahku_cbt_exams_seeded', 'true');
-    runWithoutStorageSync(() => {
-      saveStoredCBTExams(normalized);
-    });
     return true;
   } catch (error) {
+    if (isQuotaExhaustedError(error)) {
+      markFirestoreQuotaPaused(error);
+      return false;
+    }
     console.error('Gagal mengganti koleksi CBT di Firestore:', error);
     throw error;
   }

@@ -1,7 +1,7 @@
 import * as faceapi from '@vladmandic/face-api';
 import { doc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
 import { Student } from '../types';
-import { db, guardReadOnlyFirestore } from './firebase';
+import { db, guardReadOnlyFirestore, isFirestoreQuotaPaused, isQuotaExhaustedError, markFirestoreQuotaPaused } from './firebase';
 import { notifyStorageMutation, safeSetLocalStorage } from './storage';
 import { isIOSDevice } from './cameraScanner';
 
@@ -101,16 +101,19 @@ export const saveStoredFaceProfiles = (
       };
     });
 
-    setDoc(
-      doc(db, FACE_FIRESTORE_COLLECTION, FACE_FIRESTORE_DOC),
-      {
-        profiles: cloudSafe,
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    ).catch((err) => {
-      console.warn('Sync profil wajah ke Firestore background warning:', err);
-    });
+    if (!isFirestoreQuotaPaused()) {
+      setDoc(
+        doc(db, FACE_FIRESTORE_COLLECTION, FACE_FIRESTORE_DOC),
+        {
+          profiles: cloudSafe,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      ).catch((err) => {
+        if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
+        console.warn('Sync profil wajah ke Firestore background warning:', err);
+      });
+    }
   }
 };
 

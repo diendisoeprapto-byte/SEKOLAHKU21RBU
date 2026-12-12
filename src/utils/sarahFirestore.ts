@@ -15,7 +15,7 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { db, guardReadOnlyFirestore } from './firebase';
+import { db, guardReadOnlyFirestore, isFirestoreQuotaPaused, isQuotaExhaustedError, markFirestoreQuotaPaused } from './firebase';
 import { ActiveUser, CBTQuestion, Subject } from '../types';
 import {
   getStoredAttendance,
@@ -168,6 +168,7 @@ export async function syncSarahConfigToFirestore(
   updatedBy?: string
 ): Promise<void> {
   guardReadOnlyFirestore('Sinkronisasi Konfigurasi SARAH');
+  if (isFirestoreQuotaPaused()) return;
   try {
     const ref = doc(db, 'settings', SARAH_CONFIG_DOC_PATH);
     const existing = await getDoc(ref);
@@ -185,6 +186,7 @@ export async function syncSarahConfigToFirestore(
       );
     }
   } catch (err) {
+    if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
     console.warn('Sync settings/sarah_config info:', err);
   }
 }
@@ -256,6 +258,7 @@ export async function addSarahKnowledgeItem(
   payload: Omit<SarahKnowledgeItem, 'id' | 'created_at'>
 ): Promise<string> {
   guardReadOnlyFirestore('Tambah Pengetahuan SARAH');
+  if (isFirestoreQuotaPaused()) return '';
   const docId = `kb_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const cleanData = {
     id: docId,
@@ -268,13 +271,24 @@ export async function addSarahKnowledgeItem(
     disetujui_oleh: (payload.disetujui_oleh || 'Guru').trim().slice(0, 120),
     created_at: serverTimestamp(),
   };
-  await setDoc(doc(db, SARAH_KB_COLLECTION, docId), cleanData);
+  try {
+    await setDoc(doc(db, SARAH_KB_COLLECTION, docId), cleanData);
+  } catch (err) {
+    if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
+    throw err;
+  }
   return docId;
 }
 
 export async function deleteSarahKnowledgeItem(docId: string): Promise<void> {
   guardReadOnlyFirestore('Hapus Pengetahuan SARAH');
-  await deleteDoc(doc(db, SARAH_KB_COLLECTION, docId));
+  if (isFirestoreQuotaPaused()) return;
+  try {
+    await deleteDoc(doc(db, SARAH_KB_COLLECTION, docId));
+  } catch (err) {
+    if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
+    throw err;
+  }
 }
 
 export function subscribeToSarahStudentLogs(
@@ -320,6 +334,7 @@ export async function logSarahStudentQuestion(
   entry: Omit<SarahStudentLogItem, 'id' | 'created_at'>
 ): Promise<void> {
   guardReadOnlyFirestore('Catat Log Pertanyaan SARAH');
+  if (isFirestoreQuotaPaused()) return;
   try {
     const ref = await addDoc(collection(db, SARAH_STUDENT_LOGS_COLLECTION), {
       id: `log_${Date.now()}`,
@@ -334,6 +349,7 @@ export async function logSarahStudentQuestion(
     });
     await setDoc(doc(db, SARAH_STUDENT_LOGS_COLLECTION, ref.id), { id: ref.id }, { merge: true });
   } catch (err) {
+    if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
     console.warn('Gagal mencatat log pertanyaan siswa SARAH:', err);
   }
 }
@@ -447,14 +463,21 @@ export async function createSarahChatSession(params: {
   guardReadOnlyFirestore('Buat Sesi Chat SARAH');
   const sessionId = `sess_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const judul_sesi = generateSarahSessionTitle(params.firstQuestion);
-  const ref = doc(db, SARAH_CHAT_SESSIONS_COLLECTION, sessionId);
-  await setDoc(ref, {
-    user_id: params.userId.slice(0, 160),
-    role: params.role,
-    judul_sesi,
-    created_at: serverTimestamp(),
-    updated_at: serverTimestamp(),
-  });
+  if (!isFirestoreQuotaPaused()) {
+    const ref = doc(db, SARAH_CHAT_SESSIONS_COLLECTION, sessionId);
+    try {
+      await setDoc(ref, {
+        user_id: params.userId.slice(0, 160),
+        role: params.role,
+        judul_sesi,
+        created_at: serverTimestamp(),
+        updated_at: serverTimestamp(),
+      });
+    } catch (err) {
+      if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
+      else throw err;
+    }
+  }
   return {
     id: sessionId,
     user_id: params.userId,
@@ -472,34 +495,50 @@ export async function appendSarahChatMessage(params: {
 }): Promise<string> {
   guardReadOnlyFirestore('Kirim Pesan Chat SARAH');
   const cleanText = String(params.text || '').trim().slice(0, 39000);
-  if (!cleanText) return '';
-  const msgRef = await addDoc(
-    collection(db, SARAH_CHAT_SESSIONS_COLLECTION, params.sessionId, 'messages'),
-    {
-      sender: params.sender,
-      text: cleanText,
-      timestamp: serverTimestamp(),
+  if (!cleanText || isFirestoreQuotaPaused()) return '';
+  try {
+    const msgRef = await addDoc(
+      collection(db, SARAH_CHAT_SESSIONS_COLLECTION, params.sessionId, 'messages'),
+      {
+        sender: params.sender,
+        text: cleanText,
+        timestamp: serverTimestamp(),
+      }
+    );
+    await setDoc(
+      doc(db, SARAH_CHAT_SESSIONS_COLLECTION, params.sessionId),
+      { updated_at: serverTimestamp() },
+      { merge: true }
+    );
+    return msgRef.id;
+  } catch (err) {
+    if (isQuotaExhaustedError(err)) {
+      markFirestoreQuotaPaused(err);
+      return '';
     }
-  );
-  await setDoc(
-    doc(db, SARAH_CHAT_SESSIONS_COLLECTION, params.sessionId),
-    { updated_at: serverTimestamp() },
-    { merge: true }
-  );
-  return msgRef.id;
+    throw err;
+  }
 }
 
 export async function deleteSarahChatSession(sessionId: string): Promise<void> {
   guardReadOnlyFirestore('Hapus Sesi Chat SARAH');
-  if (!sessionId) return;
-  const msgsRef = collection(db, SARAH_CHAT_SESSIONS_COLLECTION, sessionId, 'messages');
-  const snap = await getDocs(query(msgsRef, limit(100)));
-  if (!snap.empty) {
-    const batch = writeBatch(db);
-    snap.forEach((d) => batch.delete(d.ref));
-    await batch.commit();
+  if (!sessionId || isFirestoreQuotaPaused()) return;
+  try {
+    const msgsRef = collection(db, SARAH_CHAT_SESSIONS_COLLECTION, sessionId, 'messages');
+    const snap = await getDocs(query(msgsRef, limit(100)));
+    if (!snap.empty) {
+      const batch = writeBatch(db);
+      snap.forEach((d) => batch.delete(d.ref));
+      await batch.commit();
+    }
+    await deleteDoc(doc(db, SARAH_CHAT_SESSIONS_COLLECTION, sessionId));
+  } catch (err) {
+    if (isQuotaExhaustedError(err)) {
+      markFirestoreQuotaPaused(err);
+      return;
+    }
+    throw err;
   }
-  await deleteDoc(doc(db, SARAH_CHAT_SESSIONS_COLLECTION, sessionId));
 }
 
 export function subscribeToMediaAjarForSarah(
@@ -2006,11 +2045,18 @@ export async function saveSarahKnowledgeLink(
     throw new Error('Judul / Topik Sumber wajib diisi.');
   }
 
-  await setDoc(
-    doc(db, 'schools', cleanNpsn, 'sarah_knowledge_links', id),
-    payload,
-    { merge: true }
-  );
+  if (!isFirestoreQuotaPaused()) {
+    try {
+      await setDoc(
+        doc(db, 'schools', cleanNpsn, 'sarah_knowledge_links', id),
+        payload,
+        { merge: true }
+      );
+    } catch (err) {
+      if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
+      else throw err;
+    }
+  }
 
   const prev = sarahKnowledgeLinksSessionCache.get(cleanNpsn) || [];
   const next = sortKnowledgeLinksDesc([
@@ -2030,11 +2076,18 @@ export async function toggleSarahKnowledgeLinkActive(
   const cleanNpsn = cleanSchoolNpsn(npsn);
   const id = cleanRecordId(linkId);
   const updatedAt = new Date().toISOString();
-  await setDoc(
-    doc(db, 'schools', cleanNpsn, 'sarah_knowledge_links', id),
-    { active: Boolean(nextActive), updatedAt },
-    { merge: true }
-  );
+  if (!isFirestoreQuotaPaused()) {
+    try {
+      await setDoc(
+        doc(db, 'schools', cleanNpsn, 'sarah_knowledge_links', id),
+        { active: Boolean(nextActive), updatedAt },
+        { merge: true }
+      );
+    } catch (err) {
+      if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
+      else throw err;
+    }
+  }
 
   const prev = sarahKnowledgeLinksSessionCache.get(cleanNpsn);
   if (prev) {
@@ -2054,7 +2107,14 @@ export async function deleteSarahKnowledgeLink(
   guardReadOnlyFirestore('Hapus Tautan Pengetahuan SARAH');
   const cleanNpsn = cleanSchoolNpsn(npsn);
   const id = cleanRecordId(linkId);
-  await deleteDoc(doc(db, 'schools', cleanNpsn, 'sarah_knowledge_links', id));
+  if (!isFirestoreQuotaPaused()) {
+    try {
+      await deleteDoc(doc(db, 'schools', cleanNpsn, 'sarah_knowledge_links', id));
+    } catch (err) {
+      if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
+      else throw err;
+    }
+  }
 
   const prev = sarahKnowledgeLinksSessionCache.get(cleanNpsn);
   if (prev) {

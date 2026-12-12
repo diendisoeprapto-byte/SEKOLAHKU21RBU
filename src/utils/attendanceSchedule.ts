@@ -1,5 +1,5 @@
 import { doc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
-import { db, guardReadOnlyFirestore, isFirestoreQuotaPaused } from './firebase';
+import { db, guardReadOnlyFirestore, isFirestoreQuotaPaused, isQuotaExhaustedError, markFirestoreQuotaPaused } from './firebase';
 import { safeSetLocalStorage, CLASSES_LIST } from './storage';
 
 export type ShiftType = 'pagi' | 'siang';
@@ -227,6 +227,9 @@ export async function saveClassScheduleToLocalAndCloud(
         { merge: true }
       );
     } catch (err) {
+      if (isQuotaExhaustedError(err)) {
+        markFirestoreQuotaPaused(err);
+      }
       console.warn('Gagal sinkronisasi cloud jadwal masuk rombel (data lokal aman):', err);
     }
   }

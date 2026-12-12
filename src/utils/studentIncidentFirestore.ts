@@ -24,6 +24,7 @@ import {
   db,
   guardReadOnlyFirestore,
   handleFirestoreError,
+  isFirestoreQuotaPaused,
 } from './firebase';
 
 export const STUDENT_INCIDENT_CATEGORIES: StudentIncidentCategory[] = [
@@ -437,6 +438,9 @@ export async function saveStudentIncident(
   writeLocalIncidents(tenant, nextLocal);
 
   const path = `schools/${tenant}/student_incidents/${id}`;
+  if (isFirestoreQuotaPaused()) {
+    return normalized;
+  }
   try {
     await setDoc(
       doc(db, 'schools', tenant, 'student_incidents', id),
@@ -471,6 +475,7 @@ export async function updateStudentIncidentStatus(
   );
 
   const path = `schools/${tenant}/student_incidents/${cleanId}`;
+  if (isFirestoreQuotaPaused()) return;
   try {
     await updateDoc(doc(db, 'schools', tenant, 'student_incidents', cleanId), {
       status,
@@ -503,6 +508,7 @@ export async function toggleStudentIncidentVisibility(
   );
 
   const path = `schools/${tenant}/student_incidents/${cleanId}`;
+  if (isFirestoreQuotaPaused()) return;
   try {
     await updateDoc(doc(db, 'schools', tenant, 'student_incidents', cleanId), {
       visibleToParent,
@@ -531,6 +537,7 @@ export async function deleteStudentIncident(
   );
 
   const path = `schools/${tenant}/student_incidents/${cleanId}`;
+  if (isFirestoreQuotaPaused()) return;
   try {
     await deleteDoc(doc(db, 'schools', tenant, 'student_incidents', cleanId));
   } catch (error) {

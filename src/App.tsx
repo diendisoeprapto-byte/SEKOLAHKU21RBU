@@ -77,8 +77,11 @@ import {
 import {
   IMMUTABLE_BUNDLE_IDS,
   IMMUTABLE_LOCAL_KEYS,
+  isDeletingRef,
+  hasPendingLocalChangesRef,
   isEmptyCorePayload,
   safeWriteBundledDoc,
+  setPendingLocalChanges,
   subscribeToBundledDoc,
   writeImmutableLocalJson,
 } from './utils/immutableStorage';
@@ -108,7 +111,15 @@ import {
   SYSTEM_CREDIT_TEXT,
   verifySystemOwnershipIntegrity,
 } from './utils/ownershipWatermark';
-import { isFirestoreQuotaPaused, testConnection } from './utils/firebase';
+import {
+  autoSyncPendingData,
+  forceSyncPendingQueueNow,
+  getPendingSyncCount,
+  isCurrentSessionReadOnly,
+  isFirestoreQuotaPaused,
+  registerRecoveryFlushHook,
+  testConnection,
+} from './utils/firebase';
 import {
   applyBackupMapToLocalStorage,
   pullAllDataFromCloud,
@@ -164,7 +175,9 @@ import {
 } from './utils/cbtResultFirestore';
 import {
   subscribeToTeachersCollection,
+  subscribeToUsersCollection,
   replaceTeachersInFirestore,
+  deleteTeacherPermanently,
   sortTeachersAlphabetically,
 } from './utils/teacherFirestore';
 import { getLocalTodayStr } from './utils/dateUtils';
@@ -452,7 +465,9 @@ export default function App() {
         setTeachers(sortedIdbTeachers);
         setProfile((prev) => {
           const synced = syncProfileKepsekWithTeachers(prev, sortedIdbTeachers);
-          if (synced.changed) saveStoredProfile(synced.profile);
+          if (synced.changed) {
+            runWithoutStorageSync(() => saveStoredProfile(synced.profile));
+          }
           return synced.profile;
         });
       },
@@ -463,8 +478,17 @@ export default function App() {
     });
 
     // Sinkronkan perubahan modul non-koleksi (Ekskul, Catatan, Durasi, Aktivasi) secara realtime ke cloud.
-    // Koleksi & data berfrekuensi tinggi yang sudah memiliki koleksi/outbox sendiri dilewati agar hemat kuota tulis Firestore.
+    // Koleksi & data berfrekuensi tinggi serta kunci internal/metadata dilewati agar hemat kuota tulis Firestore.
     const ISOLATED_STORAGE_KEYS = new Set<string>([
+      STORAGE_KEYS.PROFILE,
+      IMMUTABLE_LOCAL_KEYS.USERS,
+      STORAGE_KEYS.ASSESSMENTS,
+      STORAGE_KEYS.EXAM_RESET_META,
+      IMMUTABLE_LOCAL_KEYS.FINAL_GRADES,
+      IMMUTABLE_LOCAL_KEYS.FINAL_GRADE_LOCK,
+      IMMUTABLE_LOCAL_KEYS.INKLUSI_CP_TP,
+      IMMUTABLE_LOCAL_KEYS.KKTP_SETTINGS,
+      IMMUTABLE_LOCAL_KEYS.BUKU_INDUK,
       STORAGE_KEYS.TKA_QUESTIONS,
       STORAGE_KEYS.CBT_EXAMS,
       STORAGE_KEYS.TKA_SUBMISSIONS,
@@ -474,6 +498,15 @@ export default function App() {
       STORAGE_KEYS.STUDENTS,
       STORAGE_KEYS.TEACHERS,
       STORAGE_KEYS.ATTENDANCE,
+      STORAGE_KEYS.SUBJECTS_BY_CLASS,
+      STORAGE_KEYS.ACTIVE_USER,
+      LAST_SNAPSHOT_REV_KEY,
+      LAST_PUSHED_VERSION_KEY,
+      LAST_RESTORE_VERSION_KEY,
+      'sekolahku_last_snapshot_hash_v1',
+      'sekolahku_last_activity',
+      'sekolahku_last_tab',
+      'sekolahku_last_cloud_sync',
       'sekolahku_tka_questions',
       'sekolahku_cbt_exams',
       'sekolahku_tka_submissions',
@@ -488,13 +521,36 @@ export default function App() {
       'sekolahku_students',
       'sekolahku_teachers',
       'sekolahku_attendance_records',
+      'sekolahku_students_seeded',
+      'sekolahku_teachers_seeded',
+      'sekolahku_attendance_seeded',
+      'sekolahku_tka_questions_seeded',
+      'sekolahku_tka_submissions_seeded',
+      'sekolahku_cbt_exams_seeded',
+      'sekolahku_separated_exams_synced_v1',
+      'serbu21_firestore_quota_paused_until',
+      'serbu21_pending_sync_queue',
+      'serbu21_synced_session_sig_v1',
+      'serbu21_app_version',
+      'serbu21_auto_recalc_sig_v1',
+      'serbu21_attendance_face_settings_v1',
+      'serbu21_attendance_schedule_v1',
+      'serbu21_exam_eval_settings_v1',
     ]);
 
     registerStorageMutationHook((storageKey) => {
       const normalized = normalizeImmutableStorageKey(storageKey);
       if (
+        !storageKey ||
         ISOLATED_STORAGE_KEYS.has(storageKey) ||
         ISOLATED_STORAGE_KEYS.has(normalized) ||
+        storageKey.endsWith('_seeded') ||
+        storageKey.endsWith('_in_idb') ||
+        storageKey.startsWith('serbu21_data_assessments_data_') ||
+        storageKey.startsWith('serbu21_data_media_ajar_') ||
+        storageKey.startsWith('serbu21_data_perpustakaan_') ||
+        storageKey.startsWith('serbu21_student_incidents_') ||
+        storageKey.startsWith('serbu21_pending_') ||
         storageKey.startsWith('sekolahku_pending_') ||
         storageKey.includes('_pending_')
       ) {
@@ -545,7 +601,9 @@ export default function App() {
             didMutateFromRemote = true;
           } else {
             // Chunk di Firestore tidak valid / tercampur: tandai agar tidak diulang terus-menerus
-            safeSetLocalStorage(LAST_SNAPSHOT_REV_KEY, incomingSnapRev);
+            runWithoutStorageSync(() => {
+              safeSetLocalStorage(LAST_SNAPSHOT_REV_KEY, incomingSnapRev);
+            });
           }
         } catch (err) {
           console.warn('Gagal mengambil snapshot chunked dari Firestore:', err);
@@ -714,169 +772,221 @@ export default function App() {
       });
     };
 
-    // Pull initial cloud state if available (read-only hydration; tidak auto-write ke cloud saat mount)
-    pullAllDataFromCloud().then(async (cloudData) => {
-      await idbHydrationPromise;
-      if (!isMounted) return;
-      if (
-        cloudData &&
-        (cloudData.profile ||
-          cloudData.teachers ||
-          cloudData.snapshotChunkCount ||
-          cloudData.snapshotRevision ||
-          cloudData.students)
-      ) {
-        enqueueCloudPayload(cloudData);
+    let cleanupCloudListeners: (() => void) | null = null;
+
+    const handlePendingQueueChange = () => {
+      if (!isDeletingRef.current) {
+        setPendingLocalChanges(getPendingSyncCount() > 0);
       }
+    };
+    window.addEventListener('serbu21-pending-sync-changed', handlePendingQueueChange);
+
+    const unsubRecovery = registerRecoveryFlushHook(async () => {
+      const current = activeUserRef.current;
+      if (!current || isReadOnlyRole(current.role) || isFirestoreQuotaPaused()) return;
+      await flushPendingAttendanceToFirestore().catch(() => {});
+      await flushPendingAssessmentsToFirestore().catch(() => {});
+      await flushPendingTkaSubmissionsToFirestore().catch(() => {});
+      await flushPendingCbtResultsToFirestore().catch(() => {});
+      setPendingLocalChanges(getPendingSyncCount() > 0);
     });
 
-    // Realtime listener for cross-device updates (Laptop <-> Tablet)
-    const unsubscribe = subscribeToCloudChanges((cloudData) => {
-      if (cloudData) {
-        enqueueCloudPayload(cloudData);
-      }
-    });
-
-    // Realtime listener langsung untuk koleksi 'students' + bundled/students di Firestore (Anti-Reset Write-Guard)
-    const unsubStudents = subscribeToStudentsCollection(async (firestoreStudents) => {
+    const bootCloudSyncAndListeners = async () => {
       await idbHydrationPromise;
       if (!isMounted) return;
 
-      if (firestoreStudents.length > 0) {
-        studentsCollectionLoadedRef.current = true;
-        markLargeCollectionHydratedFromCloud(STORAGE_KEYS.STUDENTS);
-        safeSetLocalStorage('sekolahku_students_seeded', 'true');
-        setStudents(firestoreStudents);
-        saveStoredStudents(firestoreStudents);
-      } else {
-        // Guarded Cloud-First Merge: pertahankan data lokal/IDB jika Cloud snapshot kosong (penghapusan tunggal lewat deleteStudentFromFirestore)
-        const localStudents = getStoredStudents();
-        if (localStudents.length > 0) {
-          studentsCollectionLoadedRef.current = true;
-          safeSetLocalStorage('sekolahku_students_seeded', 'true');
-          setStudents(sortStudentsAlphabetically(localStudents));
+      // 1. Dorong antrean lokal (serbu21_pending_sync_queue) ke Firestore terlebih dahulu
+      // sebelum memasang listener onSnapshot agar data lokal tidak tertimpa snapshot lama server.
+      const queuedCount = getPendingSyncCount();
+      if (queuedCount > 0) {
+        setPendingLocalChanges(true);
+        if (!isCurrentSessionReadOnly() && !isFirestoreQuotaPaused() && navigator.onLine !== false) {
+          await autoSyncPendingData().catch(() => {});
         }
+        if (!isMounted) return;
+        setPendingLocalChanges(getPendingSyncCount() > 0);
       }
-    });
 
-    // Realtime listener langsung untuk koleksi 'teachers' + bundled/teachers di Firestore (Anti-Reset Write-Guard)
-    const unsubTeachers = subscribeToTeachersCollection(async (firestoreTeachers) => {
-      await idbHydrationPromise;
+      if (
+        !isCurrentSessionReadOnly() &&
+        !isFirestoreQuotaPaused() &&
+        navigator.onLine !== false &&
+        activeUserRef.current &&
+        !isReadOnlyRole(activeUserRef.current.role)
+      ) {
+        await Promise.allSettled([
+          flushPendingAttendanceToFirestore(),
+          flushPendingAssessmentsToFirestore(),
+          flushPendingTkaSubmissionsToFirestore(),
+          flushPendingCbtResultsToFirestore(),
+        ]);
+      }
       if (!isMounted) return;
 
-      if (firestoreTeachers.length > 0) {
+      // 2. Pull initial cloud state if available (read-only hydration; tidak auto-write ke cloud saat mount)
+      void pullAllDataFromCloud().then(async (cloudData) => {
+        await idbHydrationPromise;
+        if (!isMounted) return;
+        if (
+          cloudData &&
+          (cloudData.profile ||
+            cloudData.teachers ||
+            cloudData.snapshotChunkCount ||
+            cloudData.snapshotRevision ||
+            cloudData.students)
+        ) {
+          enqueueCloudPayload(cloudData);
+        }
+      });
+
+      // Realtime listener for cross-device updates (Laptop <-> Tablet)
+      const unsubscribe = subscribeToCloudChanges((cloudData) => {
+        if (cloudData) {
+          enqueueCloudPayload(cloudData);
+        }
+      });
+
+      // Realtime listener langsung untuk koleksi 'students' + bundled/students di Firestore (Anti-Reset Write-Guard)
+      const unsubStudents = subscribeToStudentsCollection(async (firestoreStudents) => {
+        await idbHydrationPromise;
+        if (!isMounted) return;
+
+        if (firestoreStudents.length > 0) {
+          studentsCollectionLoadedRef.current = true;
+          markLargeCollectionHydratedFromCloud(STORAGE_KEYS.STUDENTS);
+          runWithoutStorageSync(() => {
+            safeSetLocalStorage('sekolahku_students_seeded', 'true');
+            saveStoredStudents(firestoreStudents);
+          });
+          setStudents(firestoreStudents);
+        } else {
+          // Guarded Cloud-First Merge: pertahankan data lokal/IDB jika Cloud snapshot kosong (penghapusan tunggal lewat deleteStudentFromFirestore)
+          const localStudents = getStoredStudents();
+          if (localStudents.length > 0) {
+            studentsCollectionLoadedRef.current = true;
+            runWithoutStorageSync(() => {
+              safeSetLocalStorage('sekolahku_students_seeded', 'true');
+            });
+            setStudents(sortStudentsAlphabetically(localStudents));
+          }
+        }
+      });
+
+      // Realtime listener langsung untuk koleksi 'teachers' + bundled/teachers di Firestore (Anti-Reset Write-Guard)
+      const unsubTeachers = subscribeToTeachersCollection(async (firestoreTeachers) => {
+        await idbHydrationPromise;
+        if (!isMounted) return;
+        if (isDeletingRef.current || hasPendingLocalChangesRef.current) return;
+
         teachersCollectionLoadedRef.current = true;
         markLargeCollectionHydratedFromCloud(STORAGE_KEYS.TEACHERS);
-        safeSetLocalStorage('sekolahku_teachers_seeded', 'true');
+        runWithoutStorageSync(() => {
+          safeSetLocalStorage('sekolahku_teachers_seeded', 'true');
+          saveStoredTeachers(firestoreTeachers);
+        });
         setTeachers(firestoreTeachers);
-        saveStoredTeachers(firestoreTeachers);
         setProfile((prevProf) => {
           const synced = syncProfileKepsekWithTeachers(prevProf, firestoreTeachers);
           if (synced.changed) {
-            saveStoredProfile(synced.profile);
+            runWithoutStorageSync(() => saveStoredProfile(synced.profile));
           }
           return synced.profile;
         });
-      } else {
-        const localTeachers = getStoredTeachers();
-        if (localTeachers.length > 0) {
-          teachersCollectionLoadedRef.current = true;
-          safeSetLocalStorage('sekolahku_teachers_seeded', 'true');
-          setTeachers(sortTeachersAlphabetically(localTeachers));
+      });
+
+      // Realtime listener langsung untuk bundled/users di Cloud Firestore
+      const unsubUsers = subscribeToUsersCollection();
+
+      // Realtime listener langsung untuk Kaldik (settings/kaldik_days)
+      const unsubKaldik = subscribeToKaldikDoc((firestoreKaldik) => {
+        if (firestoreKaldik.length > 0) {
+          kaldikDocLoadedRef.current = true;
+          setKaldikDays(firestoreKaldik);
+          saveStoredKaldik(firestoreKaldik);
         }
-      }
-    });
+      });
 
-    // Realtime listener langsung untuk Kaldik (settings/kaldik_days)
-    const unsubKaldik = subscribeToKaldikDoc((firestoreKaldik) => {
-      if (firestoreKaldik.length > 0) {
-        kaldikDocLoadedRef.current = true;
-        setKaldikDays(firestoreKaldik);
-        saveStoredKaldik(firestoreKaldik);
-      }
-    });
-
-    // Realtime listener dokumen bundled permanen CP & TP (Reguler) -> schools/{npsn}/bundled/cp_tp
-    const unsubCpTpBundle = subscribeToBundledDoc<{ subjectsByClass?: Record<string, Subject[]> }>({
-      bundleId: IMMUTABLE_BUNDLE_IDS.CP_TP,
-      npsn: getStoredProfile().npsn,
-      onData: (bundleData) => {
-        if (!isMounted) return;
-        const incomingByClass = bundleData?.subjectsByClass;
-        if (incomingByClass && typeof incomingByClass === 'object' && !isEmptyCorePayload(incomingByClass)) {
-          runWithoutStorageSync(() => {
-            const syncedByClass = syncSubjectsByClassPerGrade(incomingByClass);
-            safeSetLocalStorage(STORAGE_KEYS.SUBJECTS_BY_CLASS, JSON.stringify(syncedByClass));
-            setSubjects(getStoredSubjectsForClass(activeClassRef.current));
-          });
-        }
-      },
-    });
-
-    // Realtime listener dokumen bundled permanen KKTP -> schools/{npsn}/bundled/kktp_settings
-    const unsubKktpBundle = subscribeToBundledDoc<{
-      byClassAndSubject?: Record<string, { kelas?: string; subjectId?: string; kktp?: number }>;
-    }>({
-      bundleId: IMMUTABLE_BUNDLE_IDS.KKTP_SETTINGS,
-      npsn: getStoredProfile().npsn,
-      onData: (bundleData) => {
-        if (!isMounted) return;
-        const kktpMap = bundleData?.byClassAndSubject;
-        if (kktpMap && typeof kktpMap === 'object' && !isEmptyCorePayload(kktpMap)) {
-          runWithoutStorageSync(() => {
-            writeImmutableLocalJson(IMMUTABLE_LOCAL_KEYS.KKTP_SETTINGS, kktpMap);
-            const currentByClass = getStoredSubjectsByClass();
-            let changed = false;
-            Object.values(kktpMap).forEach((entry) => {
-              if (!entry?.kelas || !entry?.subjectId || typeof entry.kktp !== 'number') return;
-              const list = currentByClass[entry.kelas];
-              if (!Array.isArray(list)) return;
-              currentByClass[entry.kelas] = list.map((subj) => {
-                if (subj.id === entry.subjectId && subj.kktp !== entry.kktp) {
-                  changed = true;
-                  return { ...subj, kktp: entry.kktp! };
-                }
-                return subj;
-              });
-            });
-            if (changed) {
-              safeSetLocalStorage(
-                STORAGE_KEYS.SUBJECTS_BY_CLASS,
-                JSON.stringify(syncSubjectsByClassPerGrade(currentByClass))
-              );
+      // Realtime listener dokumen bundled permanen CP & TP (Reguler) -> schools/{npsn}/bundled/cp_tp
+      const unsubCpTpBundle = subscribeToBundledDoc<{ subjectsByClass?: Record<string, Subject[]> }>({
+        bundleId: IMMUTABLE_BUNDLE_IDS.CP_TP,
+        npsn: getStoredProfile().npsn,
+        onData: (bundleData) => {
+          if (!isMounted) return;
+          const incomingByClass = bundleData?.subjectsByClass;
+          if (incomingByClass && typeof incomingByClass === 'object' && !isEmptyCorePayload(incomingByClass)) {
+            runWithoutStorageSync(() => {
+              const syncedByClass = syncSubjectsByClassPerGrade(incomingByClass);
+              safeSetLocalStorage(STORAGE_KEYS.SUBJECTS_BY_CLASS, JSON.stringify(syncedByClass));
               setSubjects(getStoredSubjectsForClass(activeClassRef.current));
-            }
-          });
-        }
-      },
-    });
+            });
+          }
+        },
+      });
 
-    idbHydrationPromise.then(() => {
-      if (!isMounted || isFirestoreQuotaPaused()) return;
-      flushPendingAttendanceToFirestore().catch(() => {});
-      flushPendingAssessmentsToFirestore().catch(() => {});
-      flushPendingTkaSubmissionsToFirestore().catch(() => {});
-      flushPendingCbtResultsToFirestore().catch(() => {});
-    });
+      // Realtime listener dokumen bundled permanen KKTP -> schools/{npsn}/bundled/kktp_settings
+      const unsubKktpBundle = subscribeToBundledDoc<{
+        byClassAndSubject?: Record<string, { kelas?: string; subjectId?: string; kktp?: number }>;
+      }>({
+        bundleId: IMMUTABLE_BUNDLE_IDS.KKTP_SETTINGS,
+        npsn: getStoredProfile().npsn,
+        onData: (bundleData) => {
+          if (!isMounted) return;
+          const kktpMap = bundleData?.byClassAndSubject;
+          if (kktpMap && typeof kktpMap === 'object' && !isEmptyCorePayload(kktpMap)) {
+            runWithoutStorageSync(() => {
+              writeImmutableLocalJson(IMMUTABLE_LOCAL_KEYS.KKTP_SETTINGS, kktpMap);
+              const currentByClass = getStoredSubjectsByClass();
+              let changed = false;
+              Object.values(kktpMap).forEach((entry) => {
+                if (!entry?.kelas || !entry?.subjectId || typeof entry.kktp !== 'number') return;
+                const list = currentByClass[entry.kelas];
+                if (!Array.isArray(list)) return;
+                currentByClass[entry.kelas] = list.map((subj) => {
+                  if (subj.id === entry.subjectId && subj.kktp !== entry.kktp) {
+                    changed = true;
+                    return { ...subj, kktp: entry.kktp! };
+                  }
+                  return subj;
+                });
+              });
+              if (changed) {
+                safeSetLocalStorage(
+                  STORAGE_KEYS.SUBJECTS_BY_CLASS,
+                  JSON.stringify(syncSubjectsByClassPerGrade(currentByClass))
+                );
+                setSubjects(getStoredSubjectsForClass(activeClassRef.current));
+              }
+            });
+          }
+        },
+      });
+
+      cleanupCloudListeners = () => {
+        unsubscribe();
+        unsubStudents();
+        unsubTeachers();
+        unsubUsers();
+        unsubKaldik();
+        unsubCpTpBundle();
+        unsubKktpBundle();
+      };
+    };
+
+    void bootCloudSyncAndListeners();
 
     const handleOnlineSync = () => {
-      if (isFirestoreQuotaPaused()) return;
-      flushPendingAttendanceToFirestore().catch(() => {});
-      flushPendingAssessmentsToFirestore().catch(() => {});
-      flushPendingTkaSubmissionsToFirestore().catch(() => {});
-      flushPendingCbtResultsToFirestore().catch(() => {});
+      const current = activeUserRef.current;
+      if (!current || isReadOnlyRole(current.role) || isFirestoreQuotaPaused()) return;
+      void forceSyncPendingQueueNow();
     };
     window.addEventListener('online', handleOnlineSync);
 
     return () => {
       isMounted = false;
       window.removeEventListener('online', handleOnlineSync);
-      unsubscribe();
-      unsubStudents();
-      unsubTeachers();
-      unsubKaldik();
-      unsubCpTpBundle();
-      unsubKktpBundle();
+      window.removeEventListener('serbu21-pending-sync-changed', handlePendingQueueChange);
+      unsubRecovery();
+      if (cleanupCloudListeners) cleanupCloudListeners();
     };
   }, []);
 
@@ -952,6 +1062,7 @@ export default function App() {
     if (!activeUser) return;
     void ensureFirebaseSessionUser(activeUser);
     if (!isFirestoreQuotaPaused() && !isReadOnlyRole(activeUser.role)) {
+      autoSyncPendingData().catch(() => {});
       flushPendingAttendanceToFirestore().catch(() => {});
       flushPendingAssessmentsToFirestore().catch(() => {});
       flushPendingTkaSubmissionsToFirestore().catch(() => {});
@@ -973,7 +1084,7 @@ export default function App() {
     );
   }, [profile.dynamicTheme, profile.npsn, activeUser]);
 
-  // Proses hitung ulang otomatis untuk seluruh tes CBT & TKA yang sudah masuk (lazy-loaded)
+  // Proses hitung ulang otomatis hanya saat soal/ujian/hasil lokal berubah (tidak menembak write saat login/hydration)
   useEffect(() => {
     if (
       !activeUser ||
@@ -985,9 +1096,11 @@ export default function App() {
     }
     let timerId: number | null = null;
     const scheduleAutoRecalc = (delayMs = 1800) => {
+      if (isFirestoreQuotaPaused()) return;
       if (timerId !== null) window.clearTimeout(timerId);
       timerId = window.setTimeout(() => {
         timerId = null;
+        if (isFirestoreQuotaPaused()) return;
         import('./utils/examScoreUnlock')
           .then(({ autoRecalculateAllSubmittedTests }) =>
             autoRecalculateAllSubmittedTests({
@@ -999,12 +1112,10 @@ export default function App() {
     };
 
     const handleEventRecalc = () => scheduleAutoRecalc(1800);
-    scheduleAutoRecalc(3500);
     window.addEventListener('sekolahku-cbt-exams-updated', handleEventRecalc);
     window.addEventListener('sekolahku-tka-questions-updated', handleEventRecalc);
     window.addEventListener('sekolahku-cbt-results-updated', handleEventRecalc);
     window.addEventListener('sekolahku-exam-results-updated', handleEventRecalc);
-    window.addEventListener('sekolahku-cloud-sync-updated', handleEventRecalc);
 
     return () => {
       if (timerId !== null) window.clearTimeout(timerId);
@@ -1012,7 +1123,6 @@ export default function App() {
       window.removeEventListener('sekolahku-tka-questions-updated', handleEventRecalc);
       window.removeEventListener('sekolahku-cbt-results-updated', handleEventRecalc);
       window.removeEventListener('sekolahku-exam-results-updated', handleEventRecalc);
-      window.removeEventListener('sekolahku-cloud-sync-updated', handleEventRecalc);
     };
   }, [activeUser]);
 
@@ -1099,22 +1209,28 @@ export default function App() {
         if (recordList.length > 0) {
           attendanceCollectionLoadedRef.current = true;
           markLargeCollectionHydratedFromCloud(STORAGE_KEYS.ATTENDANCE);
-          safeSetLocalStorage('sekolahku_attendance_seeded', 'true');
+          runWithoutStorageSync(() => {
+            safeSetLocalStorage('sekolahku_attendance_seeded', 'true');
+            saveStoredAttendance(overlaidAttendance);
+          });
           setAttendanceRecords(overlaidAttendance);
-          saveStoredAttendance(overlaidAttendance);
         } else {
           const localAtt = applyPendingAttendanceOverlay(getStoredAttendance());
           const localList = Object.values(localAtt);
           if (localList.length > 0) {
             attendanceCollectionLoadedRef.current = true;
-            safeSetLocalStorage('sekolahku_attendance_seeded', 'true');
+            runWithoutStorageSync(() => {
+              safeSetLocalStorage('sekolahku_attendance_seeded', 'true');
+              if (!meta?.fromCache) {
+                saveStoredAttendance(localAtt);
+              }
+            });
             setAttendanceRecords(localAtt);
-            if (!meta?.fromCache) {
-              saveStoredAttendance(localAtt);
-            }
           } else if (!attendanceCollectionLoadedRef.current && !alreadySeeded) {
             attendanceCollectionLoadedRef.current = true;
-            safeSetLocalStorage('sekolahku_attendance_seeded', 'true');
+            runWithoutStorageSync(() => {
+              safeSetLocalStorage('sekolahku_attendance_seeded', 'true');
+            });
           }
         }
       },
@@ -1160,7 +1276,9 @@ export default function App() {
         if (firestoreTkaQuestions.length > 0) {
           tkaQuestionsCollectionLoadedRef.current = true;
           markLargeCollectionHydratedFromCloud('sekolahku_tka_questions');
-          safeSetLocalStorage('sekolahku_tka_questions_seeded', 'true');
+          runWithoutStorageSync(() => {
+            safeSetLocalStorage('sekolahku_tka_questions_seeded', 'true');
+          });
           const storedPayload = isStaffUser
             ? firestoreTkaQuestions
             : firestoreTkaQuestions.map((q) => stripAnswerKeysFromQuestion(q));
@@ -1173,7 +1291,9 @@ export default function App() {
           }
         } else if (!tkaQuestionsCollectionLoadedRef.current && !alreadySeeded && isStaffUser) {
           tkaQuestionsCollectionLoadedRef.current = true;
-          safeSetLocalStorage('sekolahku_tka_questions_seeded', 'true');
+          runWithoutStorageSync(() => {
+            safeSetLocalStorage('sekolahku_tka_questions_seeded', 'true');
+          });
         } else {
           tkaQuestionsCollectionLoadedRef.current = true;
           markLargeCollectionHydratedFromCloud('sekolahku_tka_questions');
@@ -1217,8 +1337,8 @@ export default function App() {
         if (alignedMerged.length > 0) {
           tkaSubmissionsCollectionLoadedRef.current = true;
           markLargeCollectionHydratedFromCloud('sekolahku_tka_submissions');
-          safeSetLocalStorage('sekolahku_tka_submissions_seeded', 'true');
           runWithoutStorageSync(() => {
+            safeSetLocalStorage('sekolahku_tka_submissions_seeded', 'true');
             saveStoredTKASubmissions(alignedMerged);
           });
           return;
@@ -1233,8 +1353,8 @@ export default function App() {
         if (alignedLocal.length > 0) {
           tkaSubmissionsCollectionLoadedRef.current = true;
           markLargeCollectionHydratedFromCloud('sekolahku_tka_submissions');
-          safeSetLocalStorage('sekolahku_tka_submissions_seeded', 'true');
           runWithoutStorageSync(() => {
+            safeSetLocalStorage('sekolahku_tka_submissions_seeded', 'true');
             saveStoredTKASubmissions(alignedLocal);
           });
           return;
@@ -1242,12 +1362,12 @@ export default function App() {
 
         tkaSubmissionsCollectionLoadedRef.current = true;
         markLargeCollectionHydratedFromCloud('sekolahku_tka_submissions');
-        safeSetLocalStorage('sekolahku_tka_submissions_seeded', 'true');
-        if (tkaClearedAt > 0 || firestoreSubs.length === 0) {
-          runWithoutStorageSync(() => {
+        runWithoutStorageSync(() => {
+          safeSetLocalStorage('sekolahku_tka_submissions_seeded', 'true');
+          if (tkaClearedAt > 0 || firestoreSubs.length === 0) {
             saveStoredTKASubmissions([]);
-          });
-        }
+          }
+        });
       },
       (err) => {
         console.warn('TKA submissions scoped listener warning:', err);
@@ -1290,7 +1410,9 @@ export default function App() {
         if (firestoreCbtExams.length > 0) {
           cbtExamsCollectionLoadedRef.current = true;
           markLargeCollectionHydratedFromCloud('sekolahku_cbt_exams');
-          safeSetLocalStorage('sekolahku_cbt_exams_seeded', 'true');
+          runWithoutStorageSync(() => {
+            safeSetLocalStorage('sekolahku_cbt_exams_seeded', 'true');
+          });
           const storedPayload = isStaffUser
             ? firestoreCbtExams
             : firestoreCbtExams.map((ex) => stripAnswerKeysFromCbtExam(ex));
@@ -1303,7 +1425,9 @@ export default function App() {
           }
         } else if (!cbtExamsCollectionLoadedRef.current && !alreadySeeded && isStaffUser) {
           cbtExamsCollectionLoadedRef.current = true;
-          safeSetLocalStorage('sekolahku_cbt_exams_seeded', 'true');
+          runWithoutStorageSync(() => {
+            safeSetLocalStorage('sekolahku_cbt_exams_seeded', 'true');
+          });
         } else {
           cbtExamsCollectionLoadedRef.current = true;
           markLargeCollectionHydratedFromCloud('sekolahku_cbt_exams');
@@ -1461,14 +1585,7 @@ export default function App() {
         ...(cleanedS ? { logoSekolahUrl: cleanedS } : {}),
       };
       setProfile(nextProfile);
-      saveStoredProfile(nextProfile);
-      if (
-        activeUserRef.current &&
-        activeUserRef.current.role !== 'siswa' &&
-        !isReadOnlyRole(activeUserRef.current.role)
-      ) {
-        pushAllDataToCloud({ profile: nextProfile }, activeUserRef.current.name || 'admin');
-      }
+      runWithoutStorageSync(() => saveStoredProfile(nextProfile));
     };
     void checkAndCleanLogos();
     return () => {
@@ -1532,14 +1649,36 @@ export default function App() {
     );
   };
 
+  // Hapus guru & akun login permanen dari Cloud Firestore (langsung terhapus lintas perangkat)
+  const handleDeleteTeacher = async (teacherId: string): Promise<boolean> => {
+    if (isReadOnlyRole(activeUserRef.current?.role)) return false;
+    isDeletingRef.current = true;
+    try {
+      const res = await deleteTeacherPermanently(teacherId, teachers, profile.npsn);
+      if (res.success) {
+        setTeachers(res.updatedTeachers);
+        saveStoredTeachers(res.updatedTeachers);
+        const synced = syncProfileKepsekWithTeachers(profile, res.updatedTeachers);
+        if (synced.changed) {
+          setProfile(synced.profile);
+          saveStoredProfile(synced.profile);
+        }
+        return true;
+      }
+      return false;
+    } finally {
+      isDeletingRef.current = false;
+    }
+  };
+
   // Sync students update with cloud (instantly syncs deletions and additions across laptop & tablet)
   const handleSaveStudents = (newStudents: Student[], skipCloudWrite: boolean = false) => {
     if (isReadOnlyRole(activeUserRef.current?.role)) return;
     const sorted = sortStudentsAlphabetically(newStudents);
     setStudents(sorted);
     saveStoredStudents(sorted);
-    syncTkaSubmissionsWithLiveStudents(sorted).catch(() => {});
-    if (!skipCloudWrite) {
+    if (!skipCloudWrite && !isFirestoreQuotaPaused()) {
+      syncTkaSubmissionsWithLiveStudents(sorted).catch(() => {});
       saveStudentsToFirestoreBatch(sorted, activeUser?.name || 'admin').catch((e) =>
         console.warn('saveStudentsToFirestoreBatch background sync warning:', e)
       );
@@ -2055,6 +2194,7 @@ export default function App() {
                   teachers={teachers}
                   profile={profile}
                   onSaveTeachers={handleSaveTeachers}
+                  onDeleteTeacher={handleDeleteTeacher}
                   showToast={showToast}
                   onOpenZoom={(url, title) => setZoomModal({ isOpen: true, url, title })}
                 />

@@ -80,7 +80,10 @@ import {
   formatFirestoreErrorSummary,
   guardReadOnlyFirestore,
   isCurrentSessionReadOnly,
+  isFirestoreQuotaPaused,
+  isQuotaExhaustedError,
   logFirestoreError,
+  markFirestoreQuotaPaused,
   notifyCloudSyncState,
   OperationType,
   resolveTenantNpsn,
@@ -1190,23 +1193,28 @@ export const PerpustakaanTab: React.FC<Props> = ({
     setReadingBook(book);
     const npsn = resolveTenantNpsn(profile?.npsn);
 
-    if (!isCurrentSessionReadOnly()) {
+    if (!isCurrentSessionReadOnly() && !isFirestoreQuotaPaused()) {
       try {
         await updateDoc(tenantDoc('perpustakaan', book.id, npsn), {
           dibaca_count: increment(1),
         });
-      } catch {
-        try {
-          await updateDoc(doc(db, 'perpustakaan', book.id), {
-            dibaca_count: increment(1),
-          });
-        } catch (err) {
-          console.warn('Gagal memperbarui hitungan baca:', err);
+      } catch (err) {
+        if (isQuotaExhaustedError(err)) {
+          markFirestoreQuotaPaused(err);
+        } else {
+          try {
+            await updateDoc(doc(db, 'perpustakaan', book.id), {
+              dibaca_count: increment(1),
+            });
+          } catch (err2) {
+            if (isQuotaExhaustedError(err2)) markFirestoreQuotaPaused(err2);
+            console.warn('Gagal memperbarui hitungan baca:', err2);
+          }
         }
       }
     }
 
-    if (isStudent) {
+    if (isStudent && !isFirestoreQuotaPaused()) {
       const todayStr = getLocalTodayStr();
       const monthStr = todayStr.slice(0, 7);
       const studentNisn = (currentStudentRecord?.nisn || activeUser.studentData?.nisn || activeUser.name || 'siswa')
@@ -1220,7 +1228,7 @@ export const PerpustakaanTab: React.FC<Props> = ({
       try {
         const logRef = tenantDoc('log_literasi', logDocId, npsn);
         const existing = await getDoc(logRef);
-        if (!existing.exists()) {
+        if (!existing.exists() && !isFirestoreQuotaPaused()) {
           await setDoc(logRef, {
             nisn: currentStudentRecord?.nisn || activeUser.studentData?.nisn || studentNisn,
             nama_siswa: studentName,
@@ -1234,6 +1242,7 @@ export const PerpustakaanTab: React.FC<Props> = ({
           });
         }
       } catch (err) {
+        if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
         console.warn('Gagal mencatat log literasi siswa:', err);
       }
     }
@@ -1243,6 +1252,11 @@ export const PerpustakaanTab: React.FC<Props> = ({
   const handleSeedInitialBooks = async () => {
     guardReadOnlyFirestore('Muat Contoh Buku Perpustakaan');
     if (!isStaff || isSeeding) return;
+    if (isFirestoreQuotaPaused()) {
+      notifyCloudSyncState('offline');
+      showToast('Kuota tulis harian Firestore sedang habis. Muat buku contoh ke Cloud dijeda sementara.', 'error');
+      return;
+    }
     setIsSeeding(true);
     try {
       const npsn = resolveTenantNpsn(profile?.npsn);
@@ -1283,6 +1297,7 @@ export const PerpustakaanTab: React.FC<Props> = ({
       notifyCloudSyncState('connected');
       showToast('6 contoh buku Kurikulum Merdeka (SIBI) berhasil dimuat ke perpustakaan!', 'success');
     } catch (err: any) {
+      if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
       notifyCloudSyncState('offline');
       showToast(`Gagal memuat buku contoh: ${err?.message || 'Kendala koneksi'}`, 'error');
     } finally {
@@ -1373,6 +1388,10 @@ export const PerpustakaanTab: React.FC<Props> = ({
 
     // 2. Kirim ke Cloud (koleksi + bundled/perpustakaan)
     const cloudPromise = (async () => {
+      if (isFirestoreQuotaPaused()) {
+        notifyCloudSyncState('offline');
+        return;
+      }
       notifyCloudSyncState('syncing');
       try {
         if (editingBookId) {
@@ -1415,8 +1434,9 @@ export const PerpustakaanTab: React.FC<Props> = ({
         }
         notifyCloudSyncState('connected');
       } catch (err) {
+        if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
         notifyCloudSyncState(
-          typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'connected'
+          typeof navigator !== 'undefined' && navigator.onLine === false || isFirestoreQuotaPaused() ? 'offline' : 'connected'
         );
         throw err;
       }
@@ -1435,24 +1455,34 @@ export const PerpustakaanTab: React.FC<Props> = ({
     try {
       const npsn = resolveTenantNpsn(profile?.npsn);
       const storageKeys = getPerpustakaanStorageKeys(profile?.npsn);
-      notifyCloudSyncState('syncing');
-      await deleteDoc(tenantDoc('perpustakaan', bookToDelete.id, npsn));
-      await deleteDoc(doc(db, 'perpustakaan', bookToDelete.id)).catch(() => {});
-      await safeDeleteBundledField({
-        bundleId: IMMUTABLE_BUNDLE_IDS.PERPUSTAKAAN,
-        rootField: 'booksById',
-        entryKey: bookToDelete.id,
-        npsn,
-      });
+      if (!isFirestoreQuotaPaused()) {
+        notifyCloudSyncState('syncing');
+        await deleteDoc(tenantDoc('perpustakaan', bookToDelete.id, npsn));
+        await deleteDoc(doc(db, 'perpustakaan', bookToDelete.id)).catch(() => {});
+        await safeDeleteBundledField({
+          bundleId: IMMUTABLE_BUNDLE_IDS.PERPUSTAKAAN,
+          rootField: 'booksById',
+          entryKey: bookToDelete.id,
+          npsn,
+        });
+        notifyCloudSyncState('connected');
+      } else {
+        notifyCloudSyncState('offline');
+      }
       setBooks((prev) => {
         const remaining = prev.filter((b) => b.id !== bookToDelete.id);
         writeImmutableLocalJson(storageKeys.canonical, remaining, storageKeys.legacyList[0]);
         return remaining;
       });
-      notifyCloudSyncState('connected');
-      showToast(`Buku "${bookToDelete.judul}" telah dihapus.`, 'success');
+      showToast(
+        isFirestoreQuotaPaused()
+          ? `Buku "${bookToDelete.judul}" dihapus secara lokal (kuota Cloud sedang habis).`
+          : `Buku "${bookToDelete.judul}" telah dihapus.`,
+        'success'
+      );
       setBookToDelete(null);
     } catch (err: any) {
+      if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
       notifyCloudSyncState('offline');
       showToast(`Gagal menghapus buku: ${err?.message || 'Kendala Firestore'}`, 'error');
     } finally {
@@ -1489,6 +1519,11 @@ export const PerpustakaanTab: React.FC<Props> = ({
   const handleCommitCsvImport = async () => {
     guardReadOnlyFirestore('Impor CSV Buku Perpustakaan');
     if (!csvPreview || csvPreview.validBooks.length === 0 || isImportingCsv) return;
+    if (isFirestoreQuotaPaused()) {
+      notifyCloudSyncState('offline');
+      showToast('Kuota tulis harian Firestore sedang habis. Impor CSV ke Cloud dijeda sementara.', 'error');
+      return;
+    }
     setIsImportingCsv(true);
     try {
       const npsn = resolveTenantNpsn(profile?.npsn);
@@ -1536,6 +1571,7 @@ export const PerpustakaanTab: React.FC<Props> = ({
       setCsvPreview(null);
       setCsvFileName('');
     } catch (err: any) {
+      if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
       notifyCloudSyncState('offline');
       showToast(`Gagal mengimpor CSV: ${err?.message || 'Kendala Firestore'}`, 'error');
     } finally {
@@ -1660,12 +1696,20 @@ export const PerpustakaanTab: React.FC<Props> = ({
     };
 
     const npsn = resolveTenantNpsn(profile?.npsn);
-    const docRef = await addDoc(tenantCollection('pinjaman', npsn), payload);
-    return {
-      ...payload,
-      id: docRef.id,
-      sourceCollection: 'pinjaman',
-    };
+    if (isFirestoreQuotaPaused()) {
+      throw new Error('Kuota tulis harian Firestore sedang habis. Pencatatan pinjaman dijeda sementara.');
+    }
+    try {
+      const docRef = await addDoc(tenantCollection('pinjaman', npsn), payload);
+      return {
+        ...payload,
+        id: docRef.id,
+        sourceCollection: 'pinjaman',
+      };
+    } catch (err) {
+      if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
+      throw err;
+    }
   };
 
   // Open Barcode Checkout Scanner Modal (from Book Card or Header)
@@ -1870,6 +1914,10 @@ export const PerpustakaanTab: React.FC<Props> = ({
 
   const handleMarkReturned = async (loan: PeminjamanPerpustakaanItem) => {
     guardReadOnlyFirestore('Tandai Pengembalian Buku');
+    if (isFirestoreQuotaPaused()) {
+      showToast('Kuota tulis harian Firestore sedang habis. Pembaruan status dijeda sementara.', 'error');
+      return;
+    }
     const colName = loan.sourceCollection || 'pinjaman';
     const npsn = resolveTenantNpsn(profile?.npsn);
     const updatePayload = {
@@ -1879,11 +1927,13 @@ export const PerpustakaanTab: React.FC<Props> = ({
     try {
       try {
         await updateDoc(tenantDoc(colName, loan.id, npsn), updatePayload);
-      } catch {
+      } catch (err1) {
+        if (isQuotaExhaustedError(err1)) throw err1;
         await updateDoc(doc(db, colName, loan.id), updatePayload);
       }
       showToast(`Buku "${loan.judul_buku}" ditandai sudah dikembalikan.`, 'success');
     } catch (err: any) {
+      if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
       showToast(`Gagal memperbarui status kembali: ${err?.message || 'Kendala Firestore'}`, 'error');
     }
   };
@@ -1891,14 +1941,23 @@ export const PerpustakaanTab: React.FC<Props> = ({
   const handleConfirmDeleteLoan = async () => {
     guardReadOnlyFirestore('Hapus Catatan Peminjaman');
     if (!loanToDelete) return;
+    if (isFirestoreQuotaPaused()) {
+      showToast('Kuota tulis harian Firestore sedang habis. Penghapusan dijeda sementara.', 'error');
+      return;
+    }
     const colName = loanToDelete.sourceCollection || 'pinjaman';
     const npsn = resolveTenantNpsn(profile?.npsn);
     try {
-      await deleteDoc(tenantDoc(colName, loanToDelete.id, npsn)).catch(() => {});
-      await deleteDoc(doc(db, colName, loanToDelete.id)).catch(() => {});
+      await deleteDoc(tenantDoc(colName, loanToDelete.id, npsn)).catch((e) => {
+        if (isQuotaExhaustedError(e)) throw e;
+      });
+      await deleteDoc(doc(db, colName, loanToDelete.id)).catch((e) => {
+        if (isQuotaExhaustedError(e)) throw e;
+      });
       showToast('Catatan peminjaman berhasil dihapus.', 'success');
       setLoanToDelete(null);
     } catch (err: any) {
+      if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
       showToast(`Gagal menghapus catatan: ${err?.message || 'Kendala Firestore'}`, 'error');
     }
   };

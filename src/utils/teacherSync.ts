@@ -345,6 +345,15 @@ export function formatSignatureNipLabel(status?: string, nip?: string): string {
   return formatted === '-' ? '' : formatted;
 }
 
+export function formatWaliKelasLabel(kelasName?: string, prefix = 'Wali Kelas'): string {
+  const raw = String(kelasName || '').trim();
+  if (!raw || raw.toLowerCase() === 'all' || raw.toLowerCase() === 'semua kelas') {
+    return prefix;
+  }
+  const cleanKelas = raw.replace(/^(?:kelas\s+)+/i, '').trim();
+  return cleanKelas ? `${prefix} ${cleanKelas}` : prefix;
+}
+
 export function syncProfileKepsekWithTeachers(
   profile: SchoolProfile,
   teachers: Teacher[]

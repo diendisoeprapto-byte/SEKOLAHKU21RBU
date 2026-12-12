@@ -6,7 +6,14 @@ import {
   CBTQuestion,
   TKAQuestion,
 } from '../types';
-import { db, guardReadOnlyFirestore, isCurrentSessionReadOnly } from './firebase';
+import {
+  db,
+  guardReadOnlyFirestore,
+  isCurrentSessionReadOnly,
+  isFirestoreQuotaPaused,
+  isQuotaExhaustedError,
+  markFirestoreQuotaPaused,
+} from './firebase';
 import { isEndiSoepraptoUser } from './sarahAttachments';
 import { calculateTotalExamScore, evaluateStudentAnswer } from './scoreEvaluator';
 import { computeExamHotsStats } from './examRanking';
@@ -124,12 +131,16 @@ async function commitBatchesParallel(
   timeoutMs: number = 4500,
   label?: string
 ): Promise<void> {
-  if (tasks.length === 0) return;
+  if (tasks.length === 0 || isFirestoreQuotaPaused()) return;
   for (const group of chunkArray(tasks, 3)) {
+    if (isFirestoreQuotaPaused()) return;
     await Promise.all(
       group.map((fn) =>
         withTimeout(
           fn().catch((err) => {
+            if (isQuotaExhaustedError(err) || isFirestoreQuotaPaused()) {
+              markFirestoreQuotaPaused(err);
+            }
             console.warn(`[examScoreUnlock] ${label || 'Batch'} warning:`, err);
           }),
           timeoutMs,
@@ -138,6 +149,7 @@ async function commitBatchesParallel(
         )
       )
     );
+    if (isFirestoreQuotaPaused()) return;
   }
 }
 
@@ -1494,7 +1506,7 @@ export async function autoRecalculateAllSubmittedTests(params?: {
   skipped: boolean;
 }> {
   const role = params?.activeUser?.role;
-  if (!params?.activeUser || role === 'siswa' || isCurrentSessionReadOnly()) {
+  if (!params?.activeUser || role === 'siswa' || isCurrentSessionReadOnly() || isFirestoreQuotaPaused()) {
     return { recalculatedCbtCount: 0, recalculatedTkaCount: 0, skipped: true };
   }
 
@@ -1853,18 +1865,20 @@ export async function autoRecalculateAllSubmittedTests(params?: {
       saveStoredCBTResults(mergedAllCbt);
       syncCbtScoresToAssessments(Array.from(changedCbtMap.values()));
 
-      const cbtTasks = chunkArray(Array.from(changedCbtMap.entries()), 100).map((chunk) => async () => {
-        const batch = writeBatch(db);
-        chunk.forEach(([docId, item]) => {
-          batch.set(
-            doc(db, CBT_RESULTS_COLLECTION, docId),
-            stripUndefined({ ...item, docId, statusPengerjaan: 'selesai', serverTime: serverTimestamp() }),
-            { merge: true }
-          );
+      if (!isFirestoreQuotaPaused()) {
+        const cbtTasks = chunkArray(Array.from(changedCbtMap.entries()), 100).map((chunk) => async () => {
+          const batch = writeBatch(db);
+          chunk.forEach(([docId, item]) => {
+            batch.set(
+              doc(db, CBT_RESULTS_COLLECTION, docId),
+              stripUndefined({ ...item, docId, statusPengerjaan: 'selesai', serverTime: serverTimestamp() }),
+              { merge: true }
+            );
+          });
+          await batch.commit();
         });
-        await batch.commit();
-      });
-      bgTasks.push(commitBatchesParallel(cbtTasks, 5000, 'autoRecalculate CBT'));
+        bgTasks.push(commitBatchesParallel(cbtTasks, 5000, 'autoRecalculate CBT'));
+      }
     }
 
     if (changedTkaMap.size > 0) {
@@ -1874,22 +1888,24 @@ export async function autoRecalculateAllSubmittedTests(params?: {
         recalculatedMapelsBySubId,
       });
 
-      const tkaTasks = chunkArray(Array.from(changedTkaMap.entries()), 80).map((chunk) => async () => {
-        const batch = writeBatch(db);
-        chunk.forEach(([docId, item]) => {
-          batch.set(
-            doc(db, TKA_SUBMISSIONS_COLLECTION, docId),
-            stripUndefined({ ...item, serverTime: serverTimestamp() })
-          );
+      if (!isFirestoreQuotaPaused()) {
+        const tkaTasks = chunkArray(Array.from(changedTkaMap.entries()), 80).map((chunk) => async () => {
+          const batch = writeBatch(db);
+          chunk.forEach(([docId, item]) => {
+            batch.set(
+              doc(db, TKA_SUBMISSIONS_COLLECTION, docId),
+              stripUndefined({ ...item, serverTime: serverTimestamp() })
+            );
+          });
+          await batch.commit();
         });
-        await batch.commit();
-      });
-      bgTasks.push(commitBatchesParallel(tkaTasks, 5000, 'autoRecalculate TKA'));
+        bgTasks.push(commitBatchesParallel(tkaTasks, 5000, 'autoRecalculate TKA'));
 
-      // Sinkronkan juga dokumen mirror `cbt_results` kategori TKA bila ada
-      bgTasks.push(
-        (async () => {
-          try {
+        // Sinkronkan juga dokumen mirror `cbt_results` kategori TKA bila ada
+        bgTasks.push(
+          (async () => {
+            if (isFirestoreQuotaPaused()) return;
+            try {
             const changedSubs = Array.from(changedTkaMap.values());
             const tkaMirrorSnap = await withTimeout(
               getDocs(query(collection(db, CBT_RESULTS_COLLECTION), where('category', '==', 'tka'))),
@@ -1942,11 +1958,12 @@ export async function autoRecalculateAllSubmittedTests(params?: {
           } catch {
             // Non-critical TKA mirror sync
           }
-        })()
-      );
+          })()
+        );
+      }
     }
 
-    if (hasilUpdates.length > 0) {
+    if (hasilUpdates.length > 0 && !isFirestoreQuotaPaused()) {
       const hasilTasks = chunkArray(hasilUpdates, 150).map((chunk) => async () => {
         const batch = writeBatch(db);
         chunk.forEach(({ docId, payload }) => {
@@ -1961,7 +1978,9 @@ export async function autoRecalculateAllSubmittedTests(params?: {
       bgTasks.push(commitBatchesParallel(hasilTasks, 4500, 'autoRecalculate hasil_ujian'));
     }
 
-    await Promise.all(bgTasks);
+    if (bgTasks.length > 0) {
+      await Promise.all(bgTasks);
+    }
 
     return {
       recalculatedCbtCount: changedCbtMap.size,

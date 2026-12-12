@@ -7,7 +7,13 @@ import {
   serverTimestamp,
   writeBatch,
 } from 'firebase/firestore';
-import { db, guardReadOnlyFirestore } from './firebase';
+import {
+  db,
+  guardReadOnlyFirestore,
+  isFirestoreQuotaPaused,
+  isQuotaExhaustedError,
+  markFirestoreQuotaPaused,
+} from './firebase';
 
 export type LearningDocType = 'atp' | 'prota' | 'promes' | 'modul_ajar' | 'ppi_lkpd';
 export type LearningDocStatus =
@@ -160,12 +166,18 @@ function buildRemedialPayload(item: StudentRemedialRecord) {
 
 async function ensureTenantDoc(npsnKey: string) {
   guardReadOnlyFirestore('Inisialisasi Dokumen Sekolah');
+  if (isFirestoreQuotaPaused()) return;
   const tenantRef = doc(db, 'schools', npsnKey);
-  await setDoc(
-    tenantRef,
-    { npsn: npsnKey, updatedAt: serverTimestamp() },
-    { merge: true }
-  );
+  try {
+    await setDoc(
+      tenantRef,
+      { npsn: npsnKey, updatedAt: serverTimestamp() },
+      { merge: true }
+    );
+  } catch (err) {
+    if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
+    throw err;
+  }
 }
 
 // ==================== LEARNING DOCS ====================
@@ -174,11 +186,20 @@ export async function saveLearningDocToFirestore(
   docItem: LearningAdminDoc
 ): Promise<void> {
   guardReadOnlyFirestore('Simpan Perangkat Pembelajaran');
+  if (isFirestoreQuotaPaused()) return;
   const npsnKey = cleanSchoolNpsn(npsn);
   const payload = buildLearningDocPayload(docItem);
   const ref = doc(db, 'schools', npsnKey, 'learning_docs', payload.id as string);
-  await ensureTenantDoc(npsnKey);
-  await setDoc(ref, payload, { merge: true });
+  try {
+    await ensureTenantDoc(npsnKey);
+    await setDoc(ref, payload, { merge: true });
+  } catch (err) {
+    if (isQuotaExhaustedError(err)) {
+      markFirestoreQuotaPaused(err);
+      return;
+    }
+    throw err;
+  }
 }
 
 export async function saveLearningDocsBatchToFirestore(
@@ -186,16 +207,24 @@ export async function saveLearningDocsBatchToFirestore(
   items: LearningAdminDoc[]
 ): Promise<void> {
   guardReadOnlyFirestore('Simpan Batch Perangkat Pembelajaran');
-  if (!items || items.length === 0) return;
+  if (!items || items.length === 0 || isFirestoreQuotaPaused()) return;
   const npsnKey = cleanSchoolNpsn(npsn);
-  await ensureTenantDoc(npsnKey);
-  const batch = writeBatch(db);
-  items.forEach((item) => {
-    const payload = buildLearningDocPayload(item);
-    const ref = doc(db, 'schools', npsnKey, 'learning_docs', payload.id as string);
-    batch.set(ref, payload, { merge: true });
-  });
-  await batch.commit();
+  try {
+    await ensureTenantDoc(npsnKey);
+    const batch = writeBatch(db);
+    items.forEach((item) => {
+      const payload = buildLearningDocPayload(item);
+      const ref = doc(db, 'schools', npsnKey, 'learning_docs', payload.id as string);
+      batch.set(ref, payload, { merge: true });
+    });
+    await batch.commit();
+  } catch (err) {
+    if (isQuotaExhaustedError(err)) {
+      markFirestoreQuotaPaused(err);
+      return;
+    }
+    throw err;
+  }
 }
 
 export async function deleteLearningDocFromFirestore(
@@ -203,10 +232,19 @@ export async function deleteLearningDocFromFirestore(
   docId: string
 ): Promise<void> {
   guardReadOnlyFirestore('Hapus Perangkat Pembelajaran');
+  if (isFirestoreQuotaPaused()) return;
   const npsnKey = cleanSchoolNpsn(npsn);
   const idKey = cleanRecordId(docId);
   const ref = doc(db, 'schools', npsnKey, 'learning_docs', idKey);
-  await deleteDoc(ref);
+  try {
+    await deleteDoc(ref);
+  } catch (err) {
+    if (isQuotaExhaustedError(err)) {
+      markFirestoreQuotaPaused(err);
+      return;
+    }
+    throw err;
+  }
 }
 
 export function subscribeLearningDocsFromFirestore(
@@ -243,11 +281,20 @@ export async function saveTeachingJournalToFirestore(
   journal: TeachingJournal
 ): Promise<void> {
   guardReadOnlyFirestore('Simpan Jurnal Mengajar');
+  if (isFirestoreQuotaPaused()) return;
   const npsnKey = cleanSchoolNpsn(npsn);
   const payload = buildJournalPayload(journal);
   const ref = doc(db, 'schools', npsnKey, 'learning_journals', payload.id as string);
-  await ensureTenantDoc(npsnKey);
-  await setDoc(ref, payload, { merge: true });
+  try {
+    await ensureTenantDoc(npsnKey);
+    await setDoc(ref, payload, { merge: true });
+  } catch (err) {
+    if (isQuotaExhaustedError(err)) {
+      markFirestoreQuotaPaused(err);
+      return;
+    }
+    throw err;
+  }
 }
 
 export async function saveTeachingJournalsBatchToFirestore(
@@ -255,16 +302,24 @@ export async function saveTeachingJournalsBatchToFirestore(
   items: TeachingJournal[]
 ): Promise<void> {
   guardReadOnlyFirestore('Simpan Batch Jurnal Mengajar');
-  if (!items || items.length === 0) return;
+  if (!items || items.length === 0 || isFirestoreQuotaPaused()) return;
   const npsnKey = cleanSchoolNpsn(npsn);
-  await ensureTenantDoc(npsnKey);
-  const batch = writeBatch(db);
-  items.forEach((item) => {
-    const payload = buildJournalPayload(item);
-    const ref = doc(db, 'schools', npsnKey, 'learning_journals', payload.id as string);
-    batch.set(ref, payload, { merge: true });
-  });
-  await batch.commit();
+  try {
+    await ensureTenantDoc(npsnKey);
+    const batch = writeBatch(db);
+    items.forEach((item) => {
+      const payload = buildJournalPayload(item);
+      const ref = doc(db, 'schools', npsnKey, 'learning_journals', payload.id as string);
+      batch.set(ref, payload, { merge: true });
+    });
+    await batch.commit();
+  } catch (err) {
+    if (isQuotaExhaustedError(err)) {
+      markFirestoreQuotaPaused(err);
+      return;
+    }
+    throw err;
+  }
 }
 
 export async function deleteTeachingJournalFromFirestore(
@@ -272,10 +327,19 @@ export async function deleteTeachingJournalFromFirestore(
   journalId: string
 ): Promise<void> {
   guardReadOnlyFirestore('Hapus Jurnal Mengajar');
+  if (isFirestoreQuotaPaused()) return;
   const npsnKey = cleanSchoolNpsn(npsn);
   const idKey = cleanRecordId(journalId);
   const ref = doc(db, 'schools', npsnKey, 'learning_journals', idKey);
-  await deleteDoc(ref);
+  try {
+    await deleteDoc(ref);
+  } catch (err) {
+    if (isQuotaExhaustedError(err)) {
+      markFirestoreQuotaPaused(err);
+      return;
+    }
+    throw err;
+  }
 }
 
 export function subscribeTeachingJournalsFromFirestore(
@@ -312,11 +376,20 @@ export async function saveStudentRemedialToFirestore(
   item: StudentRemedialRecord
 ): Promise<void> {
   guardReadOnlyFirestore('Simpan Catatan Remedial');
+  if (isFirestoreQuotaPaused()) return;
   const npsnKey = cleanSchoolNpsn(npsn);
   const payload = buildRemedialPayload(item);
   const ref = doc(db, 'schools', npsnKey, 'learning_remedials', payload.id as string);
-  await ensureTenantDoc(npsnKey);
-  await setDoc(ref, payload, { merge: true });
+  try {
+    await ensureTenantDoc(npsnKey);
+    await setDoc(ref, payload, { merge: true });
+  } catch (err) {
+    if (isQuotaExhaustedError(err)) {
+      markFirestoreQuotaPaused(err);
+      return;
+    }
+    throw err;
+  }
 }
 
 export async function deleteStudentRemedialFromFirestore(
@@ -324,10 +397,19 @@ export async function deleteStudentRemedialFromFirestore(
   recordId: string
 ): Promise<void> {
   guardReadOnlyFirestore('Hapus Catatan Remedial');
+  if (isFirestoreQuotaPaused()) return;
   const npsnKey = cleanSchoolNpsn(npsn);
   const idKey = cleanRecordId(recordId);
   const ref = doc(db, 'schools', npsnKey, 'learning_remedials', idKey);
-  await deleteDoc(ref);
+  try {
+    await deleteDoc(ref);
+  } catch (err) {
+    if (isQuotaExhaustedError(err)) {
+      markFirestoreQuotaPaused(err);
+      return;
+    }
+    throw err;
+  }
 }
 
 export function subscribeStudentRemedialsFromFirestore(

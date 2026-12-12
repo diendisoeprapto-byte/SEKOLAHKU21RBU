@@ -12,7 +12,7 @@ import {
   KokurikulerTermConfig,
   getPredikatLabel,
 } from './kokurikulerStorage';
-import { formatNipLabel, formatSignatureNipLabel, resolveWaliKelas } from './teacherSync';
+import { formatNipLabel, formatSignatureNipLabel, formatWaliKelasLabel, resolveWaliKelas } from './teacherSync';
 import { isSemesterOneLabel } from './semesterUtils';
 import { computeKktpIntervals } from './kktpInterval';
 import {
@@ -360,10 +360,10 @@ export async function downloadRaporDepanPdf(params: {
     docPdf.setFont('helvetica', 'bold');
     docPdf.setFontSize(10);
     docPdf.text(kepsekNama, sigX, nameY);
-    const nameW = docPdf.getTextWidth(kepsekNama);
+    const frontKepsekW = docPdf.getTextWidth(kepsekNama);
     docPdf.setDrawColor(15, 23, 42);
     docPdf.setLineWidth(0.35);
-    docPdf.line(sigX, nameY + 0.8, sigX + nameW, nameY + 0.8);
+    docPdf.line(sigX, nameY + 1.1, sigX + frontKepsekW, nameY + 1.1);
 
     docPdf.setFont('helvetica', 'normal');
     docPdf.setFontSize(9.5);
@@ -1036,36 +1036,41 @@ export async function downloadERaporNilaiPdf(params: {
     const leftCenterX = marginX + contentW * 0.24;
     const rightCenterX = marginX + contentW * 0.76;
 
-    // Tingkat Atas: Kiri (Orang Tua/Wali) & Kanan (Wali Kelas)
+    // Tingkat Atas: Kiri (Orang Tua/Wali) & Kanan (Wali Kelas) - sejajar vertikal
     docPdf.setFont('helvetica', 'normal');
     docPdf.setFontSize(9.5);
     docPdf.setTextColor(30, 41, 59);
 
-    docPdf.text('Mengetahui,', leftCenterX, y + 4.2, { align: 'center' });
-    docPdf.text('Orang Tua/Wali,', leftCenterX, y + 8.4, { align: 'center' });
+    docPdf.text('Mengetahui,', leftCenterX, y, { align: 'center' });
+    docPdf.text('Orang Tua/Wali,', leftCenterX, y + 4.2, { align: 'center' });
 
-    const upperLineY = y + 8.4 + upperSigH;
+    docPdf.text(`Jakarta, ${printDate}`, rightCenterX, y, { align: 'center' });
+    docPdf.text(`${formatWaliKelasLabel(b.student.kelas || activeClass)},`, rightCenterX, y + 4.2, { align: 'center' });
+
+    const upperLineY = y + 4.2 + upperSigH;
     docPdf.setDrawColor(15, 23, 42);
     docPdf.setLineWidth(0.35);
-    docPdf.line(leftCenterX - 24, upperLineY, leftCenterX + 24, upperLineY);
+    docPdf.line(leftCenterX - 24, upperLineY + 0.3, leftCenterX + 24, upperLineY + 0.3);
     docPdf.setFontSize(8.5);
     docPdf.setTextColor(100, 116, 139);
     docPdf.text('(Nama Terang Orang Tua/Wali)', leftCenterX, upperLineY + 4.2, { align: 'center' });
-
-    docPdf.setFontSize(9.5);
-    docPdf.setTextColor(30, 41, 59);
-    docPdf.text(`Jakarta, ${printDate}`, rightCenterX, y, { align: 'center' });
-    docPdf.text(`Wali Kelas ${b.student.kelas || activeClass},`, rightCenterX, y + 4.2, { align: 'center' });
 
     if (waliNama) {
       docPdf.setFont('helvetica', 'bold');
       docPdf.setFontSize(9.5);
       docPdf.setTextColor(15, 23, 42);
       docPdf.text(waliNama, rightCenterX, upperLineY - 0.8, { align: 'center' });
-      const waliNameW = Math.max(42, docPdf.getTextWidth(waliNama) + 4);
-      docPdf.line(rightCenterX - waliNameW / 2, upperLineY, rightCenterX + waliNameW / 2, upperLineY);
+      const waliNameW = docPdf.getTextWidth(waliNama);
+      docPdf.setDrawColor(15, 23, 42);
+      docPdf.setLineWidth(0.35);
+      docPdf.line(
+        rightCenterX - waliNameW / 2,
+        upperLineY + 0.3,
+        rightCenterX + waliNameW / 2,
+        upperLineY + 0.3
+      );
     } else {
-      docPdf.line(rightCenterX - 24, upperLineY, rightCenterX + 24, upperLineY);
+      docPdf.line(rightCenterX - 24, upperLineY + 0.3, rightCenterX + 24, upperLineY + 0.3);
     }
     if (waliNip) {
       docPdf.setFont('helvetica', 'normal');
@@ -1090,8 +1095,10 @@ export async function downloadERaporNilaiPdf(params: {
     docPdf.setFontSize(9.5);
     docPdf.setTextColor(15, 23, 42);
     docPdf.text(kepsekNama, midLeftX, kepsekLineY - 0.8);
-    const kepsekNameW = Math.max(42, docPdf.getTextWidth(kepsekNama));
-    docPdf.line(midLeftX, kepsekLineY, midLeftX + kepsekNameW, kepsekLineY);
+    const bottomKepsekW = docPdf.getTextWidth(kepsekNama);
+    docPdf.setDrawColor(15, 23, 42);
+    docPdf.setLineWidth(0.35);
+    docPdf.line(midLeftX, kepsekLineY + 0.3, midLeftX + bottomKepsekW, kepsekLineY + 0.3);
 
     docPdf.setFont('helvetica', 'normal');
     docPdf.setFontSize(8.5);

@@ -14,7 +14,15 @@ import * as XLSX from 'xlsx';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { AttendanceRecord, SchoolProfile, Student, Subject } from '../types';
-import { db, guardReadOnlyFirestore, notifyCloudSyncState } from './firebase';
+import {
+  db,
+  enqueueOutboxWrite,
+  guardReadOnlyFirestore,
+  isFirestoreQuotaPaused,
+  isQuotaExhaustedError,
+  markFirestoreQuotaPaused,
+  notifyCloudSyncState,
+} from './firebase';
 import { getActiveSchoolNpsn } from './examAnswerKeyFirestore';
 import { getEffectiveSubjectGrade } from './finalGradeFirestore';
 import { isDateInSemester } from './semesterUtils';
@@ -317,6 +325,19 @@ export async function saveBukuIndukRecord(
   local[cleanRecord.studentId] = cleanRecord;
   setLocalBukuIndukMap(local);
 
+  if (isFirestoreQuotaPaused()) {
+    enqueueOutboxWrite(['schools', tenant, 'buku_induk', cleanRecord.studentId], 'set', cleanRecord, true);
+    await safeMergeBundledField({
+      bundleId: IMMUTABLE_BUNDLE_IDS.BUKU_INDUK,
+      npsn: tenant,
+      rootField: 'recordsById',
+      entryKey: cleanRecord.studentId,
+      entryValue: cleanRecord,
+    });
+    notifyCloudSyncState('offline');
+    return cleanRecord;
+  }
+
   notifyCloudSyncState('syncing');
   try {
     await setDoc(
@@ -336,6 +357,11 @@ export async function saveBukuIndukRecord(
     });
     notifyCloudSyncState('connected');
   } catch (err) {
+    if (isQuotaExhaustedError(err)) {
+      markFirestoreQuotaPaused(err);
+      enqueueOutboxWrite(['schools', tenant, 'buku_induk', cleanRecord.studentId], 'set', cleanRecord, true);
+      return cleanRecord;
+    }
     notifyCloudSyncState('offline');
     console.warn('Gagal menyinkronkan Buku Induk ke Firestore:', err);
     throw err;

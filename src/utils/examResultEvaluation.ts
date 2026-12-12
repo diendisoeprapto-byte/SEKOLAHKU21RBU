@@ -1,6 +1,13 @@
 import { doc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
 import { CBTQuestion, Subject } from '../types';
-import { db, guardReadOnlyFirestore } from './firebase';
+import {
+  db,
+  enqueueOutboxWrite,
+  guardReadOnlyFirestore,
+  isFirestoreQuotaPaused,
+  isQuotaExhaustedError,
+  markFirestoreQuotaPaused,
+} from './firebase';
 import { safeSetLocalStorage } from './storage';
 import { evaluateQuestionScore } from './answerChecker';
 import { isQuestionAnswerFilled } from './examDraft';
@@ -161,21 +168,39 @@ export async function saveExamEvalSettingsToFirestore(
     updatedAt: new Date().toISOString(),
   });
 
-  await setDoc(
-    doc(db, 'schools', safeNpsn, 'settings', 'exam_result_eval'),
-    {
-      defaultKkm: normalized.defaultKkm,
-      baikMin: normalized.baikMin,
-      sangatBaikMin: normalized.sangatBaikMin,
-      allowAnswerReview: normalized.allowAnswerReview,
-      customPassMessage: normalized.customPassMessage || '',
-      customSupportMessage: normalized.customSupportMessage || '',
-      updatedAt: normalized.updatedAt,
-      updatedBy: normalized.updatedBy || 'guru',
-      serverUpdatedAt: serverTimestamp(),
-    },
-    { merge: true }
-  );
+  const payload = {
+    defaultKkm: normalized.defaultKkm,
+    baikMin: normalized.baikMin,
+    sangatBaikMin: normalized.sangatBaikMin,
+    allowAnswerReview: normalized.allowAnswerReview,
+    customPassMessage: normalized.customPassMessage || '',
+    customSupportMessage: normalized.customSupportMessage || '',
+    updatedAt: normalized.updatedAt,
+    updatedBy: normalized.updatedBy || 'guru',
+  };
+
+  if (isFirestoreQuotaPaused()) {
+    enqueueOutboxWrite(['schools', safeNpsn, 'settings', 'exam_result_eval'], 'set', payload, true);
+    return normalized;
+  }
+
+  try {
+    await setDoc(
+      doc(db, 'schools', safeNpsn, 'settings', 'exam_result_eval'),
+      {
+        ...payload,
+        serverUpdatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  } catch (err) {
+    if (isQuotaExhaustedError(err)) {
+      markFirestoreQuotaPaused(err);
+      enqueueOutboxWrite(['schools', safeNpsn, 'settings', 'exam_result_eval'], 'set', payload, true);
+      return normalized;
+    }
+    throw err;
+  }
 
   return normalized;
 }

@@ -173,6 +173,7 @@ import { compressQuestionImage } from '../../utils/imageUtils';
 import {
   formatNipLabel,
   formatSignatureNipLabel,
+  formatWaliKelasLabel,
   resolveKepalaSekolah,
   resolveWaliKelas,
 } from '../../utils/teacherSync';
@@ -9853,7 +9854,7 @@ export const TKATabs: React.FC<Props> = ({
                     Mengetahui,<br />Kepala {profile?.name || 'SDN Rawa Badak Utara 21'}
                   </p>
                   <div style={{ height: '4cm' }} />
-                  <p className="font-black text-slate-900 underline">{kepsekForReport.nama}</p>
+                  <p className="font-black text-slate-900">{kepsekForReport.nama}</p>
                   <p className="text-[11px] font-mono text-slate-600 tabular-nums">
                     {formatNipLabel(kepsekForReport.status, kepsekForReport.nip)}
                   </p>
@@ -9861,10 +9862,10 @@ export const TKATabs: React.FC<Props> = ({
                 <div>
                   <p className="font-medium text-slate-700">
                     Jakarta, {tanggalCetakTka}<br />
-                    {waliKelasTkaReport ? `Wali Kelas ${hasilKelasTka}` : 'Koordinator Evaluasi & TKA Kelas 6'}
+                    {waliKelasTkaReport ? formatWaliKelasLabel(hasilKelasTka) : 'Koordinator Evaluasi & TKA Kelas 6'}
                   </p>
                   <div style={{ height: '4cm' }} />
-                  <p className="font-black text-slate-900 underline">
+                  <p className="font-black text-slate-900">
                     {waliKelasTkaReport ? waliKelasTkaReport.nama : activeUser?.name || 'Tim Evaluasi TKA'}
                   </p>
                   <p className="text-[11px] font-mono text-slate-600 tabular-nums">
@@ -11992,19 +11993,19 @@ export const TKATabs: React.FC<Props> = ({
                       Mengetahui,<br />Kepala {profile?.name || 'SDN Rawa Badak Utara 21'}
                     </p>
                     <div style={{ height: '4cm' }} />
-                    <p className="font-black text-slate-800 underline">{kepsekRaporTka.nama}</p>
+                    <p className="font-black text-slate-800">{kepsekRaporTka.nama}</p>
                     <p className="text-[10px] font-mono text-slate-500 tabular-nums">
                       {formatNipLabel(kepsekRaporTka.status, kepsekRaporTka.nip)}
                     </p>
                   </div>
                   <div>
                     <p className="font-medium text-slate-700">
-                      Jakarta, {tglRapor}<br />Wali Kelas {selectedHasilStudent.kelas}
+                      Jakarta, {tglRapor}<br />{formatWaliKelasLabel(selectedHasilStudent.kelas)}
                     </p>
                     <div style={{ height: '4cm' }} />
                     {waliRaporTka?.nama ? (
                       <>
-                        <p className="font-black text-slate-800 underline">
+                        <p className="font-black text-slate-800">
                           {waliRaporTka.nama}
                         </p>
                         <p className="text-[10px] font-mono text-slate-500 tabular-nums min-h-[15px]">

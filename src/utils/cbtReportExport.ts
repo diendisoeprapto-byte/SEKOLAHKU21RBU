@@ -6,6 +6,7 @@ import {
   loadImageDataUrlForPdf,
   resolveAbsoluteAssetUrl,
 } from './pdfImageHelper';
+import { formatWaliKelasLabel } from './teacherSync';
 
 export interface CbtReportRecordInput {
   id: string;
@@ -198,7 +199,7 @@ export const exportIndividualCbtReportToWord = (
           <div style="font-size:8.5pt;color:#475569;">${escapeHtml(options.kepsekNipLabel)}</div>
         </td>
         <td style="width:33%;vertical-align:top;">
-          <div>${escapeHtml(tanggalCetak)}<br/>${escapeHtml(options.waliKelasLabel || `Wali Kelas ${record.kelas}`)}</div>
+          <div>${escapeHtml(tanggalCetak)}<br/>${escapeHtml(options.waliKelasLabel || formatWaliKelasLabel(record.kelas))}</div>
           ${WORD_SIGNATURE_SPACER}
           <div style="font-weight:bold;text-decoration:underline;">${escapeHtml(options.waliNama || 'Guru / Wali Kelas')}</div>
           <div style="font-size:8.5pt;color:#475569;">${escapeHtml(options.waliNipLabel || '-')}</div>
@@ -453,7 +454,7 @@ export const exportIndividualCbtReportToPdf = async (
   doc.text('Mengetahui,', cx2, y, { align: 'center' });
   doc.text(`Kepala ${options.schoolName}`, cx2, y + 4.2, { align: 'center' });
   doc.text(tanggalCetak, cx3, y, { align: 'center' });
-  doc.text(options.waliKelasLabel || `Wali Kelas ${record.kelas}`, cx3, y + 4.2, { align: 'center' });
+  doc.text(options.waliKelasLabel || formatWaliKelasLabel(record.kelas), cx3, y + 4.2, { align: 'center' });
 
   const sigY = y + 4.2 + 40;
   doc.line(cx1 - 20, sigY, cx1 + 20, sigY);

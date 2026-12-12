@@ -34,7 +34,7 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { db, guardReadOnlyFirestore } from '../../utils/firebase';
+import { db, guardReadOnlyFirestore, isFirestoreQuotaPaused, isQuotaExhaustedError, markFirestoreQuotaPaused } from '../../utils/firebase';
 import { ActiveUser, SchoolProfile, Student, Subject, isReadOnlyRole } from '../../types';
 import { formatTanggalIndo } from '../../utils/dateUtils';
 import {
@@ -907,6 +907,11 @@ export const ManajemenASAJTab: React.FC<Props> = ({
       return;
     }
 
+    if (isFirestoreQuotaPaused()) {
+      showToast('Kuota tulis harian Firestore sedang habis. Penyimpanan pengaturan ke Cloud dijeda sementara.', 'error');
+      return;
+    }
+
     setIsSavingKosp(true);
     try {
       await setDoc(
@@ -923,6 +928,7 @@ export const ManajemenASAJTab: React.FC<Props> = ({
       });
       showToast('Pengaturan bobot & format ASAJ tersimpan ke Firestore (settings_asaj)!', 'success');
     } catch (err) {
+      if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
       console.error('Gagal menyimpan KOSP ASAJ:', err);
       showToast('Gagal menyimpan pengaturan KOSP ke Cloud Firestore.', 'error');
     } finally {
@@ -1122,6 +1128,11 @@ export const ManajemenASAJTab: React.FC<Props> = ({
       return;
     }
 
+    if (isFirestoreQuotaPaused()) {
+      showToast('Kuota tulis harian Firestore sedang habis. Simpan nilai ASAJ ke Cloud dijeda sementara.', 'error');
+      return;
+    }
+
     setIsSavingBatch(true);
     try {
       const batch = writeBatch(db);
@@ -1144,6 +1155,7 @@ export const ManajemenASAJTab: React.FC<Props> = ({
       setNilaiMap((prev) => ({ ...prev, ...savedRecords }));
       showToast(`Berhasil menyimpan ${filteredStudents.length} nilai siswa ke koleksi nilai_asaj!`, 'success');
     } catch (err) {
+      if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
       console.error('Batch save ASAJ error:', err);
       showToast('Gagal menyimpan nilai ke Cloud Firestore.', 'error');
     } finally {
@@ -1161,6 +1173,11 @@ export const ManajemenASAJTab: React.FC<Props> = ({
     const targetList = filteredStudents.length > 0 ? filteredStudents : kelas6Students;
     if (targetList.length === 0) {
       showToast('Belum ada data siswa Kelas 6 untuk digenerate No. SKL.', 'error');
+      return;
+    }
+
+    if (isFirestoreQuotaPaused()) {
+      showToast('Kuota tulis harian Firestore sedang habis. Generate No. SKL ke Cloud dijeda sementara.', 'error');
       return;
     }
 
@@ -1197,6 +1214,7 @@ export const ManajemenASAJTab: React.FC<Props> = ({
         'success'
       );
     } catch (err) {
+      if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
       console.error('Auto-generate SKL error:', err);
       showToast('Gagal menyimpan Nomor SKL hasil generate ke Firestore.', 'error');
     } finally {
@@ -1214,6 +1232,10 @@ export const ManajemenASAJTab: React.FC<Props> = ({
     const targetList = filteredStudents.length > 0 ? filteredStudents : kelas6Students;
     if (targetList.length === 0) {
       showToast('Belum ada data siswa Kelas 6 untuk digenerate No. Ijazah.', 'error');
+      return;
+    }
+    if (isFirestoreQuotaPaused()) {
+      showToast('Kuota tulis harian Firestore sedang habis. Generate No. Ijazah ke Cloud dijeda sementara.', 'error');
       return;
     }
 
@@ -1250,6 +1272,7 @@ export const ManajemenASAJTab: React.FC<Props> = ({
         'success'
       );
     } catch (err) {
+      if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
       console.error('Auto-generate Nomor Seri Ijazah error:', err);
       showToast('Gagal menyimpan Nomor Seri Ijazah ke Firestore.', 'error');
     } finally {
@@ -3082,7 +3105,7 @@ const PrintASAJTemplate: React.FC<{
             <div>{profile.kota}, {todayIndo}</div>
             <div>Kepala Sekolah,</div>
             <div className="h-12" />
-            <div className="font-bold underline">{profile.kepalaSekolah.nama}</div>
+            <div className="font-bold">{profile.kepalaSekolah.nama}</div>
             <div>{formatNipLabel(profile.kepalaSekolah.status, profile.kepalaSekolah.nip)}</div>
           </div>
         </div>
@@ -3220,7 +3243,7 @@ const PrintASAJTemplate: React.FC<{
             <div>Jakarta, {todayIndo}</div>
             <div>Kepala {profile.name},</div>
             <div className="h-16" />
-            <div className="font-bold underline">{profile.kepalaSekolah.nama}</div>
+            <div className="font-bold">{profile.kepalaSekolah.nama}</div>
             <div>{formatNipLabel(profile.kepalaSekolah.status, profile.kepalaSekolah.nip)}</div>
           </div>
         </div>
@@ -3279,7 +3302,7 @@ const PrintASAJTemplate: React.FC<{
             <div>{profile.kota}, {todayIndo}</div>
             <div>Kepala Sekolah,</div>
             <div className="h-16" />
-            <div className="font-bold underline">{profile.kepalaSekolah.nama}</div>
+            <div className="font-bold">{profile.kepalaSekolah.nama}</div>
             <div>{formatNipLabel(profile.kepalaSekolah.status, profile.kepalaSekolah.nip)}</div>
           </div>
         </div>
@@ -3336,7 +3359,7 @@ const PrintASAJTemplate: React.FC<{
             <div>{profile.kota}, {todayIndo}</div>
             <div>Kepala Sekolah,</div>
             <div className="h-16" />
-            <div className="font-bold underline">{profile.kepalaSekolah.nama}</div>
+            <div className="font-bold">{profile.kepalaSekolah.nama}</div>
             <div>{formatNipLabel(profile.kepalaSekolah.status, profile.kepalaSekolah.nip)}</div>
           </div>
         </div>

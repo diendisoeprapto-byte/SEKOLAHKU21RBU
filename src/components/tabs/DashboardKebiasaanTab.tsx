@@ -30,7 +30,7 @@ import {
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { collection, onSnapshot, query, orderBy, deleteDoc, doc, addDoc } from 'firebase/firestore';
-import { db, guardReadOnlyFirestore } from '../../utils/firebase';
+import { db, guardReadOnlyFirestore, isFirestoreQuotaPaused, isQuotaExhaustedError, markFirestoreQuotaPaused } from '../../utils/firebase';
 import { KebiasaanReportItem, TUJUH_KEBIASAAN_LIST, Student, SchoolProfile, Teacher, KaldikDay, ActiveUser, isReadOnlyRole } from '../../types';
 import { CLASSES_LIST } from '../../utils/storage';
 import { getLocalTodayStr } from '../../utils/dateUtils';
@@ -454,9 +454,14 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
 
     try {
       guardReadOnlyFirestore('Hapus Laporan Kebiasaan');
+      if (isFirestoreQuotaPaused()) {
+        showToast('Kuota tulis harian Firestore sedang habis. Penghapusan dijeda sementara.', 'error');
+        return;
+      }
       await deleteDoc(doc(db, 'laporan_kebiasaan', targetId));
       showToast('Laporan berhasil dihapus dari sistem Firestore!', 'success');
     } catch (err: any) {
+      if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
       console.error('Delete error:', err);
       showToast(`Gagal menghapus laporan: ${err.message}`, 'error');
     }
@@ -470,6 +475,11 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
       return;
     }
     if (termReports.length === 0) return;
+    if (isFirestoreQuotaPaused()) {
+      showToast('Kuota tulis harian Firestore sedang habis. Pengosongan data dijeda sementara.', 'error');
+      setIsClearAllModalOpen(false);
+      return;
+    }
     setIsClearing(true);
     try {
       guardReadOnlyFirestore('Kosongkan Laporan Kebiasaan');
@@ -483,6 +493,7 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
       setIsClearAllModalOpen(false);
       showToast(`Seluruh data laporan 7 kebiasaan ${activeSemester} (${activeYear}) berhasil dikosongkan! (${termReports.length} data dihapus)`, 'success');
     } catch (err: any) {
+      if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
       console.error('Clear all error:', err);
       showToast(`Gagal mengosongkan data: ${err.message}`, 'error');
     } finally {
@@ -497,6 +508,10 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
       return;
     }
     guardReadOnlyFirestore('Tambah Sampel Laporan Kebiasaan');
+    if (isFirestoreQuotaPaused()) {
+      showToast('Kuota tulis harian Firestore sedang habis. Pengisian sampel dijeda sementara.', 'error');
+      return;
+    }
     setLoading(true);
     const sampleNames = [
       { nama: 'Ahmad Faiz Pratama', kelas: 'Kelas 6A', skor: 7 },
@@ -509,6 +524,7 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
 
     try {
       for (const s of sampleNames) {
+        if (isFirestoreQuotaPaused()) break;
         await addDoc(collection(db, 'laporan_kebiasaan'), {
           namaSiswa: s.nama,
           studentId: `std_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,

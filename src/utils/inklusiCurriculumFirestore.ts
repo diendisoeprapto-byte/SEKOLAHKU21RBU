@@ -13,7 +13,14 @@ import * as XLSX from 'xlsx';
 import mammoth from 'mammoth';
 import JSZip from 'jszip';
 import { Student, Subject, isSiswaInklusi } from '../types';
-import { db, guardReadOnlyFirestore, notifyCloudSyncState } from './firebase';
+import {
+  db,
+  guardReadOnlyFirestore,
+  isFirestoreQuotaPaused,
+  isQuotaExhaustedError,
+  markFirestoreQuotaPaused,
+  notifyCloudSyncState,
+} from './firebase';
 import { getActiveSchoolNpsn } from './examAnswerKeyFirestore';
 import {
   IMMUTABLE_BUNDLE_IDS,
@@ -175,6 +182,11 @@ export async function saveInklusiCpTpItem(
   const updated = [fullItem, ...current];
   setLocalInklusiCpTpItems(updated);
 
+  if (isFirestoreQuotaPaused()) {
+    notifyCloudSyncState('offline');
+    return fullItem;
+  }
+
   notifyCloudSyncState('syncing');
   try {
     await setDoc(doc(db, 'schools', tenant, 'kktp_cp_tp_inklusi', id), fullItem, { merge: true });
@@ -187,6 +199,10 @@ export async function saveInklusiCpTpItem(
     });
     notifyCloudSyncState('connected');
   } catch (err) {
+    if (isQuotaExhaustedError(err)) {
+      markFirestoreQuotaPaused(err);
+      return fullItem;
+    }
     notifyCloudSyncState('offline');
     throw err;
   }
@@ -217,6 +233,11 @@ export async function saveBatchInklusiCpTpItems(
   const existing = getLocalInklusiCpTpItems();
   setLocalInklusiCpTpItems([...fullItems, ...existing]);
 
+  if (isFirestoreQuotaPaused()) {
+    notifyCloudSyncState('offline');
+    return fullItems;
+  }
+
   notifyCloudSyncState('syncing');
   try {
     for (let i = 0; i < fullItems.length; i += 400) {
@@ -240,6 +261,10 @@ export async function saveBatchInklusiCpTpItems(
     });
     notifyCloudSyncState('connected');
   } catch (err) {
+    if (isQuotaExhaustedError(err)) {
+      markFirestoreQuotaPaused(err);
+      return fullItems;
+    }
     notifyCloudSyncState('offline');
     throw err;
   }
@@ -251,6 +276,10 @@ export async function deleteInklusiCpTpItem(id: string, npsn?: string): Promise<
   guardReadOnlyFirestore('Hapus CP & TP Inklusi');
   const tenant = getActiveSchoolNpsn(npsn);
   setLocalInklusiCpTpItems(getLocalInklusiCpTpItems().filter((x) => x.id !== id));
+  if (isFirestoreQuotaPaused()) {
+    notifyCloudSyncState('offline');
+    return;
+  }
   notifyCloudSyncState('syncing');
   try {
     await deleteDoc(doc(db, 'schools', tenant, 'kktp_cp_tp_inklusi', id));
@@ -262,6 +291,10 @@ export async function deleteInklusiCpTpItem(id: string, npsn?: string): Promise<
     });
     notifyCloudSyncState('connected');
   } catch (err) {
+    if (isQuotaExhaustedError(err)) {
+      markFirestoreQuotaPaused(err);
+      return;
+    }
     notifyCloudSyncState('offline');
     throw err;
   }

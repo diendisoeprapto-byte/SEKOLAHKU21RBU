@@ -1,5 +1,13 @@
 import { doc, getDoc, setDoc } from 'firebase/firestore';
-import { db, guardReadOnlyFirestore, notifyCloudSyncState, safeFirestoreWrite } from './firebase';
+import {
+  db,
+  guardReadOnlyFirestore,
+  isFirestoreQuotaPaused,
+  isQuotaExhaustedError,
+  markFirestoreQuotaPaused,
+  notifyCloudSyncState,
+  safeFirestoreWrite,
+} from './firebase';
 import { getActiveSchoolNpsn } from './examAnswerKeyFirestore';
 import {
   IMMUTABLE_LOCAL_KEYS,
@@ -284,9 +292,13 @@ export async function saveKokurikulerConfig(
       }),
     ]);
     if (res.ok) {
-      void setDoc(doc(db, 'schools', tenant, 'settings', docId), normalized, { merge: true }).catch(
-        () => {}
-      );
+      if (!isFirestoreQuotaPaused()) {
+        void setDoc(doc(db, 'schools', tenant, 'settings', docId), normalized, { merge: true }).catch(
+          (err) => {
+            if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
+          }
+        );
+      }
       notifyCloudSyncState('connected');
     } else {
       notifyCloudSyncState('offline');
