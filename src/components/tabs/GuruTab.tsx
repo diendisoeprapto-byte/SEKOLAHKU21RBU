@@ -19,6 +19,7 @@ import {
   Network,
   Printer,
   FileText,
+  ChevronDown,
 } from 'lucide-react';
 import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { SchoolProfile, Teacher } from '../../types';
@@ -212,6 +213,7 @@ export const GuruTab: React.FC<Props> = ({
   const [viewMode, setViewMode] = useState<'tabel' | 'struktur' | 'duk'>('tabel');
   const [activeSubmenu, setActiveSubmenu] = useState<'semua' | 'pendidik' | 'tendik'>('semua');
   const [filterJabatan, setFilterJabatan] = useState<string>('all');
+  const [isFilterOpen, setIsFilterOpen] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const debouncedSearchQuery = useDebouncedValue(searchQuery, 300);
   const [sortBy, setSortBy] = useState<TeacherSortOption>('hierarki');
@@ -1141,250 +1143,275 @@ export const GuruTab: React.FC<Props> = ({
 
         {viewMode === 'tabel' && (
           <>
-            {/* Submenu Pendidik & Tenaga Kependidikan */}
-            <div className="bg-gradient-to-r from-slate-50 via-rose-50/30 to-sky-50/30 p-3.5 rounded-2xl border-2 border-slate-200/80 space-y-3 no-print">
-              <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-200/80 pb-3">
-                <div className="flex flex-wrap items-center gap-2">
+            {/* 1 Baris Ringkas: Kotak Pencarian + Tombol Toggle Filter */}
+            <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-slate-900 p-3 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xs no-print">
+              <div className="relative flex-1 min-w-[220px] max-w-md">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Cari nama, NIP, jabatan, TMT..."
+                  className="w-full pl-9 pr-8 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-rose-500 font-bold"
+                />
+                {searchQuery && (
                   <button
                     type="button"
-                    onClick={() => {
-                      setActiveSubmenu('semua');
-                      setFilterJabatan('all');
-                    }}
-                    className={`px-4 py-2.5 rounded-2xl font-display font-black text-xs sm:text-sm flex items-center gap-2 transition cursor-pointer border shadow-2xs ${
-                      activeSubmenu === 'semua'
-                        ? 'bg-slate-800 text-white border-slate-800 shadow-md ring-2 ring-slate-300'
-                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
-                    }`}
+                    onClick={() => setSearchQuery('')}
+                    className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-600 cursor-pointer"
+                    title="Hapus pencarian"
                   >
-                    <Users className={`w-4 h-4 ${activeSubmenu === 'semua' ? 'text-white' : 'text-slate-600'}`} />
-                    <span>Semua Pegawai (Hierarki 1–7)</span>
-                    <span
-                      className={`ml-1 text-[11px] px-2 py-0.5 rounded-full font-black ${
-                        activeSubmenu === 'semua'
-                          ? 'bg-white/25 text-white'
-                          : 'bg-slate-100 text-slate-700'
-                      }`}
-                    >
-                      {teachers.length}
-                    </span>
+                    <X className="w-3.5 h-3.5" />
                   </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveSubmenu('pendidik');
-                      setFilterJabatan('all');
-                    }}
-                    className={`px-4 py-2.5 rounded-2xl font-display font-black text-xs sm:text-sm flex items-center gap-2 transition cursor-pointer border shadow-2xs ${
-                      activeSubmenu === 'pendidik'
-                        ? 'bg-rose-600 text-white border-rose-600 shadow-md ring-2 ring-rose-200'
-                        : 'bg-white text-slate-700 border-slate-200 hover:bg-rose-50 hover:text-rose-700'
-                    }`}
-                  >
-                    <GraduationCap className={`w-4 h-4 ${activeSubmenu === 'pendidik' ? 'text-white' : 'text-rose-600'}`} />
-                    <span>Pendidik &amp; Bendahara</span>
-                    <span
-                      className={`ml-1 text-[11px] px-2 py-0.5 rounded-full font-black ${
-                        activeSubmenu === 'pendidik'
-                          ? 'bg-white/25 text-white'
-                          : 'bg-rose-100 text-rose-800'
-                      }`}
-                    >
-                      {pendidikTeachersCount}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveSubmenu('tendik');
-                      setFilterJabatan('all');
-                    }}
-                    className={`px-4 py-2.5 rounded-2xl font-display font-black text-xs sm:text-sm flex items-center gap-2 transition cursor-pointer border shadow-2xs ${
-                      activeSubmenu === 'tendik'
-                        ? 'bg-sky-600 text-white border-sky-600 shadow-md ring-2 ring-sky-200'
-                        : 'bg-white text-slate-700 border-slate-200 hover:bg-sky-50 hover:text-sky-700'
-                    }`}
-                  >
-                    <Briefcase className={`w-4 h-4 ${activeSubmenu === 'tendik' ? 'text-white' : 'text-sky-600'}`} />
-                    <span>Tenaga Kependidikan</span>
-                    <span
-                      className={`ml-1 text-[11px] px-2 py-0.5 rounded-full font-black ${
-                        activeSubmenu === 'tendik'
-                          ? 'bg-white/25 text-white'
-                          : 'bg-sky-100 text-sky-800'
-                      }`}
-                    >
-                      {tendikTeachersCount}
-                    </span>
-                  </button>
-                </div>
-
-                <div className="text-[11px] font-bold text-slate-500 italic">
-                  {activeSubmenu === 'semua' && 'Urutan baku: Kepsek → Wakil → Bendahara Keuangan → Bendahara Barang → Guru (TMT) → Operator/Admin → Penjaga/Kebersihan/Keamanan'}
-                  {activeSubmenu === 'pendidik' && 'Terdiri dari Kepala Sekolah, Wakil, Bendahara Keuangan & Barang, serta Guru Kelas & Mapel (urut TMT)'}
-                  {activeSubmenu === 'tendik' && 'Terdiri dari Operator Sekolah, Tenaga Administrasi/TU, Pustakawan, Laboran, Penjaga, Kebersihan & Keamanan (urut TMT)'}
-                </div>
+                )}
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-2.5">
-                <div className="flex items-center gap-2 text-xs font-black text-slate-700">
-                  <Filter className="w-4 h-4 text-rose-600" />
-                  <span>Filter Jabatan:</span>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  {/* Sort Data Dropdown */}
-                  <div className="flex items-center gap-1.5 bg-white border border-slate-200 px-3 py-1.5 rounded-xl shadow-2xs">
-                    <ArrowUpDown className="w-3.5 h-3.5 text-rose-600" />
-                    <label htmlFor="guru-sort-select" className="text-xs font-bold text-slate-600">
-                      Urutkan:
-                    </label>
-                    <select
-                      id="guru-sort-select"
-                      value={sortBy}
-                      onChange={(e) => setSortBy(e.target.value as TeacherSortOption)}
-                      className="bg-transparent text-xs font-black text-slate-800 focus:outline-hidden cursor-pointer"
-                    >
-                      <option value="hierarki">Hierarki Jabatan + TMT (Kepsek → Wakil → Bendahara → Guru → Tendik)</option>
-                      <option value="tmt-asc">TMT (Terlama → Terbaru)</option>
-                      <option value="tmt-desc">TMT (Terbaru → Terlama)</option>
-                      <option value="nama-asc">Nama Pegawai (A → Z)</option>
-                      <option value="nama-desc">Nama Pegawai (Z → A)</option>
-                      <option value="jabatan-asc">Jabatan / Penugasan (A → Z)</option>
-                      <option value="jabatan-desc">Jabatan / Penugasan (Z → A)</option>
-                      <option value="status-asc">Status Pegawai (PNS → Honor)</option>
-                      <option value="status-desc">Status Pegawai (Honor → PNS)</option>
-                      <option value="nip-asc">NIP / NI PPPK (Terkecil → Terbesar)</option>
-                      <option value="nip-desc">NIP / NI PPPK (Terbesar → Terkecil)</option>
-                    </select>
-                  </div>
-
-                  {/* Pencarian Pegawai */}
-                  <div className="relative min-w-[210px]">
-                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
-                    <input
-                      type="text"
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="Cari nama, NIP, TMT, jabatan..."
-                      className="w-full pl-8 pr-7 py-1.5 text-xs rounded-xl border border-slate-200 bg-white focus:outline-hidden focus:ring-2 focus:ring-rose-500"
-                    />
-                    {searchQuery && (
-                      <button
-                        type="button"
-                        onClick={() => setSearchQuery('')}
-                        className="absolute right-2 top-2 text-slate-400 hover:text-slate-600 cursor-pointer"
-                        title="Hapus pencarian"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              {/* Filter Chips */}
-              <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold pt-1 border-t border-slate-200/70">
+              <div className="flex items-center gap-2">
+                {(filterJabatan !== 'all' || activeSubmenu !== 'semua' || searchQuery) && (
+                  <span className="text-[11px] font-bold text-rose-600 bg-rose-50 dark:bg-rose-950/50 px-2.5 py-1 rounded-xl">
+                    Filter Aktif
+                  </span>
+                )}
                 <button
                   type="button"
-                  onClick={() => setFilterJabatan('all')}
-                  className={`px-3 py-1.5 rounded-xl transition cursor-pointer ${
-                    filterJabatan === 'all'
-                      ? 'bg-rose-600 text-white font-black shadow-xs'
-                      : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'
+                  onClick={() => setIsFilterOpen((prev) => !prev)}
+                  className={`px-4 py-2 rounded-xl text-xs font-display font-black flex items-center gap-2 transition cursor-pointer border ${
+                    isFilterOpen || filterJabatan !== 'all' || activeSubmenu !== 'semua'
+                      ? 'bg-rose-600 text-white border-rose-600 shadow-sm'
+                      : 'bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300 border-slate-200 dark:border-slate-700'
                   }`}
                 >
-                  Semua ({activeSubmenu === 'pendidik' ? pendidikTeachersCount : activeSubmenu === 'tendik' ? tendikTeachersCount : teachers.length})
+                  <Filter className="w-3.5 h-3.5" />
+                  <span>{isFilterOpen ? 'Tutup Filter & Kategori' : ('Filter & Kategori (' + teachers.length + ')')}</span>
+                  <ChevronDown className={`w-3.5 h-3.5 transition-transform duration-200 ${isFilterOpen ? 'rotate-180' : ''}`} />
                 </button>
-                {activeSubmenu !== 'tendik' && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => setFilterJabatan('Kepala Sekolah')}
-                      className={`px-3 py-1.5 rounded-xl transition cursor-pointer ${
-                        filterJabatan === 'Kepala Sekolah'
-                          ? 'bg-rose-700 text-white font-black shadow-xs'
-                          : 'bg-white text-slate-700 border border-slate-200 hover:bg-rose-50'
-                      }`}
-                    >
-                      Kepala Sekolah ({teachers.filter((t) => getTeacherHierarchyRank(t.penugasan) === 1).length})
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setFilterJabatan('Wakil Kepala Sekolah')}
-                      className={`px-3 py-1.5 rounded-xl transition cursor-pointer ${
-                        filterJabatan === 'Wakil Kepala Sekolah'
-                          ? 'bg-indigo-600 text-white font-black shadow-xs'
-                          : 'bg-white text-slate-700 border border-slate-200 hover:bg-indigo-50'
-                      }`}
-                    >
-                      Wakil Kepsek ({teachers.filter((t) => getTeacherHierarchyRank(t.penugasan) === 2).length})
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setFilterJabatan('Bendahara Keuangan')}
-                      className={`px-3 py-1.5 rounded-xl transition cursor-pointer ${
-                        filterJabatan === 'Bendahara Keuangan'
-                          ? 'bg-violet-600 text-white font-black shadow-xs'
-                          : 'bg-white text-slate-700 border border-slate-200 hover:bg-violet-50'
-                      }`}
-                    >
-                      Bendahara Keuangan ({teachers.filter((t) => getTeacherHierarchyRank(t.penugasan) === 3).length})
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setFilterJabatan('Bendahara Barang')}
-                      className={`px-3 py-1.5 rounded-xl transition cursor-pointer ${
-                        filterJabatan === 'Bendahara Barang'
-                          ? 'bg-fuchsia-600 text-white font-black shadow-xs'
-                          : 'bg-white text-slate-700 border border-slate-200 hover:bg-fuchsia-50'
-                      }`}
-                    >
-                      Bendahara Barang ({teachers.filter((t) => getTeacherHierarchyRank(t.penugasan) === 4).length})
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setFilterJabatan('guru')}
-                      className={`px-3 py-1.5 rounded-xl transition cursor-pointer ${
-                        filterJabatan === 'guru'
-                          ? 'bg-emerald-600 text-white font-black shadow-xs'
-                          : 'bg-white text-slate-700 border border-slate-200 hover:bg-emerald-50'
-                      }`}
-                    >
-                      Kelompok Guru ({teachers.filter((t) => getTeacherHierarchyRank(t.penugasan) === 5).length})
-                    </button>
-                  </>
-                )}
-                {activeSubmenu !== 'pendidik' && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => setFilterJabatan('operator_admin')}
-                      className={`px-3 py-1.5 rounded-xl transition cursor-pointer ${
-                        filterJabatan === 'operator_admin'
-                          ? 'bg-sky-600 text-white font-black shadow-xs'
-                          : 'bg-white text-slate-700 border border-slate-200 hover:bg-sky-50'
-                      }`}
-                    >
-                      Operator / Administrasi ({teachers.filter((t) => getTeacherHierarchyRank(t.penugasan) === 6).length})
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setFilterJabatan('penjaga_kebersihan_keamanan')}
-                      className={`px-3 py-1.5 rounded-xl transition cursor-pointer ${
-                        filterJabatan === 'penjaga_kebersihan_keamanan'
-                          ? 'bg-amber-600 text-white font-black shadow-xs'
-                          : 'bg-white text-slate-700 border border-slate-200 hover:bg-amber-50'
-                      }`}
-                    >
-                      Penjaga / Kebersihan / Keamanan ({teachers.filter((t) => getTeacherHierarchyRank(t.penugasan) === 7).length})
-                    </button>
-                  </>
-                )}
               </div>
             </div>
+
+            {/* Panel Filter Collapsible (Tertutup secara default) */}
+            {isFilterOpen && (
+              <div className="bg-gradient-to-r from-slate-50 via-rose-50/30 to-sky-50/30 p-3.5 rounded-2xl border-2 border-slate-200/80 space-y-3 no-print animate-in fade-in slide-in-from-top-2 duration-150">
+                <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-200/80 pb-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveSubmenu('semua');
+                        setFilterJabatan('all');
+                      }}
+                      className={`px-4 py-2.5 rounded-2xl font-display font-black text-xs sm:text-sm flex items-center gap-2 transition cursor-pointer border shadow-2xs ${
+                        activeSubmenu === 'semua'
+                          ? 'bg-slate-800 text-white border-slate-800 shadow-md ring-2 ring-slate-300'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      <Users className={`w-4 h-4 ${activeSubmenu === 'semua' ? 'text-white' : 'text-slate-600'}`} />
+                      <span>Semua Pegawai (Hierarki 1–7)</span>
+                      <span
+                        className={`ml-1 text-[11px] px-2 py-0.5 rounded-full font-black ${
+                          activeSubmenu === 'semua'
+                            ? 'bg-white/25 text-white'
+                            : 'bg-slate-100 text-slate-700'
+                        }`}
+                      >
+                        {teachers.length}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveSubmenu('pendidik');
+                        setFilterJabatan('all');
+                      }}
+                      className={`px-4 py-2.5 rounded-2xl font-display font-black text-xs sm:text-sm flex items-center gap-2 transition cursor-pointer border shadow-2xs ${
+                        activeSubmenu === 'pendidik'
+                          ? 'bg-rose-600 text-white border-rose-600 shadow-md ring-2 ring-rose-200'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-rose-50 hover:text-rose-700'
+                      }`}
+                    >
+                      <GraduationCap className={`w-4 h-4 ${activeSubmenu === 'pendidik' ? 'text-white' : 'text-rose-600'}`} />
+                      <span>Pendidik &amp; Bendahara</span>
+                      <span
+                        className={`ml-1 text-[11px] px-2 py-0.5 rounded-full font-black ${
+                          activeSubmenu === 'pendidik'
+                            ? 'bg-white/25 text-white'
+                            : 'bg-rose-100 text-rose-800'
+                        }`}
+                      >
+                        {pendidikTeachersCount}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveSubmenu('tendik');
+                        setFilterJabatan('all');
+                      }}
+                      className={`px-4 py-2.5 rounded-2xl font-display font-black text-xs sm:text-sm flex items-center gap-2 transition cursor-pointer border shadow-2xs ${
+                        activeSubmenu === 'tendik'
+                          ? 'bg-sky-600 text-white border-sky-600 shadow-md ring-2 ring-sky-200'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-sky-50 hover:text-sky-700'
+                      }`}
+                    >
+                      <Briefcase className={`w-4 h-4 ${activeSubmenu === 'tendik' ? 'text-white' : 'text-sky-600'}`} />
+                      <span>Tenaga Kependidikan</span>
+                      <span
+                        className={`ml-1 text-[11px] px-2 py-0.5 rounded-full font-black ${
+                          activeSubmenu === 'tendik'
+                            ? 'bg-white/25 text-white'
+                            : 'bg-sky-100 text-sky-800'
+                        }`}
+                      >
+                        {tendikTeachersCount}
+                      </span>
+                    </button>
+                  </div>
+
+                  <div className="text-[11px] font-bold text-slate-500 italic">
+                    {activeSubmenu === 'semua' && 'Urutan baku: Kepsek → Wakil → Bendahara Keuangan → Bendahara Barang → Guru (TMT) → Operator/Admin → Penjaga/Kebersihan/Keamanan'}
+                    {activeSubmenu === 'pendidik' && 'Terdiri dari Kepala Sekolah, Wakil, Bendahara Keuangan & Barang, serta Guru Kelas & Mapel (urut TMT)'}
+                    {activeSubmenu === 'tendik' && 'Terdiri dari Operator Sekolah, Tenaga Administrasi/TU, Pustakawan, Laboran, Penjaga, Kebersihan & Keamanan (urut TMT)'}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2 text-xs font-black text-slate-700">
+                    <Filter className="w-4 h-4 text-rose-600" />
+                    <span>Filter Jabatan:</span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {/* Sort Data Dropdown */}
+                    <div className="flex items-center gap-1.5 bg-white border border-slate-200 px-3 py-1.5 rounded-xl shadow-2xs">
+                      <ArrowUpDown className="w-3.5 h-3.5 text-rose-600" />
+                      <label htmlFor="guru-sort-select" className="text-xs font-bold text-slate-600">
+                        Urutkan:
+                      </label>
+                      <select
+                        id="guru-sort-select"
+                        value={sortBy}
+                        onChange={(e) => setSortBy(e.target.value as TeacherSortOption)}
+                        className="bg-transparent text-xs font-black text-slate-800 focus:outline-hidden cursor-pointer"
+                      >
+                        <option value="hierarki">Hierarki Jabatan + TMT (Kepsek → Wakil → Bendahara → Guru → Tendik)</option>
+                        <option value="tmt-asc">TMT (Terlama → Terbaru)</option>
+                        <option value="tmt-desc">TMT (Terbaru → Terlama)</option>
+                        <option value="nama-asc">Nama Pegawai (A → Z)</option>
+                        <option value="nama-desc">Nama Pegawai (Z → A)</option>
+                        <option value="jabatan-asc">Jabatan / Penugasan (A → Z)</option>
+                        <option value="jabatan-desc">Jabatan / Penugasan (Z → A)</option>
+                        <option value="status-asc">Status Pegawai (PNS → Honor)</option>
+                        <option value="status-desc">Status Pegawai (Honor → PNS)</option>
+                        <option value="nip-asc">NIP / NI PPPK (Terkecil → Terbesar)</option>
+                        <option value="nip-desc">NIP / NI PPPK (Terbesar → Terkecil)</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Filter Chips */}
+                <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold pt-1 border-t border-slate-200/70">
+                  <button
+                    type="button"
+                    onClick={() => setFilterJabatan('all')}
+                    className={`px-3 py-1.5 rounded-xl transition cursor-pointer ${
+                      filterJabatan === 'all'
+                        ? 'bg-rose-600 text-white font-black shadow-xs'
+                        : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    Semua ({activeSubmenu === 'pendidik' ? pendidikTeachersCount : activeSubmenu === 'tendik' ? tendikTeachersCount : teachers.length})
+                  </button>
+                  {activeSubmenu !== 'tendik' && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setFilterJabatan('Kepala Sekolah')}
+                        className={`px-3 py-1.5 rounded-xl transition cursor-pointer ${
+                          filterJabatan === 'Kepala Sekolah'
+                            ? 'bg-rose-700 text-white font-black shadow-xs'
+                            : 'bg-white text-slate-700 border border-slate-200 hover:bg-rose-50'
+                        }`}
+                      >
+                        Kepala Sekolah ({teachers.filter((t) => getTeacherHierarchyRank(t.penugasan) === 1).length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setFilterJabatan('Wakil Kepala Sekolah')}
+                        className={`px-3 py-1.5 rounded-xl transition cursor-pointer ${
+                          filterJabatan === 'Wakil Kepala Sekolah'
+                            ? 'bg-indigo-600 text-white font-black shadow-xs'
+                            : 'bg-white text-slate-700 border border-slate-200 hover:bg-indigo-50'
+                        }`}
+                      >
+                        Wakil Kepsek ({teachers.filter((t) => getTeacherHierarchyRank(t.penugasan) === 2).length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setFilterJabatan('Bendahara Keuangan')}
+                        className={`px-3 py-1.5 rounded-xl transition cursor-pointer ${
+                          filterJabatan === 'Bendahara Keuangan'
+                            ? 'bg-violet-600 text-white font-black shadow-xs'
+                            : 'bg-white text-slate-700 border border-slate-200 hover:bg-violet-50'
+                        }`}
+                      >
+                        Bendahara Keuangan ({teachers.filter((t) => getTeacherHierarchyRank(t.penugasan) === 3).length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setFilterJabatan('Bendahara Barang')}
+                        className={`px-3 py-1.5 rounded-xl transition cursor-pointer ${
+                          filterJabatan === 'Bendahara Barang'
+                            ? 'bg-fuchsia-600 text-white font-black shadow-xs'
+                            : 'bg-white text-slate-700 border border-slate-200 hover:bg-fuchsia-50'
+                        }`}
+                      >
+                        Bendahara Barang ({teachers.filter((t) => getTeacherHierarchyRank(t.penugasan) === 4).length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setFilterJabatan('guru')}
+                        className={`px-3 py-1.5 rounded-xl transition cursor-pointer ${
+                          filterJabatan === 'guru'
+                            ? 'bg-emerald-600 text-white font-black shadow-xs'
+                            : 'bg-white text-slate-700 border border-slate-200 hover:bg-emerald-50'
+                        }`}
+                      >
+                        Kelompok Guru ({teachers.filter((t) => getTeacherHierarchyRank(t.penugasan) === 5).length})
+                      </button>
+                    </>
+                  )}
+                  {activeSubmenu !== 'pendidik' && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setFilterJabatan('operator_admin')}
+                        className={`px-3 py-1.5 rounded-xl transition cursor-pointer ${
+                          filterJabatan === 'operator_admin'
+                            ? 'bg-sky-600 text-white font-black shadow-xs'
+                            : 'bg-white text-slate-700 border border-slate-200 hover:bg-sky-50'
+                        }`}
+                      >
+                        Operator / Administrasi ({teachers.filter((t) => getTeacherHierarchyRank(t.penugasan) === 6).length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setFilterJabatan('penjaga_kebersihan_keamanan')}
+                        className={`px-3 py-1.5 rounded-xl transition cursor-pointer ${
+                          filterJabatan === 'penjaga_kebersihan_keamanan'
+                            ? 'bg-amber-600 text-white font-black shadow-xs'
+                            : 'bg-white text-slate-700 border border-slate-200 hover:bg-amber-50'
+                        }`}
+                      >
+                        Penjaga / Kebersihan / Keamanan ({teachers.filter((t) => getTeacherHierarchyRank(t.penugasan) === 7).length})
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
 
             {/* Table */}
             <div className="overflow-x-auto">
