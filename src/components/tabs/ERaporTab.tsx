@@ -1274,8 +1274,10 @@ export const ERaporTab: React.FC<Props> = ({
                       <div className="text-[10pt] leading-tight">Jakarta, {effectivePrintDate}</div>
                       <div className="text-[10pt] leading-tight">Kepala Sekolah,</div>
                       <div style={{ height: paperSize === 'F4' ? '26mm' : '22mm' }} />
-                      <div className="font-bold text-[10pt] leading-tight underline decoration-[1.5px] underline-offset-[3px] mb-0.5">
-                        {kepsek.nama || 'Darti Isyanti, M.Pd'}
+                      <div className="mb-0.5">
+                        <span className="inline-block font-normal text-[10pt] leading-tight text-slate-900 border-b-[1.5px] border-slate-900 pb-[1px]">
+                          {kepsek.nama || 'Darti Isyanti, M.Pd'}
+                        </span>
                       </div>
                       <div className="text-[9.5pt] leading-tight font-normal">
                         {formatNipLabel(kepsek.status || 'PNS', kepsek.nip || '197710102017082001')}
@@ -1329,7 +1331,11 @@ export const ERaporTab: React.FC<Props> = ({
                               <div>.................., ....................</div>
                               <div>Kepala Sekolah,</div>
                               <div className="h-12" />
-                              <div className="font-bold underline underline-offset-2 mb-0.5">{kepsek.nama || 'Darti Isyanti, M.Pd'}</div>
+                              <div className="mb-0.5">
+                                <span className="inline-block font-normal text-slate-900 border-b-[1.5px] border-slate-900 pb-[1px]">
+                                  {kepsek.nama || 'Darti Isyanti, M.Pd'}
+                                </span>
+                              </div>
                               <div className="font-mono text-[9.5px] mb-3">
                                 {formatNipLabel(kepsek.status || 'PNS', kepsek.nip || '197710102017082001')}
                               </div>
@@ -1702,7 +1708,7 @@ export const ERaporTab: React.FC<Props> = ({
                       <div style={{ height: paperSize === 'F4' ? '24mm' : '20mm' }} />
                       <div className="min-h-[18px] flex items-end justify-center mb-1">
                         {bundleWaliNama ? (
-                          <span className="font-bold text-[10pt] leading-tight text-slate-900 underline decoration-[1.5px] underline-offset-[3px]">
+                          <span className="inline-block font-normal text-[10pt] leading-tight text-slate-900 border-b-[1.5px] border-slate-900 pb-[1px]">
                             {bundleWaliNama}
                           </span>
                         ) : (
@@ -1728,8 +1734,10 @@ export const ERaporTab: React.FC<Props> = ({
                     <div className="text-[10pt] leading-tight text-slate-800">Mengetahui,</div>
                     <div className="text-[10pt] leading-tight text-slate-800">Kepala Sekolah,</div>
                     <div style={{ height: paperSize === 'F4' ? '24mm' : '20mm' }} />
-                    <div className="mb-1 font-bold text-[10pt] leading-tight text-slate-900 underline decoration-[1.5px] underline-offset-[3px]">
-                      {kepsek.nama || 'Darti Isyanti, M.Pd'}
+                    <div className="mb-1">
+                      <span className="inline-block font-normal text-[10pt] leading-tight text-slate-900 border-b-[1.5px] border-slate-900 pb-[1px]">
+                        {kepsek.nama || 'Darti Isyanti, M.Pd'}
+                      </span>
                     </div>
                     <div className="text-[9.5pt] text-slate-600 leading-tight font-normal">
                       {formatNipLabel(kepsek.status || 'PNS', kepsek.nip || '197710102017082001')}

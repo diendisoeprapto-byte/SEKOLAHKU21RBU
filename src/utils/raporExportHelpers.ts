@@ -357,7 +357,7 @@ export async function downloadRaporDepanPdf(params: {
     docPdf.text('Kepala Sekolah,', sigX, photoY + 8.5);
 
     const nameY = photoY + 8.5 + sigSpaceH;
-    docPdf.setFont('helvetica', 'bold');
+    docPdf.setFont('helvetica', 'normal');
     docPdf.setFontSize(10);
     docPdf.text(kepsekNama, sigX, nameY);
     const frontKepsekW = docPdf.getTextWidth(kepsekNama);
@@ -1056,7 +1056,7 @@ export async function downloadERaporNilaiPdf(params: {
     docPdf.text('(Nama Terang Orang Tua/Wali)', leftCenterX, upperLineY + 4.2, { align: 'center' });
 
     if (waliNama) {
-      docPdf.setFont('helvetica', 'bold');
+      docPdf.setFont('helvetica', 'normal');
       docPdf.setFontSize(9.5);
       docPdf.setTextColor(15, 23, 42);
       docPdf.text(waliNama, rightCenterX, upperLineY - 0.8, { align: 'center' });
@@ -1091,7 +1091,7 @@ export async function downloadERaporNilaiPdf(params: {
     docPdf.text('Kepala Sekolah,', midLeftX, tier2Y + 4.2);
 
     const kepsekLineY = tier2Y + 4.2 + lowerSigH;
-    docPdf.setFont('helvetica', 'bold');
+    docPdf.setFont('helvetica', 'normal');
     docPdf.setFontSize(9.5);
     docPdf.setTextColor(15, 23, 42);
     docPdf.text(kepsekNama, midLeftX, kepsekLineY - 0.8);

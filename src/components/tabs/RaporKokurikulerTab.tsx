@@ -212,7 +212,7 @@ export const RaporKokurikulerTab: React.FC<Props> = ({
                 </p>
                 <div style={{ height: '4cm' }} />
                 <div className="min-h-[18px] flex items-end justify-center mb-1">
-                  <span className="font-black text-slate-900 leading-tight underline decoration-[1.5px] underline-offset-[3px]">
+                  <span className="inline-block font-normal text-slate-900 leading-tight border-b-[1.5px] border-slate-900 pb-[1px]">
                     {kepsek.nama}
                   </span>
                 </div>
@@ -230,7 +230,7 @@ export const RaporKokurikulerTab: React.FC<Props> = ({
                 <div style={{ height: '4cm' }} />
                 <div className="min-h-[18px] flex items-end justify-center mb-1">
                   {wali?.nama ? (
-                    <span className="font-black text-slate-900 leading-tight underline decoration-[1.5px] underline-offset-[3px]">
+                    <span className="inline-block font-normal text-slate-900 leading-tight border-b-[1.5px] border-slate-900 pb-[1px]">
                       {wali.nama}
                     </span>
                   ) : (
