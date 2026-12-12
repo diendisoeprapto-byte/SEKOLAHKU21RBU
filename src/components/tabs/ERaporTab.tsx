@@ -1173,7 +1173,7 @@ export const ERaporTab: React.FC<Props> = ({
                 watermarkUrl={effectiveWatermarkUrl}
                 pageBreakAfter={true}
               >
-                <div className="flex-1 flex flex-col justify-between py-1">
+                <div className="flex-1 flex flex-col py-1">
                   <div>
                     <h2 className="text-center text-base font-display font-black uppercase tracking-wider mb-4">
                       IDENTITAS PESERTA DIDIK
@@ -1217,11 +1217,11 @@ export const ERaporTab: React.FC<Props> = ({
                     </table>
                   </div>
 
-                  {/* Pas Foto 3x4 + TTD Kepala Sekolah */}
+                  {/* Pas Foto 3x4 + TTD Kepala Sekolah (Jarak dengan bawah kertas tepat 5 cm / 50mm) */}
                   <div
-                    className="flex items-start text-xs print-avoid-break"
+                    className="flex items-start text-xs print-avoid-break mt-auto"
                     style={{
-                      marginTop: paperSize === 'F4' ? '14mm' : '10mm',
+                      marginBottom: '36mm',
                     }}
                   >
                     {/* Kolom Kiri — Kotak Pas Foto (3 x 4 cm) */}
@@ -1230,7 +1230,7 @@ export const ERaporTab: React.FC<Props> = ({
                       style={{
                         width: '30mm',
                         height: '40mm',
-                        marginLeft: paperSize === 'F4' ? '40mm' : '35mm',
+                        marginLeft: paperSize === 'F4' ? '55mm' : '50mm',
                       }}
                     >
                       {isUsableRealPhotoUrl(st.fotoUrl) && !failedCoverPhotoIds[st.id] ? (
@@ -1251,11 +1251,11 @@ export const ERaporTab: React.FC<Props> = ({
                       )}
                     </div>
 
-                    {/* Kolom Kanan — Blok Tanda Tangan Kepala Sekolah */}
+                    {/* Kolom Kanan — Blok Tanda Tangan Kepala Sekolah (Jarak 2 cm / 20mm dari foto) */}
                     <div
                       className="text-left shrink-0"
                       style={{
-                        marginLeft: paperSize === 'F4' ? '45mm' : '40mm',
+                        marginLeft: '20mm',
                       }}
                     >
                       <div className="text-[10pt] leading-tight">Jakarta, {effectivePrintDate}</div>

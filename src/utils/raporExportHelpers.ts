@@ -315,13 +315,12 @@ export async function downloadRaporDepanPdf(params: {
     });
 
     // Tata letak 2 kolom presisi: Pas Foto 3x4 (kiri) & Blok Tanda Tangan Kepala Sekolah (kanan)
-    const rawIdentitasFinalY = (docPdf as any).lastAutoTable?.finalY || 192;
-    const photoMarginTop = paperSize === 'F4' ? 14 : 10;
-    const photoMarginLeft = paperSize === 'F4' ? 40 : 35;
-    const photoY = rawIdentitasFinalY + photoMarginTop;
-    const photoX = 14 + photoMarginLeft;
+    // Jarak dari batas bawah kertas tepat 5 cm (50 mm)
     const photoW = 30;
     const photoH = 40;
+    const photoMarginLeft = paperSize === 'F4' ? 55 : 50;
+    const photoX = 14 + photoMarginLeft;
+    const photoY = pageH - 50 - photoH;
 
     // Kotak Pas Foto 3x4 (garis tipis 1px / 0.28mm)
     docPdf.setDrawColor(0, 0, 0);
@@ -346,8 +345,8 @@ export async function downloadRaporDepanPdf(params: {
       docPdf.text('3 x 4', photoX + photoW / 2, photoY + 23, { align: 'center' });
     }
 
-    // Blok Tanda Tangan Kepala Sekolah (Kolom Kanan)
-    const sigMarginLeft = paperSize === 'F4' ? 45 : 40;
+    // Blok Tanda Tangan Kepala Sekolah (Kolom Kanan — Jarak 2 cm / 20mm dari foto)
+    const sigMarginLeft = 20;
     const sigSpaceH = paperSize === 'F4' ? 26 : 22;
     const sigX = photoX + photoW + sigMarginLeft;
 
