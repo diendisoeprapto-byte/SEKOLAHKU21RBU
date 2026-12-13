@@ -344,7 +344,8 @@ export function isQuotaExhaustedError(error: unknown): boolean {
     msg.includes('resource-exhausted') ||
     msg.includes('quota limit exceeded') ||
     msg.includes('quota exceeded') ||
-    msg.includes('free daily write units')
+    msg.includes('free daily write units') ||
+    msg.includes('free daily read units')
   );
 }
 
