@@ -812,22 +812,16 @@ function buildSizeSafePrimaryPayload(basePayload: Record<string, any>): Record<s
   delete cleanPayload.teachers;
   delete cleanPayload.attendance;
   delete cleanPayload.localStorageSnapshot;
+  // Data berikut sudah tersimpan di dokumen/bundle terdedikasi (`bundled/cp_tp`, `bundled/akademik_meta`, `settings/kaldik_days`)
+  delete cleanPayload.subjectsByClass;
+  delete cleanPayload.subjects;
+  delete cleanPayload.kaldikDays;
+  delete cleanPayload.reportNotes;
+  delete cleanPayload.ekskulList;
+  delete cleanPayload.penilaianEkskul;
 
-  // Urutan prioritas field opsional bila ukuran mendekati batas 620 KB (datanya tetap aman di snapshot_chunk_*)
-  const optionalLargeKeys = [
-    'penilaianEkskul',
-    'reportNotes',
-    'subjectsByClass',
-    'subjects',
-    'profile',
-    'kaldikDays',
-  ];
-
-  for (const key of optionalLargeKeys) {
-    if (JSON.stringify(cleanPayload).length <= PRIMARY_DOC_SAFE_CHAR_LIMIT) {
-      break;
-    }
-    delete cleanPayload[key];
+  if (JSON.stringify(cleanPayload).length > PRIMARY_DOC_SAFE_CHAR_LIMIT) {
+    delete cleanPayload.profile;
   }
 
   return cleanPayload;
@@ -848,29 +842,17 @@ export async function pushAllDataToCloud(
 ): Promise<boolean> {
   if (isCurrentSessionReadOnly() || isFirestoreQuotaPaused()) return false;
   try {
-    // Write-Guard: blokir field inti yang kosong agar array/map kosong tidak pernah menimpa Cloud
+    // Write-Guard: blokir field inti yang kosong atau sudah dikelola bundle terdedikasi agar tidak memboroskan kuota tulis
     const guardedPayload: Partial<CloudSyncPayload> = { ...(payload || {}) };
-    if (guardedPayload.students !== undefined && isEmptyCorePayload(guardedPayload.students)) {
-      delete guardedPayload.students;
-    }
-    if (guardedPayload.teachers !== undefined && isEmptyCorePayload(guardedPayload.teachers)) {
-      delete guardedPayload.teachers;
-    }
-    if (guardedPayload.subjects !== undefined && isEmptyCorePayload(guardedPayload.subjects)) {
-      delete guardedPayload.subjects;
-    }
-    if (guardedPayload.subjectsByClass !== undefined && isEmptyCorePayload(guardedPayload.subjectsByClass)) {
-      delete guardedPayload.subjectsByClass;
-    }
-    if (guardedPayload.kaldikDays !== undefined && isEmptyCorePayload(guardedPayload.kaldikDays)) {
-      delete guardedPayload.kaldikDays;
-    }
-    if (guardedPayload.attendance !== undefined && isEmptyCorePayload(guardedPayload.attendance)) {
-      delete guardedPayload.attendance;
-    }
-    if (guardedPayload.reportNotes !== undefined && isEmptyCorePayload(guardedPayload.reportNotes)) {
-      delete guardedPayload.reportNotes;
-    }
+    delete guardedPayload.students;
+    delete guardedPayload.teachers;
+    delete guardedPayload.attendance;
+    delete guardedPayload.subjectsByClass;
+    delete guardedPayload.subjects;
+    delete guardedPayload.kaldikDays;
+    delete guardedPayload.reportNotes;
+    delete (guardedPayload as any).ekskulList;
+    delete (guardedPayload as any).penilaianEkskul;
 
     const fragmentKeys = Object.keys(guardedPayload).sort().join(',');
     if (!fragmentKeys) {
@@ -901,6 +883,12 @@ export async function pushAllDataToCloud(
           students: deleteField(),
           teachers: deleteField(),
           attendance: deleteField(),
+          subjectsByClass: deleteField(),
+          subjects: deleteField(),
+          kaldikDays: deleteField(),
+          reportNotes: deleteField(),
+          ekskulList: deleteField(),
+          penilaianEkskul: deleteField(),
           localStorageSnapshot: deleteField(),
           serverTime: serverTimestamp(),
         },
@@ -1070,7 +1058,8 @@ async function writeCloudBackupDocs(
 }
 
 /**
- * Mengumpulkan semua metadata non-koleksi dan mengirimkannya secara aman (chunked) ke Firestore.
+ * Mengumpulkan metadata ringan dan mengirimkannya secara aman ke Firestore.
+ * Koleksi besar (siswa, guru, absensi, CP/TP, catatan rapor, ekskul, kaldik) sudah terisolasi di bundle masing-masing.
  */
 async function pushSnapshotAndPrimaryDocs(
   username: string,
@@ -1080,43 +1069,19 @@ async function pushSnapshotAndPrimaryDocs(
   if (isFirestoreQuotaPaused()) return 0;
   return runSerializedCloudWrite(async () => {
     if (isFirestoreQuotaPaused()) return 0;
-    const profile = getStoredProfile();
-    const teachers = getStoredTeachers();
-    const subjects = getStoredSubjects();
-    const kaldikDays = getStoredKaldik();
-    const reportNotes = getStoredReportNotes();
     const tkaDurations = getStoredTKADurations();
     const cbtDurations = getStoredCBTDurations();
     const cbtActivePackages = getStoredCBTActivePackages();
     const tkaActivePackages = getStoredTKAActivePackages();
     const examResultsResetMeta = getStoredExamResultsResetMeta();
 
-    let ekskulList: any = [];
-    try {
-      const ek = localStorage.getItem('sekolahku_ekskul_list');
-      if (ek) ekskulList = JSON.parse(ek);
-    } catch {}
-
-    let penilaianEkskul: any = {};
-    try {
-      const pe = localStorage.getItem('sekolahku_penilaian_ekskul');
-      if (pe) penilaianEkskul = JSON.parse(pe);
-    } catch {}
-
-    let subjectsByClass: any = {};
-    try {
-      const sbc = getMigratedLocalStorageItem(STORAGE_KEYS.SUBJECTS_BY_CLASS);
-      if (sbc) subjectsByClass = syncSubjectsByClassPerGrade(JSON.parse(sbc));
-    } catch {}
-
     const cbtAcakSoal = localStorage.getItem('sekolahku_cbt_acak_soal') === 'true';
     const cbtAcakJawaban = localStorage.getItem('sekolahku_cbt_acak_jawaban') === 'true';
     const tkaAcakSoal = localStorage.getItem('sekolahku_tka_acak_soal') === 'true';
     const tkaAcakJawaban = localStorage.getItem('sekolahku_tka_acak_jawaban') === 'true';
 
-    // Empty-Payload Write-Guard pada metadata inti
+    // Payload ringan untuk sinkronisasi pengaturan ujian & sesi lintas perangkat (~1-3 KiB)
     const coreDraft: Record<string, any> = {
-      profile,
       cbtAcakSoal,
       cbtAcakJawaban,
       tkaAcakSoal,
@@ -1127,13 +1092,9 @@ async function pushSnapshotAndPrimaryDocs(
       tkaActivePackages,
       examResultsResetMeta,
     };
-    if (!isEmptyCorePayload(teachers)) coreDraft.teachers = teachers;
-    if (!isEmptyCorePayload(subjects)) coreDraft.subjects = subjects;
-    if (!isEmptyCorePayload(subjectsByClass)) coreDraft.subjectsByClass = subjectsByClass;
-    if (!isEmptyCorePayload(kaldikDays)) coreDraft.kaldikDays = kaldikDays;
-    if (!isEmptyCorePayload(reportNotes)) coreDraft.reportNotes = reportNotes;
-    if (!isEmptyCorePayload(ekskulList)) coreDraft.ekskulList = ekskulList;
-    if (!isEmptyCorePayload(penilaianEkskul)) coreDraft.penilaianEkskul = penilaianEkskul;
+    if (!options?.skipSnapshotChunks) {
+      coreDraft.profile = getStoredProfile();
+    }
 
     const primaryStableCore = buildSizeSafePrimaryPayload(coreDraft);
 
@@ -1189,6 +1150,12 @@ async function pushSnapshotAndPrimaryDocs(
           students: deleteField(),
           teachers: deleteField(),
           attendance: deleteField(),
+          subjectsByClass: deleteField(),
+          subjects: deleteField(),
+          kaldikDays: deleteField(),
+          reportNotes: deleteField(),
+          ekskulList: deleteField(),
+          penilaianEkskul: deleteField(),
           localStorageSnapshot: deleteField(),
           serverTime: serverTimestamp(),
         },

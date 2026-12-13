@@ -19,6 +19,10 @@ import { getDefaultSubjectsForGrade, getGradeNumberFromClass } from '../../data/
 import { isEndiSoepraptoUser } from '../../utils/sarahAttachments';
 import { guardReadOnlyFirestore } from '../../utils/firebase';
 import {
+  areSubjectsEquivalent,
+  deduplicateAndNormalizeSubjectList,
+} from '../../utils/subjectNormalization';
+import {
   downloadFinalGradeTemplateXlsx,
   formatAutoRaporDescription,
   getStudentNickname,
@@ -106,10 +110,13 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
   }, [activeSemester]);
 
   const availableSubjects = useMemo(() => {
-    const classList = getStoredSubjectsForClass(selectedClass);
-    if (classList.length > 0) return classList;
     const grade = getGradeNumberFromClass(selectedClass);
-    return getDefaultSubjectsForGrade(grade, selectedClass);
+    const defaultList = getDefaultSubjectsForGrade(grade, selectedClass);
+    const classList = getStoredSubjectsForClass(selectedClass);
+    if (classList.length > 0) {
+      return deduplicateAndNormalizeSubjectList(classList, grade, defaultList);
+    }
+    return defaultList;
   }, [selectedClass, subjects]);
 
   const gradeSiblingsLabel = useMemo(
@@ -272,6 +279,7 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
       ? bundledList.find(
           (b) =>
             b.id === selectedSubject.id ||
+            areSubjectsEquivalent(b, selectedSubject) ||
             (b.name || '').toLowerCase() === (selectedSubject.name || '').toLowerCase()
         )
       : undefined;

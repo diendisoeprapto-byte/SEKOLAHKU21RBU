@@ -3,6 +3,7 @@ import * as XLSX from 'xlsx';
 import { Student, Subject, isSiswaInklusi } from '../types';
 import { InklusiCpTpItem } from './inklusiCurriculumFirestore';
 import { isReligionSubject, matchesStudentReligion } from './religionUtils';
+import { areSubjectsEquivalent } from './subjectNormalization';
 
 export interface FinalGradeImportEdit {
   nilaiAkhir: number | '';
@@ -218,6 +219,10 @@ function buildInklusiTpReferenceList(params: {
     const mapelVal = (item.mata_pelajaran || '').toLowerCase();
     const mapelOk =
       !subjectLower ||
+      areSubjectsEquivalent(
+        { name: item.mata_pelajaran },
+        { name: subject?.name, code: subject?.code }
+      ) ||
       mapelVal.includes(subjectLower) ||
       subjectLower.includes(mapelVal);
     const kelasVal = (item.kelas_fase || '').toLowerCase();

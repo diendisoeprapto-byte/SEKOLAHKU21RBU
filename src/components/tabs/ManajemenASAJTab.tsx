@@ -337,8 +337,13 @@ function matchSubjectForIjazahMapel(mapelName: string, subjects: Subject[], reli
   if (lower.includes('inggris')) {
     return subjects.find((s) => s.code.toUpperCase().startsWith('BING') || s.name.toLowerCase().includes('inggris'));
   }
-  if (lower.includes('plbj')) {
-    return subjects.find((s) => s.code.toUpperCase().startsWith('PLBJ') || s.name.toLowerCase().includes('plbj'));
+  if (lower.includes('plbj') || lower.includes('budaya jakarta')) {
+    return subjects.find(
+      (s) =>
+        s.code.toUpperCase().startsWith('PLBJ') ||
+        s.name.toLowerCase().includes('plbj') ||
+        s.name.toLowerCase().includes('budaya jakarta')
+    );
   }
   if (lower.includes('koding') || lower.includes('kka')) {
     return subjects.find(

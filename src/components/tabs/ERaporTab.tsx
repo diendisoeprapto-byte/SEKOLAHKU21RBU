@@ -29,6 +29,7 @@ import {
   isReadOnlyRole,
 } from '../../types';
 import { getStoredReportNotesForTerm, getStoredSubjectsForClass } from '../../utils/storage';
+import { areSubjectsEquivalent } from '../../utils/subjectNormalization';
 import {
   extractSeniBudayaBranch,
   getGradeNumberFromClass,
@@ -514,14 +515,18 @@ export const ERaporTab: React.FC<Props> = ({
         }
         if (isReligionSubject(s)) return false;
         return (
+          areSubjectsEquivalent({ name: item.name }, s) ||
           s.name.toLowerCase().includes(item.name.toLowerCase()) ||
           item.name.toLowerCase().includes(s.name.toLowerCase()) ||
           (item.name.toLowerCase().includes('seni') &&
             ((s.code || '').toUpperCase().startsWith('SENI') ||
               s.name.toLowerCase().includes('seni'))) ||
-          (item.name.includes('PLBJ') && s.name.toLowerCase().includes('plbj')) ||
+          (item.name.includes('PLBJ') &&
+            ((s.code || '').toUpperCase().startsWith('PLBJ') ||
+              s.name.toLowerCase().includes('plbj') ||
+              s.name.toLowerCase().includes('budaya jakarta'))) ||
           (item.name.includes('KKA') &&
-            (s.code.toUpperCase().startsWith('KKA') || s.name.toLowerCase().includes('koding')))
+            ((s.code || '').toUpperCase().startsWith('KKA') || s.name.toLowerCase().includes('koding')))
         );
       });
 

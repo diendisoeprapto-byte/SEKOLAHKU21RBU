@@ -9,7 +9,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, Suspense } from 'react';
+import React, { useState, useEffect, useRef, Suspense } from 'react';
 import {
   SchoolProfile,
   Teacher,
@@ -123,6 +123,7 @@ import {
   isFirestoreQuotaPaused,
   registerRecoveryFlushHook,
   testConnection,
+  isDataLoadedRef,
 } from './utils/firebase';
 import {
   applyBackupMapToLocalStorage,
@@ -282,6 +283,7 @@ export default function App() {
     syncProfileKepsekWithTeachers(getStoredProfile(), getStoredTeachers()).profile
   );
   const [students, setStudents] = useState<Student[]>(() => sortStudentsAlphabetically(getStoredStudents()));
+  const [isDataLoaded, setIsDataLoaded] = useState(false);
   const studentsCollectionLoadedRef = React.useRef(false);
   const teachersCollectionLoadedRef = React.useRef(false);
   const attendanceCollectionLoadedRef = React.useRef(false);
@@ -488,6 +490,10 @@ export default function App() {
       IMMUTABLE_LOCAL_KEYS.USERS,
       STORAGE_KEYS.ASSESSMENTS,
       STORAGE_KEYS.EXAM_RESET_META,
+      STORAGE_KEYS.KALDIK,
+      STORAGE_KEYS.NOTES,
+      STORAGE_KEYS.AS_COUNT,
+      STORAGE_KEYS.TKA_CP_TP,
       IMMUTABLE_LOCAL_KEYS.FINAL_GRADES,
       IMMUTABLE_LOCAL_KEYS.FINAL_GRADE_LOCK,
       IMMUTABLE_LOCAL_KEYS.INKLUSI_CP_TP,
@@ -512,6 +518,14 @@ export default function App() {
       'sekolahku_last_activity',
       'sekolahku_last_tab',
       'sekolahku_last_cloud_sync',
+      'sekolahku_kaldik_holidays',
+      'sekolahku_report_notes',
+      'sekolahku_assessment_counts',
+      'sekolahku_tka_cp_tp',
+      'sekolahku_ekskul_list',
+      'sekolahku_penilaian_ekskul',
+      'sekolahku-cbt-results-updated',
+      'sekolahku-exam-results-updated',
       'sekolahku_tka_questions',
       'sekolahku_cbt_exams',
       'sekolahku_tka_submissions',
@@ -552,6 +566,15 @@ export default function App() {
         storageKey.endsWith('_seeded') ||
         storageKey.endsWith('_in_idb') ||
         storageKey.startsWith('serbu21_data_assessments_data_') ||
+        storageKey.startsWith('serbu21_data_report_notes_') ||
+        storageKey.startsWith('sekolahku_report_notes_') ||
+        storageKey.startsWith('serbu21_data_kokurikuler_') ||
+        storageKey.startsWith('sekolahku_kokurikuler_v7_') ||
+        storageKey.startsWith('serbu21_data_manual_attendance') ||
+        storageKey.startsWith('sekolahku_manual_attendance_') ||
+        storageKey.startsWith('sekolahku_penilaian_ekskul_') ||
+        storageKey.startsWith('sekolahku_student_exam_drafts') ||
+        storageKey.startsWith('sekolahku_tka_exam_drafts') ||
         storageKey.startsWith('serbu21_data_media_ajar_') ||
         storageKey.startsWith('serbu21_data_perpustakaan_') ||
         storageKey.startsWith('serbu21_student_incidents_') ||
@@ -906,8 +929,10 @@ export default function App() {
       const unsubKaldik = subscribeToKaldikDoc((firestoreKaldik) => {
         if (firestoreKaldik.length > 0) {
           kaldikDocLoadedRef.current = true;
-          setKaldikDays(firestoreKaldik);
-          saveStoredKaldik(firestoreKaldik);
+          runWithoutStorageSync(() => {
+            setKaldikDays(firestoreKaldik);
+            saveStoredKaldik(firestoreKaldik);
+          });
         }
       });
 
@@ -1000,6 +1025,9 @@ export default function App() {
         unsubAkademikMeta();
         unsubKktpBundle();
       };
+
+      isDataLoadedRef.current = true;
+      setIsDataLoaded(true);
     };
 
     void bootCloudSyncAndListeners();
@@ -1087,18 +1115,29 @@ export default function App() {
   const [activeUser, setActiveUser] = useState<ActiveUser | null>(initialSession.user);
   activeUserRef.current = activeUser;
 
+  const lastSyncedSessionKeyRef = useRef<string>('');
   useEffect(() => {
     activeUserRef.current = activeUser;
-    if (!activeUser) return;
+    if (!activeUser) {
+      lastSyncedSessionKeyRef.current = '';
+      return;
+    }
+    const sessionKey = `${activeUser.role}:${activeUser.username || activeUser.name || ''}`;
+    if (lastSyncedSessionKeyRef.current === sessionKey) {
+      return;
+    }
+    lastSyncedSessionKeyRef.current = sessionKey;
     void ensureFirebaseSessionUser(activeUser);
     if (!isFirestoreQuotaPaused() && !isReadOnlyRole(activeUser.role)) {
-      autoSyncPendingData().catch(() => {});
+      if (getPendingSyncCount() > 0) {
+        autoSyncPendingData().catch(() => {});
+      }
       flushPendingAttendanceToFirestore().catch(() => {});
       flushPendingAssessmentsToFirestore().catch(() => {});
       flushPendingTkaSubmissionsToFirestore().catch(() => {});
       flushPendingCbtResultsToFirestore().catch(() => {});
     }
-  }, [activeUser]);
+  }, [activeUser?.role, activeUser?.username]);
 
   // Sinkronisasi & Penerapan Tema Dinamis Global (localStorage + Firestore schools/{npsn})
   // Catatan: Mode Gelap / Terang hanya diaktifkan untuk Admin dan user Endi Soeprapto.
@@ -1114,7 +1153,7 @@ export default function App() {
     );
   }, [profile.dynamicTheme, profile.npsn, activeUser]);
 
-  // Proses hitung ulang otomatis hanya saat soal/ujian/hasil lokal berubah (tidak menembak write saat login/hydration)
+  // Proses hitung ulang otomatis hanya saat soal/ujian lokal diedit oleh guru/admin (tidak menembak write saat onSnapshot/hydration)
   useEffect(() => {
     if (
       !activeUser ||
@@ -1125,7 +1164,7 @@ export default function App() {
       return;
     }
     let timerId: number | null = null;
-    const scheduleAutoRecalc = (delayMs = 1800) => {
+    const scheduleAutoRecalc = (delayMs = 2200) => {
       if (isFirestoreQuotaPaused()) return;
       if (timerId !== null) window.clearTimeout(timerId);
       timerId = window.setTimeout(() => {
@@ -1141,20 +1180,14 @@ export default function App() {
       }, delayMs);
     };
 
-    const handleEventRecalc = () => scheduleAutoRecalc(1800);
-    window.addEventListener('sekolahku-cbt-exams-updated', handleEventRecalc);
-    window.addEventListener('sekolahku-tka-questions-updated', handleEventRecalc);
-    window.addEventListener('sekolahku-cbt-results-updated', handleEventRecalc);
-    window.addEventListener('sekolahku-exam-results-updated', handleEventRecalc);
+    const handleEventRecalc = () => scheduleAutoRecalc(2200);
+    window.addEventListener('sekolahku-local-exam-mutation', handleEventRecalc);
 
     return () => {
       if (timerId !== null) window.clearTimeout(timerId);
-      window.removeEventListener('sekolahku-cbt-exams-updated', handleEventRecalc);
-      window.removeEventListener('sekolahku-tka-questions-updated', handleEventRecalc);
-      window.removeEventListener('sekolahku-cbt-results-updated', handleEventRecalc);
-      window.removeEventListener('sekolahku-exam-results-updated', handleEventRecalc);
+      window.removeEventListener('sekolahku-local-exam-mutation', handleEventRecalc);
     };
-  }, [activeUser]);
+  }, [activeUser?.role, activeUser?.username]);
 
   // Filters State
   const [activeYear, setActiveYear] = useState<string>(initialFilters.year);
@@ -1715,13 +1748,12 @@ export default function App() {
     }
   };
 
-  // Sync kaldik update with cloud (dedicated settings/kaldik_days + primary cloud doc)
+  // Sync kaldik update with cloud (dedicated settings/kaldik_days)
   const handleSaveKaldik = (newDays: KaldikDay[]) => {
     if (isReadOnlyRole(activeUserRef.current?.role)) return;
     setKaldikDays(newDays);
     saveStoredKaldik(newDays);
-    saveKaldikToFirestore(newDays);
-    pushAllDataToCloud({ kaldikDays: newDays }, activeUser?.name || 'admin');
+    void saveKaldikToFirestore(newDays);
   };
 
   // Simpan satu catatan kehadiran secara permanen ke koleksi Firestore 'attendance'
@@ -2396,7 +2428,6 @@ export default function App() {
                             guardNonEmptyTarget: allByClass,
                             npsn: profile.npsn,
                           });
-                          pushAllDataToCloud({ subjects: updated, subjectsByClass: allByClass }, activeUser?.name || 'admin');
                         }
                   }
                   activeClass={activeClass}
@@ -2506,7 +2537,6 @@ export default function App() {
                       guardNonEmptyTarget: allByClass,
                       npsn: profile.npsn,
                     });
-                    pushAllDataToCloud({ subjects: updated, subjectsByClass: allByClass }, activeUser?.name || 'admin');
                   }}
                   showToast={showToast}
                 />

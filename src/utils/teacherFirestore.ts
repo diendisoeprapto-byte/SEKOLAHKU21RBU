@@ -1,10 +1,8 @@
 import {
   collection,
   doc,
-  writeBatch,
   onSnapshot,
   getDocs,
-  deleteDoc,
   deleteField,
   setDoc,
   serverTimestamp,
@@ -15,7 +13,6 @@ import {
   db,
   guardReadOnlyFirestore,
   tenantCollection,
-  tenantDoc,
   resolveTenantNpsn,
   enqueueOutboxWrite,
   notifyCloudSyncState,
@@ -153,18 +150,20 @@ export async function saveSingleTeacherToFirestore(
   localStorage.setItem('sekolahku_teachers_seeded', 'true');
   saveStoredTeachers(sortTeachersAlphabetically(baseList));
 
-  const bundleUpdate: Record<string, any> = {
+  const outboxPayload: Record<string, any> = {
     bundleId: IMMUTABLE_BUNDLE_IDS.TEACHERS,
     npsn,
-    itemsById: {
-      [seg]: payload,
-    },
+    itemsById: { [seg]: payload },
+    count: Math.min(baseList.length, MAX_TEACHERS),
+    updatedAt: Date.now(),
+  };
+
+  const bundleUpdate: Record<string, any> = {
+    ...outboxPayload,
     deletedIds: {
       [seg]: deleteField(),
     },
-    list: sortTeachersAlphabetically(baseList).slice(0, MAX_TEACHERS),
-    count: Math.min(baseList.length, MAX_TEACHERS),
-    updatedAt: Date.now(),
+    list: deleteField(),
     serverTime: serverTimestamp(),
   };
 
@@ -173,14 +172,7 @@ export async function saveSingleTeacherToFirestore(
     enqueueOutboxWrite(
       ['schools', npsn, 'bundled', IMMUTABLE_BUNDLE_IDS.TEACHERS],
       'set',
-      {
-        bundleId: IMMUTABLE_BUNDLE_IDS.TEACHERS,
-        npsn,
-        itemsById: { [seg]: payload },
-        list: sortTeachersAlphabetically(baseList).slice(0, MAX_TEACHERS),
-        count: Math.min(baseList.length, MAX_TEACHERS),
-        updatedAt: Date.now(),
-      },
+      outboxPayload,
       true
     );
     return;
@@ -203,14 +195,7 @@ export async function saveSingleTeacherToFirestore(
     enqueueOutboxWrite(
       ['schools', npsn, 'bundled', IMMUTABLE_BUNDLE_IDS.TEACHERS],
       'set',
-      {
-        bundleId: IMMUTABLE_BUNDLE_IDS.TEACHERS,
-        npsn,
-        itemsById: { [seg]: payload },
-        list: sortTeachersAlphabetically(baseList).slice(0, MAX_TEACHERS),
-        count: Math.min(baseList.length, MAX_TEACHERS),
-        updatedAt: Date.now(),
-      },
+      outboxPayload,
       true
     );
     console.warn('Simpan guru tertunda di antrean offline:', err);
@@ -284,41 +269,37 @@ export async function deleteTeacherPermanently(
     writeImmutableLocalJson(IMMUTABLE_LOCAL_KEYS.USERS, updatedUsersMap);
 
     const nowTs = Date.now();
-    const teachersPayload = {
+    const teachersOutboxPayload = {
       bundleId: IMMUTABLE_BUNDLE_IDS.TEACHERS,
       npsn: tenant,
-      list: updatedTeachers,
       itemsById: buildTeachersBundleItemsMap(updatedTeachers),
       deletedIds: { [seg]: nowTs },
       count: updatedTeachers.length,
       updatedAt: nowTs,
-      serverTime: serverTimestamp(),
     };
 
-    const usersPayload = {
+    const usersOutboxPayload = {
       bundleId: IMMUTABLE_BUNDLE_IDS.USERS,
       npsn: tenant,
       list: updatedUsersList,
       usersById: updatedUsersMap,
       count: updatedUsersList.length,
       updatedAt: nowTs,
-      serverTime: serverTimestamp(),
     };
 
     if (isFirestoreQuotaPaused()) {
       enqueueOutboxWrite(
         ['schools', tenant, 'bundled', IMMUTABLE_BUNDLE_IDS.TEACHERS],
         'set',
-        teachersPayload,
+        teachersOutboxPayload,
         false
       );
       enqueueOutboxWrite(
         ['schools', tenant, 'bundled', IMMUTABLE_BUNDLE_IDS.USERS],
         'set',
-        usersPayload,
+        usersOutboxPayload,
         false
       );
-      enqueueOutboxWrite(['schools', tenant, TEACHERS_COLLECTION, teacherId], 'delete');
       notifyCloudSyncState('offline');
       return {
         success: false,
@@ -332,26 +313,17 @@ export async function deleteTeacherPermanently(
     const usersDocRef = doc(db, 'schools', tenant, 'bundled', IMMUTABLE_BUNDLE_IDS.USERS);
 
     await Promise.all([
-      setDoc(teachersDocRef, teachersPayload, { merge: false }),
-      setDoc(usersDocRef, usersPayload, { merge: false }),
+      setDoc(
+        teachersDocRef,
+        { ...teachersOutboxPayload, serverTime: serverTimestamp() },
+        { merge: false }
+      ),
+      setDoc(
+        usersDocRef,
+        { ...usersOutboxPayload, serverTime: serverTimestamp() },
+        { merge: false }
+      ),
     ]);
-
-    // 4. Hapus dokumen individual legacy jika ada
-    const individualDeletePromises: Promise<any>[] = [
-      deleteDoc(tenantDoc(TEACHERS_COLLECTION, teacherId, tenant)).catch(() => {}),
-      deleteDoc(tenantDoc('users', teacherId, tenant)).catch(() => {}),
-    ];
-    if (targetUsername) {
-      individualDeletePromises.push(
-        deleteDoc(tenantDoc('users', targetUsername, tenant)).catch(() => {})
-      );
-    }
-    if (targetNip && targetNip !== targetUsername) {
-      individualDeletePromises.push(
-        deleteDoc(tenantDoc('users', targetNip, tenant)).catch(() => {})
-      );
-    }
-    await Promise.allSettled(individualDeletePromises);
 
     notifyCloudSyncState('connected');
     return {
@@ -392,18 +364,28 @@ export async function deleteTeacherFromFirestore(
   const localRemaining = getStoredTeachers().filter((t) => t.id !== teacherId);
   saveStoredTeachers(localRemaining);
 
+  const nowTs = Date.now();
+  const outboxFallback = {
+    bundleId: IMMUTABLE_BUNDLE_IDS.TEACHERS,
+    npsn,
+    itemsById: buildTeachersBundleItemsMap(localRemaining),
+    deletedIds: { [seg]: nowTs },
+    count: localRemaining.length,
+    updatedAt: nowTs,
+  };
+
   const tombstonePayload = {
     bundleId: IMMUTABLE_BUNDLE_IDS.TEACHERS,
     npsn,
-    list: localRemaining,
+    list: deleteField(),
     itemsById: {
       [seg]: deleteField(),
     },
     deletedIds: {
-      [seg]: Date.now(),
+      [seg]: nowTs,
     },
     count: localRemaining.length,
-    updatedAt: Date.now(),
+    updatedAt: nowTs,
     serverTime: serverTimestamp(),
   };
 
@@ -411,15 +393,8 @@ export async function deleteTeacherFromFirestore(
     enqueueOutboxWrite(
       ['schools', npsn, 'bundled', IMMUTABLE_BUNDLE_IDS.TEACHERS],
       'set',
-      {
-        bundleId: IMMUTABLE_BUNDLE_IDS.TEACHERS,
-        npsn,
-        list: localRemaining,
-        deletedIds: { [seg]: Date.now() },
-        count: localRemaining.length,
-        updatedAt: Date.now(),
-      },
-      true
+      outboxFallback,
+      false
     );
     notifyCloudSyncState('offline');
     return;
@@ -432,7 +407,6 @@ export async function deleteTeacherFromFirestore(
       tombstonePayload,
       { merge: true }
     );
-    await deleteDoc(tenantDoc(TEACHERS_COLLECTION, teacherId, npsn)).catch(() => {});
     notifyCloudSyncState('connected');
   } catch (err) {
     if (isQuotaExhaustedError(err)) {
@@ -443,15 +417,8 @@ export async function deleteTeacherFromFirestore(
     enqueueOutboxWrite(
       ['schools', npsn, 'bundled', IMMUTABLE_BUNDLE_IDS.TEACHERS],
       'set',
-      {
-        bundleId: IMMUTABLE_BUNDLE_IDS.TEACHERS,
-        npsn,
-        list: localRemaining,
-        deletedIds: { [seg]: Date.now() },
-        count: localRemaining.length,
-        updatedAt: Date.now(),
-      },
-      true
+      outboxFallback,
+      false
     );
     console.warn('Hapus guru tertunda di antrean offline:', err);
   }
@@ -468,27 +435,19 @@ export async function saveTeachersToFirestoreBatch(teachers: Teacher[]): Promise
   localStorage.setItem('sekolahku_teachers_seeded', 'true');
   saveStoredTeachers(capped);
 
-  if (isFirestoreQuotaPaused()) {
-    notifyCloudSyncState('offline');
-    return false;
-  }
-
-  notifyCloudSyncState('syncing');
   try {
-    await safeWriteBundledDoc({
+    const res = await safeWriteBundledDoc({
       bundleId: IMMUTABLE_BUNDLE_IDS.TEACHERS,
       npsn,
       guardNonEmptyTarget: capped,
       payload: {
-        list: capped,
         count: capped.length,
         itemsById: buildTeachersBundleItemsMap(capped),
+        updatedAt: Date.now(),
       },
-      merge: true,
+      merge: false,
     });
-
-    notifyCloudSyncState('connected');
-    return true;
+    return res.ok;
   } catch (error) {
     if (isQuotaExhaustedError(error)) {
       markFirestoreQuotaPaused(error);
@@ -517,41 +476,20 @@ export async function replaceTeachersInFirestore(teachers: Teacher[]): Promise<b
   localStorage.setItem('sekolahku_teachers_seeded', 'true');
   saveStoredTeachers(normalized);
 
-  if (isFirestoreQuotaPaused()) {
-    enqueueOutboxWrite(
-      ['schools', npsn, 'bundled', IMMUTABLE_BUNDLE_IDS.TEACHERS],
-      'set',
-      {
-        bundleId: IMMUTABLE_BUNDLE_IDS.TEACHERS,
-        npsn,
-        list: normalized,
-        count: normalized.length,
-        itemsById: buildTeachersBundleItemsMap(normalized),
-        updatedAt: Date.now(),
-      },
-      false
-    );
-    notifyCloudSyncState('offline');
-    return false;
-  }
-
-  notifyCloudSyncState('syncing');
   try {
-    await safeWriteBundledDoc({
+    const res = await safeWriteBundledDoc({
       bundleId: IMMUTABLE_BUNDLE_IDS.TEACHERS,
       npsn,
       guardNonEmptyTarget: normalized,
       payload: {
-        list: normalized,
         count: normalized.length,
         itemsById: buildTeachersBundleItemsMap(normalized),
         deletedIds: {},
+        updatedAt: Date.now(),
       },
       merge: false,
     });
-
-    notifyCloudSyncState('connected');
-    return true;
+    return res.ok;
   } catch (error) {
     if (isQuotaExhaustedError(error)) {
       markFirestoreQuotaPaused(error);
@@ -572,7 +510,12 @@ export async function fetchTeachersFromFirestore(): Promise<Teacher[]> {
       npsn
     );
     const bundledList = extractTeachersFromBundledDoc(bundledData);
-    if (bundledList.length > 0 || (bundledData && Array.isArray(bundledData.list))) {
+    const hasContainer = Boolean(
+      bundledData &&
+        (Array.isArray(bundledData.list) ||
+          (bundledData.itemsById && typeof bundledData.itemsById === 'object'))
+    );
+    if (bundledList.length > 0 || hasContainer) {
       return bundledList;
     }
 
@@ -592,11 +535,10 @@ export async function fetchTeachersFromFirestore(): Promise<Teacher[]> {
         npsn,
         guardNonEmptyTarget: sorted,
         payload: {
-          list: sorted,
           count: sorted.length,
           itemsById: buildTeachersBundleItemsMap(sorted),
         },
-        merge: true,
+        merge: false,
       });
       return sorted;
     }
@@ -651,11 +593,10 @@ export function subscribeToTeachersCollection(
                     npsn,
                     guardNonEmptyTarget: sorted,
                     payload: {
-                      list: sorted,
                       count: sorted.length,
                       itemsById: buildTeachersBundleItemsMap(sorted),
                     },
-                    merge: true,
+                    merge: false,
                   });
                 }
               })
@@ -667,7 +608,12 @@ export function subscribeToTeachersCollection(
         const data = snap.data() as Record<string, any>;
         const sorted = extractTeachersFromBundledDoc(data);
         const hasExplicitEmpty =
-          Array.isArray(data.list) && data.list.length === 0 && !snap.metadata?.fromCache;
+          !snap.metadata?.fromCache &&
+          ((Array.isArray(data.list) && data.list.length === 0) ||
+            (data.itemsById &&
+              typeof data.itemsById === 'object' &&
+              !Array.isArray(data.itemsById) &&
+              Object.keys(data.itemsById).length === 0));
 
         if (sorted.length > 0 || hasExplicitEmpty) {
           saveStoredTeachers(sorted);

@@ -55,6 +55,8 @@ export const db: Firestore = firestoreInstance;
 // Initialize Firebase Auth
 export const auth = getAuth(app);
 
+export const isDataLoadedRef = { current: false };
+
 // Resolve canonical NPSN tenant ID (20100673 for SDN Rawa Badak Utara 21)
 const LEGACY_RBU21_NPSNS = new Set(['20100789', '20105060', '']);
 
@@ -227,12 +229,50 @@ export function formatFirestoreErrorSummary(error: unknown): string {
 }
 
 const FIRESTORE_QUOTA_PAUSE_KEY = 'serbu21_firestore_quota_paused_until';
-const QUOTA_CIRCUIT_BREAKER_MS = 15 * 60 * 1000; // 15-minute circuit breaker cooldown
+const TRANSIENT_QUOTA_COOLDOWN_MS = 45 * 60 * 1000; // 45 menit untuk pembatasan sementara
+const DAILY_QUOTA_MIN_COOLDOWN_MS = 2 * 60 * 60 * 1000; // Minimal 2 jam jika reset tengah malam Pasifik tak terbaca
+const MAX_QUOTA_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 let inMemoryQuotaPausedUntil = 0;
 let lastQuotaWarnLoggedAt = 0;
 let isFirestoreNetworkDisabled = false;
 let circuitBreakerRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
 let recoveryFlushHook: (() => Promise<void>) | null = null;
+
+function isDailyWriteQuotaError(error: unknown): boolean {
+  const msg = formatFirestoreErrorSummary(error).toLowerCase();
+  return (
+    msg.includes('free daily write units') ||
+    msg.includes('per day') ||
+    msg.includes('daily') ||
+    msg === 'resource-exhausted'
+  );
+}
+
+function getMsUntilNextPacificMidnight(nowMs: number = Date.now()): number {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/Los_Angeles',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    }).formatToParts(new Date(nowMs));
+
+    const getNum = (type: string) => {
+      const val = Number(parts.find((p) => p.type === type)?.value || 0);
+      return Number.isFinite(val) ? val : 0;
+    };
+    const hour = getNum('hour') % 24;
+    const minute = getNum('minute');
+    const second = getNum('second');
+    const elapsedTodayMs = ((hour * 60 + minute) * 60 + second) * 1000;
+    // Tambah buffer 5 menit setelah 00:00 waktu Pasifik agar reset kuota Firebase benar-benar aktif
+    const remainingMs = 24 * 60 * 60 * 1000 - elapsedTodayMs + 5 * 60 * 1000;
+    return Math.max(30 * 60 * 1000, Math.min(MAX_QUOTA_COOLDOWN_MS, remainingMs));
+  } catch {
+    return DAILY_QUOTA_MIN_COOLDOWN_MS;
+  }
+}
 
 function pauseFirestoreNetworkStream(): void {
   if (isFirestoreNetworkDisabled) return;
@@ -245,7 +285,7 @@ function scheduleQuotaCircuitBreakerRecovery(delayMs: number): void {
   if (circuitBreakerRecoveryTimer) {
     clearTimeout(circuitBreakerRecoveryTimer);
   }
-  const safeDelay = Math.max(1000, Math.min(QUOTA_CIRCUIT_BREAKER_MS + 1000, delayMs));
+  const safeDelay = Math.max(5000, Math.min(MAX_QUOTA_COOLDOWN_MS, delayMs));
   circuitBreakerRecoveryTimer = setTimeout(() => {
     circuitBreakerRecoveryTimer = null;
     if (isFirestoreQuotaPaused()) return;
@@ -334,7 +374,7 @@ export function isFirestoreQuotaPaused(): boolean {
         if (Number.isFinite(until) && until > now) {
           inMemoryQuotaPausedUntil = until;
           pauseFirestoreNetworkStream();
-          scheduleQuotaCircuitBreakerRecovery(until - now + 250);
+          scheduleQuotaCircuitBreakerRecovery(until - now + 500);
           return true;
         }
       } catch {
@@ -347,7 +387,10 @@ export function isFirestoreQuotaPaused(): boolean {
 
 export function markFirestoreQuotaPaused(error?: unknown): void {
   const now = Date.now();
-  const nextReset = now + QUOTA_CIRCUIT_BREAKER_MS;
+  const cooldownMs = isDailyWriteQuotaError(error)
+    ? getMsUntilNextPacificMidnight(now)
+    : TRANSIENT_QUOTA_COOLDOWN_MS;
+  const nextReset = now + cooldownMs;
   const until = Math.max(inMemoryQuotaPausedUntil, nextReset);
   inMemoryQuotaPausedUntil = until;
   if (typeof window !== 'undefined') {
@@ -360,11 +403,12 @@ export function markFirestoreQuotaPaused(error?: unknown): void {
     }
   }
   pauseFirestoreNetworkStream();
-  scheduleQuotaCircuitBreakerRecovery(until - now + 250);
+  scheduleQuotaCircuitBreakerRecovery(until - now + 500);
   if (now - lastQuotaWarnLoggedAt > 60_000) {
     lastQuotaWarnLoggedAt = now;
+    const waitMinutes = Math.max(1, Math.round((until - now) / 60_000));
     console.warn(
-      '[Firestore Quota] Kuota tulis harian Firestore (Free daily write units) tercapai. Circuit breaker menjeda koneksi tulis selama 15 menit; perubahan lokal tersimpan di antrean pemulihan.',
+      `[Firestore Quota] Kuota tulis harian Firestore (Free daily write units) tercapai. Circuit breaker menjeda koneksi tulis selama ~${waitMinutes} menit (hingga reset harian Pasifik); perubahan lokal tersimpan aman di antrean lokal.`,
       error ? formatFirestoreErrorSummary(error) : ''
     );
   }
@@ -577,17 +621,29 @@ function readPendingSyncQueue(): PendingSyncQueueItem[] {
 }
 
 function writePendingSyncQueue(items: PendingSyncQueueItem[]): void {
-  try {
-    const sliced = items.slice(-MAX_PENDING_SYNC_ITEMS);
-    if (sliced.length === 0) {
+  const sliced = items.slice(-MAX_PENDING_SYNC_ITEMS);
+  if (sliced.length === 0) {
+    try {
       localStorage.removeItem(PENDING_SYNC_QUEUE_KEY);
-      notifyPendingSyncCountChanged(0);
-      return;
+    } catch {
+      // ignore
     }
-    localStorage.setItem(PENDING_SYNC_QUEUE_KEY, JSON.stringify(sliced));
-    notifyPendingSyncCountChanged(sliced.length);
-  } catch {
-    // ignore storage quota errors
+    notifyPendingSyncCountChanged(0);
+    return;
+  }
+  for (let start = 0; start < sliced.length; start++) {
+    const candidate = sliced.slice(start);
+    try {
+      const serialized = JSON.stringify(candidate);
+      if (serialized.length > 900_000 && candidate.length > 1) {
+        continue;
+      }
+      localStorage.setItem(PENDING_SYNC_QUEUE_KEY, serialized);
+      notifyPendingSyncCountChanged(candidate.length);
+      return;
+    } catch {
+      // trim oldest and retry
+    }
   }
 }
 

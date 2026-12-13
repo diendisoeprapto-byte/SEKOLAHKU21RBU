@@ -95,6 +95,11 @@ import {
   runWithoutStorageSync,
   MAX_QUESTIONS_PER_PACKAGE,
 } from '../../utils/storage';
+import {
+  areSubjectsEquivalent,
+  findCanonicalSubjectMeta,
+  isShortCodeLikeSubjectName,
+} from '../../utils/subjectNormalization';
 import { getGradeNumberFromClass } from '../../data/classCurriculumData';
 import { getLocalTodayStr } from '../../utils/dateUtils';
 import { formatNipLabel, formatWaliKelasLabel, resolveKepalaSekolah, resolveWaliKelas } from '../../utils/teacherSync';
@@ -482,25 +487,14 @@ export const CBTTab: React.FC<Props> = ({
   }, [subjects, effectiveTargetClass, cpRefreshTick]);
 
   const extraCustomMapelNames = useMemo(() => {
-    const standardSet = new Set([
-      'pendidikan agama islam',
-      'pendidikan agama islam dan budi pekerti',
-      'pendidikan pancasila',
-      'bahasa indonesia',
-      'matematika',
-      'ilmu pengetahuan alam dan sosial (ipas)',
-      'seni rupa',
-      'seni dan budaya (seni rupa)',
-      'pendidikan jasmani, olahraga, dan kesehatan (pjok)',
-      'bahasa inggris',
-      'muatan lokal (plbj)',
-      'muatan lokal (pendidikan lingkungan & budaya jakarta)',
-      'koding dan kecerdasan artifisial (kka)',
-    ]);
     const extras: string[] = [];
     classSubjects.forEach((s) => {
       const name = String(s.name || '').trim();
-      if (name && !standardSet.has(name.toLowerCase()) && !extras.includes(name)) {
+      if (!name) return;
+      // Jangan tampilkan kode mapel singkat (BINDO, MTK, KKA-5, dll.) atau mapel resmi baku sebagai duplikat
+      if (isShortCodeLikeSubjectName(name)) return;
+      if (findCanonicalSubjectMeta(name, s.code)) return;
+      if (!extras.includes(name)) {
         extras.push(name);
       }
     });
@@ -1580,6 +1574,7 @@ export const CBTTab: React.FC<Props> = ({
       const targetSubjects = getStoredSubjectsForClass(activeClass);
       const normMapel = selectedMapel.toLowerCase();
       const matchedSubject = targetSubjects.find((s) => {
+        if (areSubjectsEquivalent({ name: selectedMapel }, s)) return true;
         const sn = (s.name || '').toLowerCase();
         const sc = (s.code || '').toUpperCase();
         return (
@@ -1587,7 +1582,8 @@ export const CBTTab: React.FC<Props> = ({
           normMapel.includes(sn) ||
           (normMapel.includes('agama') && (sc.startsWith('PAI') || sn.includes('agama'))) ||
           (normMapel.includes('seni') && (sc.startsWith('SENI') || sn.includes('seni'))) ||
-          (normMapel.includes('plbj') && (sc.startsWith('PLBJ') || sn.includes('plbj'))) ||
+          (normMapel.includes('plbj') &&
+            (sc.startsWith('PLBJ') || sn.includes('plbj') || sn.includes('budaya jakarta'))) ||
           (normMapel.includes('koding') || normMapel.includes('kka')
             ? sc.startsWith('KKA') || sn.includes('koding') || sn.includes('kka')
             : false)

@@ -33,6 +33,7 @@ import {
   buildCbtResultDocId,
   saveCbtResultToFirestore,
 } from '../../utils/cbtResultFirestore';
+import { areSubjectsEquivalent } from '../../utils/subjectNormalization';
 import { saveHasilUjianToFirestore } from '../../utils/sarahExamAccess';
 import { parseDurasiToSeconds } from '../../utils/examRanking';
 
@@ -419,6 +420,7 @@ export const ManualCbtScoreModal: React.FC<ManualCbtScoreModalProps> = ({
       byClass.forEach((clsEntries, cls) => {
         const targetSubjects = getStoredSubjectsForClass(cls);
         const matchedSubject = targetSubjects.find((s) => {
+          if (areSubjectsEquivalent({ name: mapel }, s)) return true;
           const sn = (s.name || '').toLowerCase();
           const sc = (s.code || '').toUpperCase();
           return (
@@ -426,7 +428,8 @@ export const ManualCbtScoreModal: React.FC<ManualCbtScoreModalProps> = ({
             normMapel.includes(sn) ||
             (normMapel.includes('agama') && (sc.startsWith('PAI') || sn.includes('agama'))) ||
             (normMapel.includes('seni') && (sc.startsWith('SENI') || sn.includes('seni'))) ||
-            (normMapel.includes('plbj') && (sc.startsWith('PLBJ') || sn.includes('plbj'))) ||
+            (normMapel.includes('plbj') &&
+              (sc.startsWith('PLBJ') || sn.includes('plbj') || sn.includes('budaya jakarta'))) ||
             (normMapel.includes('koding') || normMapel.includes('kka')
               ? sc.startsWith('KKA') || sn.includes('koding') || sn.includes('kka')
               : false)

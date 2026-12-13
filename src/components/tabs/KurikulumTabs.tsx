@@ -88,6 +88,7 @@ import {
 import { KKTPIntervalSimulator } from '../KKTPIntervalSimulator';
 import {
   InklusiCpTpItem,
+  getLocalInklusiCpTpItems,
   subscribeToInklusiCurriculum,
   saveInklusiCpTpItem,
   saveBatchInklusiCpTpItems,
@@ -101,6 +102,12 @@ import {
   downloadCpTpTemplateXlsx,
   parseAndApplyCpTpExcel,
 } from '../../utils/cpTpImportExport';
+import {
+  findCanonicalSubjectMeta,
+  findMatchingSubjectIndex,
+  isShortCodeLikeSubjectName,
+  normalizeSubjectName,
+} from '../../utils/subjectNormalization';
 import {
   clearAllCpTpGlobalStorageAndCloud,
   clearAllCpTpInklusiStorageAndCloud,
@@ -210,7 +217,13 @@ export const KurikulumTabs: React.FC<Props> = ({
     if (!currentClassSubjects.some((s) => s.id === selectedSubjectId)) {
       setSelectedSubjectId(currentClassSubjects[0]?.id || '');
     }
-  }, [currentClassSubjects, selectedSubjectId]);
+    if (
+      currentClassSubjects.length > 0 &&
+      !currentClassSubjects.some((s) => s.name === inkFormMapel)
+    ) {
+      setInkFormMapel(currentClassSubjects[0].name);
+    }
+  }, [currentClassSubjects, selectedSubjectId, inkFormMapel]);
 
   const selectedSubject = currentClassSubjects.find((s) => s.id === selectedSubjectId) || currentClassSubjects[0];
 
@@ -727,9 +740,25 @@ export const KurikulumTabs: React.FC<Props> = ({
       return;
     }
 
-    const existingSubject = currentClassSubjects.find(
-      (s) => s.name.toLowerCase() === targetMapelName.toLowerCase()
+    const normalizedTargetName = normalizeSubjectName(
+      targetMapelName,
+      newCpCode.trim(),
+      currentClassSubjects
     );
+    if (
+      isShortCodeLikeSubjectName(normalizedTargetName) &&
+      !findCanonicalSubjectMeta(targetMapelName, newCpCode.trim())
+    ) {
+      showToast('Gunakan nama mata pelajaran resmi, bukan hanya kode singkat mapel.', 'error');
+      return;
+    }
+
+    const existingIdx = findMatchingSubjectIndex(
+      currentClassSubjects,
+      normalizedTargetName,
+      newCpCode.trim()
+    );
+    const existingSubject = existingIdx >= 0 ? currentClassSubjects[existingIdx] : undefined;
 
     if (existingSubject) {
       // Perbarui CP mata pelajaran yang sudah ada
@@ -749,17 +778,17 @@ export const KurikulumTabs: React.FC<Props> = ({
       showToast(`Capaian Pembelajaran (CP) untuk ${existingSubject.name} Jenjang Kelas ${gradeNum} (${gradeSiblingsLabel}) berhasil diperbarui dan disinkronkan!`, 'success');
     } else {
       // Tambah Mapel & CP baru (disinkronkan otomatis ke seluruh rombel paralel pada jenjang yang sama)
-      const code = newCpCode.trim() || targetMapelName.substring(0, 4).toUpperCase();
+      const code = newCpCode.trim() || normalizedTargetName.substring(0, 4).toUpperCase();
       const newSubject: Subject = {
         id: `s_k${gradeNum}_custom_${Date.now()}`,
         code: code,
-        name: targetMapelName,
+        name: normalizedTargetName,
         kategori: 'umum',
         kktp: 75,
         kelas: selectedClass,
         description: newCpDescription.trim(),
         tujuanPembelajaran: [
-          `Tujuan Pembelajaran 1 untuk ${targetMapelName} Kelas ${gradeNum}`,
+          `Tujuan Pembelajaran 1 untuk ${normalizedTargetName} Kelas ${gradeNum}`,
         ],
       };
       const updated = [...currentClassSubjects, newSubject];
@@ -867,7 +896,8 @@ export const KurikulumTabs: React.FC<Props> = ({
         return;
       }
       await saveBatchInklusiCpTpItems(parsed, profile?.npsn);
-      showToast(`Berhasil mengimpor ${parsed.length} butir CP & TP Inklusi/PDBK ke Firestore!`, 'success');
+      setInklusiItems(getLocalInklusiCpTpItems());
+      showToast(`Berhasil mengimpor & memetakan ${parsed.length} butir CP & TP Inklusi/PDBK ke Master Mapel SERBU 21!`, 'success');
     } catch (err: any) {
       showToast(`Gagal mengimpor file: ${err?.message || 'Format tidak valid'}`, 'error');
     } finally {

@@ -6,6 +6,7 @@ import { idbGet, idbRemove, idbSet } from './idbStorage';
 import { isSemesterOneLabel } from './semesterUtils';
 import { extractSubjectReligion } from './religionUtils';
 import { APP_VERSION, APP_VERSION_FOOTER_TEXT } from './appVersion';
+import { deduplicateAndNormalizeSubjectList } from './subjectNormalization';
 
 export const STORAGE_KEYS = {
   PROFILE: 'serbu21_data_school_profile',
@@ -485,7 +486,7 @@ const normalizeSubjectsForGradeCurriculum = (
   grade: number,
   defaultList: Subject[]
 ): Subject[] => {
-  let normalized = [...list];
+  let normalized = deduplicateAndNormalizeSubjectList([...list], grade, defaultList);
 
   if (grade === 1 || grade === 2) {
     // Permendikdasmen No. 13 Tahun 2025 Fase A (Kelas 1 & 2): tidak ada IPAS, Bahasa Inggris, maupun KKA
@@ -731,18 +732,21 @@ export const getStoredSubjectsForClass = (kelasName: string): Subject[] => {
 
 export const saveStoredSubjectsForClass = (kelasName: string, subjects: Subject[]) => {
   const targetClass = kelasName || 'Kelas 6A';
+  const grade = getGradeNumberFromClass(targetClass);
+  const defaultList = getDefaultSubjectsForGrade(grade, targetClass);
+  const cleanedSubjects = normalizeSubjectsForGradeCurriculum(subjects, grade, defaultList);
   const allByClass = getStoredSubjectsByClass();
   const siblings = getSiblingClassesForGrade(targetClass, allByClass);
 
   // Simpan CP, TP, dan KKTP yang sama ke seluruh rombel paralel pada jenjang yang sama (mis. 1A & 1B)
   siblings.forEach((sib) => {
-    allByClass[sib] = cloneSubjectsForClass(subjects, sib);
+    allByClass[sib] = cloneSubjectsForClass(cleanedSubjects, sib);
   });
 
   safeSetLocalStorage(STORAGE_KEYS.SUBJECTS_BY_CLASS, JSON.stringify(allByClass));
   safeSetLocalStorage(
     STORAGE_KEYS.SUBJECTS,
-    JSON.stringify(cloneSubjectsForClass(subjects, targetClass))
+    JSON.stringify(cloneSubjectsForClass(cleanedSubjects, targetClass))
   );
   notifyStorageMutation(STORAGE_KEYS.SUBJECTS_BY_CLASS);
 };
@@ -903,6 +907,9 @@ export const saveStoredCBTExams = (exams: CBTExam[]): boolean => {
   const ok = saveHeavyCollection(STORAGE_KEYS.CBT_EXAMS, exams);
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new Event('sekolahku-cbt-exams-updated'));
+    if (!suppressStorageMutationHook) {
+      window.dispatchEvent(new Event('sekolahku-local-exam-mutation'));
+    }
   }
   notifyStorageMutation(STORAGE_KEYS.CBT_EXAMS);
   return ok;
@@ -1588,6 +1595,9 @@ export const saveStoredTKAQuestions = (questions: TKAQuestion[]): boolean => {
   const ok = saveHeavyCollection(STORAGE_KEYS.TKA_QUESTIONS, questions);
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new Event('sekolahku-tka-questions-updated'));
+    if (!suppressStorageMutationHook) {
+      window.dispatchEvent(new Event('sekolahku-local-exam-mutation'));
+    }
   }
   notifyStorageMutation(STORAGE_KEYS.TKA_QUESTIONS);
   return ok;

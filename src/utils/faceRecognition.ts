@@ -78,7 +78,9 @@ export const saveStoredFaceProfiles = (
 ): void => {
   try {
     safeSetLocalStorage(FACE_PROFILES_STORAGE_KEY, JSON.stringify(profiles));
-    notifyStorageMutation(FACE_PROFILES_STORAGE_KEY);
+    if (!options?.skipCloudWrite) {
+      notifyStorageMutation(FACE_PROFILES_STORAGE_KEY);
+    }
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('sekolahku-face-profiles-updated'));
     }

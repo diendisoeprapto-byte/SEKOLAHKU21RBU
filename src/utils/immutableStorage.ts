@@ -18,6 +18,7 @@ import {
   notifyCloudSyncState,
   resolveTenantNpsn,
   withFirestoreWriteTimeout,
+  isDataLoadedRef,
 } from './firebase';
 
 export const SERBU21_LOCAL_PREFIX = 'serbu21_data_';
@@ -261,6 +262,18 @@ export async function safeWriteBundledDoc(params: {
     return { ok: false };
   }
   guardReadOnlyFirestore(`Simpan Bundled Cloud (${params.bundleId})`);
+
+  if (
+    !isDataLoadedRef.current &&
+    !params.allowEmptyWrite &&
+    params.guardNonEmptyTarget !== undefined &&
+    isEmptyCorePayload(params.guardNonEmptyTarget)
+  ) {
+    console.warn(
+      `[Write-Guard] Penulisan diblokir karena data belum selesai dimuat (isDataLoaded = false) untuk bundled/${params.bundleId}.`
+    );
+    return { ok: false, blockedEmpty: true };
+  }
 
   if (
     !params.allowEmptyWrite &&

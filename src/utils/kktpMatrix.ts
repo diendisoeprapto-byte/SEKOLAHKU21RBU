@@ -72,7 +72,9 @@ function resolveMapelKey(rawMapel: string): string {
   const m = rawMapel.toLowerCase();
   if (m.includes('matematika')) return 'matematika';
   if (m.includes('koding') || m.includes('kka')) return 'kka';
-  if (m.includes('pancasila') || m.includes('plbj')) return 'pancasila_plbj';
+  if (m.includes('pancasila') || m.includes('plbj') || m.includes('budaya jakarta')) {
+    return 'pancasila_plbj';
+  }
   if (m.includes('pjok') || m.includes('penjas')) return 'pjok';
   return 'default';
 }

@@ -17,6 +17,7 @@ import {
 import { isEndiSoepraptoUser } from './sarahAttachments';
 import { calculateTotalExamScore, evaluateStudentAnswer } from './scoreEvaluator';
 import { computeExamHotsStats } from './examRanking';
+import { areSubjectsEquivalent } from './subjectNormalization';
 import {
   buildCbtResultDocId,
   CBT_RESULTS_COLLECTION,
@@ -416,6 +417,7 @@ const syncCbtScoresToAssessments = (entries: CBTExamResult[]): void => {
       const normMapel = mapel.toLowerCase();
       const targetSubjects = getStoredSubjectsForClass(cls);
       const matchedSubject = targetSubjects.find((s) => {
+        if (areSubjectsEquivalent({ name: mapel }, s)) return true;
         const sn = (s.name || '').toLowerCase();
         const sc = (s.code || '').toUpperCase();
         return (

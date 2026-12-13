@@ -1,10 +1,10 @@
 import {
   collection,
-  deleteDoc,
+  deleteField,
   doc,
   getDocs,
+  serverTimestamp,
   setDoc,
-  writeBatch,
   query,
   limit,
   Unsubscribe,
@@ -12,9 +12,10 @@ import {
 import * as XLSX from 'xlsx';
 import mammoth from 'mammoth';
 import JSZip from 'jszip';
-import { Student, Subject, isSiswaInklusi } from '../types';
+import { KEBUTUHAN_KHUSUS_OPTIONS, Student, Subject, isSiswaInklusi } from '../types';
 import {
   db,
+  enqueueOutboxWrite,
   guardReadOnlyFirestore,
   isFirestoreQuotaPaused,
   isQuotaExhaustedError,
@@ -39,6 +40,14 @@ import {
   InclusionKktpMap,
   getExplicitInclusionKktpForSubject,
 } from './kktpInklusiStorage';
+import { getStoredSubjectsForClass } from './storage';
+import {
+  areSubjectsEquivalent,
+  findCanonicalSubjectMeta,
+  getCanonicalSubjectKey,
+  isShortCodeLikeSubjectName,
+  normalizeSubjectName,
+} from './subjectNormalization';
 
 export interface InklusiCpTpItem {
   id: string;
@@ -60,12 +69,83 @@ export interface InklusiCpTpItem {
 const LOCAL_INKLUSI_KEY = IMMUTABLE_LOCAL_KEYS.INKLUSI_CP_TP;
 const LEGACY_INKLUSI_KEYS = ['sekolahku_inklusi_cp_tp_v1'];
 
+function getActiveMasterSubjectsForKelasFase(kelasFase?: string): Subject[] {
+  const gradeMatch = String(kelasFase || '').match(/[1-6]/);
+  const className = gradeMatch ? `Kelas ${gradeMatch[0]}A` : 'Kelas 6A';
+  try {
+    return getStoredSubjectsForClass(className);
+  } catch {
+    return [];
+  }
+}
+
+function normalizeJenisInklusiLabel(raw?: string): string {
+  const cleaned = String(raw || '').trim();
+  if (!cleaned) return 'Tunagrahita (Hambatan intelektual)';
+  const lower = cleaned.toLowerCase();
+  if (lower === 'semua' || lower.includes('semua jenis')) {
+    return 'Semua Jenis Inklusi / PDBK';
+  }
+  const exactOption = KEBUTUHAN_KHUSUS_OPTIONS.find(
+    (opt) => !opt.includes('Tidak Ada') && opt.toLowerCase() === lower
+  );
+  if (exactOption) return exactOption;
+
+  const prefixOption = KEBUTUHAN_KHUSUS_OPTIONS.find((opt) => {
+    if (opt.includes('Tidak Ada')) return false;
+    const shortOpt = opt.split('(')[0].trim().toLowerCase();
+    return (
+      lower.includes(shortOpt) ||
+      shortOpt.includes(lower) ||
+      (lower.includes('slow') && shortOpt.includes('lamban')) ||
+      (lower.includes('autis') && shortOpt.includes('autis'))
+    );
+  });
+  return prefixOption || cleaned;
+}
+
+function normalizeInklusiItem(item: InklusiCpTpItem): InklusiCpTpItem {
+  const masterSubjects = getActiveMasterSubjectsForKelasFase(item.kelas_fase);
+  return {
+    ...item,
+    jenis_inklusi: normalizeJenisInklusiLabel(item.jenis_inklusi),
+    mata_pelajaran: normalizeSubjectName(item.mata_pelajaran, undefined, masterSubjects),
+    kelas_fase: String(item.kelas_fase || '').trim() || 'Semua Kelas / Fase',
+    semester: String(item.semester || '').trim() || 'Semua Semester',
+    nisn_siswa: String(item.nisn_siswa || '').trim(),
+  };
+}
+
+function normalizeKelasFaseKey(raw?: string): string {
+  const trimmed = String(raw || '').trim().toLowerCase();
+  if (!trimmed || trimmed.includes('semua')) return 'semua';
+  const gradeMatch = trimmed.match(/\b([1-6])\b/);
+  if (gradeMatch) return `kelas_${gradeMatch[1]}`;
+  if (trimmed.includes('fase a')) return 'fase_a';
+  if (trimmed.includes('fase b')) return 'fase_b';
+  if (trimmed.includes('fase c')) return 'fase_c';
+  return trimmed.replace(/[^a-z0-9]+/g, '_');
+}
+
+function buildInklusiGroupKey(item: Pick<InklusiCpTpItem, 'kelas_fase' | 'mata_pelajaran' | 'jenis_inklusi' | 'nisn_siswa'>): string {
+  const kelasKey = normalizeKelasFaseKey(item.kelas_fase);
+  const mapelKey = String(getCanonicalSubjectKey(item.mata_pelajaran)).toLowerCase();
+  const jenisKey = normalizeJenisInklusiLabel(item.jenis_inklusi)
+    .split('(')[0]
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_');
+  const nisnKey = String(item.nisn_siswa || '').trim();
+  return `${kelasKey}::${mapelKey}::${jenisKey}::${nisnKey}`;
+}
+
 export function getLocalInklusiCpTpItems(): InklusiCpTpItem[] {
   try {
     const raw = readLocalRawWithMigration(LOCAL_INKLUSI_KEY, LEGACY_INKLUSI_KEYS);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.map((item) => normalizeInklusiItem(item as InklusiCpTpItem));
   } catch {
     return [];
   }
@@ -108,7 +188,7 @@ export function subscribeToInklusiCurriculum(
             snapshot.forEach((d) => {
               const data = d.data() as InklusiCpTpItem;
               if (data && data.deskripsi_tp) {
-                list.push({ ...data, id: d.id });
+                list.push(normalizeInklusiItem({ ...data, id: d.id }));
               }
             });
             setLocalInklusiCpTpItems(list);
@@ -140,7 +220,7 @@ export function subscribeToInklusiCurriculum(
           if (raw && typeof raw === 'object' && raw.deskripsi_tp) {
             const itemTs = Date.parse(String(raw.updatedAt || '')) || 0;
             if (!clearedAt || itemTs >= clearedAt) {
-              list.push(raw as InklusiCpTpItem);
+              list.push(normalizeInklusiItem(raw as InklusiCpTpItem));
             }
           }
         });
@@ -167,11 +247,15 @@ export async function saveInklusiCpTpItem(
 ): Promise<InklusiCpTpItem> {
   guardReadOnlyFirestore('Simpan CP & TP Inklusi');
   const tenant = getActiveSchoolNpsn(npsn);
+  const masterSubjects = getActiveMasterSubjectsForKelasFase(item.kelas_fase);
+  const normalizedSubjectName = normalizeSubjectName(item.mata_pelajaran, undefined, masterSubjects);
   const id = item.id || `ink_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const fullItem: InklusiCpTpItem = stripUndefinedDeep({
     ...item,
     id,
     npsn: tenant,
+    jenis_inklusi: normalizeJenisInklusiLabel(item.jenis_inklusi),
+    mata_pelajaran: normalizedSubjectName,
     ambang_kktp: Number.isFinite(item.ambang_kktp) ? Math.max(40, Math.min(95, Number(item.ambang_kktp))) : 60,
     updatedAt: new Date().toISOString(),
   });
@@ -181,13 +265,18 @@ export async function saveInklusiCpTpItem(
   setLocalInklusiCpTpItems(updated);
 
   if (isFirestoreQuotaPaused()) {
+    enqueueOutboxWrite(
+      ['schools', tenant, 'bundled', IMMUTABLE_BUNDLE_IDS.CP_TP],
+      'set',
+      { inklusiById: { [sanitizeBundleSegment(id)]: fullItem } },
+      true
+    );
     notifyCloudSyncState('offline');
     return fullItem;
   }
 
   notifyCloudSyncState('syncing');
   try {
-    await setDoc(doc(db, 'schools', tenant, 'kktp_cp_tp_inklusi', id), fullItem, { merge: true });
     await safeMergeBundledField({
       bundleId: IMMUTABLE_BUNDLE_IDS.CP_TP,
       npsn: tenant,
@@ -216,58 +305,153 @@ export async function saveBatchInklusiCpTpItems(
     console.warn('[Write-Guard] saveBatchInklusiCpTpItems diblokir karena payload kosong.');
     return [];
   }
+
   const tenant = getActiveSchoolNpsn(npsn);
   const now = new Date().toISOString();
-  const fullItems: InklusiCpTpItem[] = items.map((item, idx) =>
-    stripUndefinedDeep({
-      ...item,
-      id: `ink_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
-      npsn: tenant,
-      ambang_kktp: Number.isFinite(item.ambang_kktp) ? Math.max(40, Math.min(95, Number(item.ambang_kktp))) : 60,
-      updatedAt: now,
-    })
-  );
-
   const existing = getLocalInklusiCpTpItems();
-  setLocalInklusiCpTpItems([...fullItems, ...existing]);
+
+  // Kelompokkan item impor berdasarkan (kelas_fase + mapel_ternormalisasi + jenis_inklusi + nisn_siswa)
+  const incomingGroups = new Map<string, Array<Omit<InklusiCpTpItem, 'id' | 'npsn' | 'updatedAt'>>>();
+  items.forEach((raw) => {
+    const masterSubjects = getActiveMasterSubjectsForKelasFase(raw.kelas_fase);
+    const normalizedItem: Omit<InklusiCpTpItem, 'id' | 'npsn' | 'updatedAt'> = {
+      ...raw,
+      jenis_inklusi: normalizeJenisInklusiLabel(raw.jenis_inklusi),
+      mata_pelajaran: normalizeSubjectName(raw.mata_pelajaran, undefined, masterSubjects),
+      kelas_fase: String(raw.kelas_fase || '').trim() || 'Semua Kelas / Fase',
+      semester: String(raw.semester || '').trim() || 'Semua Semester',
+      nisn_siswa: String(raw.nisn_siswa || '').trim(),
+      ambang_kktp: Number.isFinite(raw.ambang_kktp)
+        ? Math.max(40, Math.min(95, Number(raw.ambang_kktp)))
+        : 60,
+    };
+    const gKey = buildInklusiGroupKey(normalizedItem);
+    const arr = incomingGroups.get(gKey) || [];
+    arr.push(normalizedItem);
+    incomingGroups.set(gKey, arr);
+  });
+
+  const existingByGroup = new Map<string, InklusiCpTpItem[]>();
+  const untouchedExisting: InklusiCpTpItem[] = [];
+
+  existing.forEach((ex) => {
+    const gKey = buildInklusiGroupKey(ex);
+    if (incomingGroups.has(gKey)) {
+      const arr = existingByGroup.get(gKey) || [];
+      arr.push(ex);
+      existingByGroup.set(gKey, arr);
+    } else {
+      untouchedExisting.push(ex);
+    }
+  });
+
+  const upsertedItems: InklusiCpTpItem[] = [];
+  const replacedOutIds = new Set<string>();
+
+  incomingGroups.forEach((groupRows, gKey) => {
+    const prevPool = [...(existingByGroup.get(gKey) || [])];
+    const usedPrevIds = new Set<string>();
+
+    groupRows.forEach((row, idx) => {
+      const targetKodeTp = String(row.kode_tp || '').trim().toLowerCase();
+      let matchedPrev =
+        targetKodeTp && targetKodeTp !== 'tp-ink'
+          ? prevPool.find(
+              (p) => !usedPrevIds.has(p.id) && String(p.kode_tp || '').trim().toLowerCase() === targetKodeTp
+            )
+          : undefined;
+      if (!matchedPrev) {
+        matchedPrev = prevPool.find((p) => !usedPrevIds.has(p.id));
+      }
+
+      const targetId =
+        matchedPrev?.id ||
+        `ink_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
+      if (matchedPrev) {
+        usedPrevIds.add(matchedPrev.id);
+      }
+
+      upsertedItems.push(
+        stripUndefinedDeep({
+          ...row,
+          id: targetId,
+          npsn: tenant,
+          updatedAt: now,
+        })
+      );
+    });
+
+    prevPool.forEach((p) => {
+      if (!usedPrevIds.has(p.id)) {
+        replacedOutIds.add(p.id);
+      }
+    });
+  });
+
+  const finalMerged = [...upsertedItems, ...untouchedExisting];
+  setLocalInklusiCpTpItems(finalMerged);
+
+  const inklusiOutboxPatch: Record<string, any> = {};
+  upsertedItems.forEach((it) => {
+    inklusiOutboxPatch[sanitizeBundleSegment(it.id)] = it;
+  });
 
   if (isFirestoreQuotaPaused()) {
+    enqueueOutboxWrite(
+      ['schools', tenant, 'bundled', IMMUTABLE_BUNDLE_IDS.CP_TP],
+      'set',
+      {
+        bundleId: IMMUTABLE_BUNDLE_IDS.CP_TP,
+        npsn: tenant,
+        inklusiById: inklusiOutboxPatch,
+        updatedAt: now,
+      },
+      true
+    );
     notifyCloudSyncState('offline');
-    return fullItems;
+    return upsertedItems;
   }
 
   notifyCloudSyncState('syncing');
   try {
-    for (let i = 0; i < fullItems.length; i += 400) {
-      const batch = writeBatch(db);
-      fullItems.slice(i, i + 400).forEach((item) => {
-        batch.set(doc(db, 'schools', tenant, 'kktp_cp_tp_inklusi', item.id), item, { merge: true });
-      });
-      await batch.commit();
-    }
+    const inklusiCloudPatch: Record<string, any> = { ...inklusiOutboxPatch };
+    replacedOutIds.forEach((oldId) => {
+      inklusiCloudPatch[sanitizeBundleSegment(oldId)] = deleteField();
+    });
 
-    const inklusiById: Record<string, InklusiCpTpItem> = {};
-    fullItems.forEach((it) => {
-      inklusiById[sanitizeBundleSegment(it.id)] = it;
-    });
-    await safeWriteBundledDoc({
-      bundleId: IMMUTABLE_BUNDLE_IDS.CP_TP,
-      npsn: tenant,
-      guardNonEmptyTarget: fullItems,
-      payload: { inklusiById },
-      merge: true,
-    });
+    await setDoc(
+      doc(db, 'schools', tenant, 'bundled', IMMUTABLE_BUNDLE_IDS.CP_TP),
+      stripUndefinedDeep({
+        bundleId: IMMUTABLE_BUNDLE_IDS.CP_TP,
+        npsn: tenant,
+        inklusiById: inklusiCloudPatch,
+        updatedAt: now,
+        serverTime: serverTimestamp(),
+      }),
+      { merge: true }
+    );
     notifyCloudSyncState('connected');
   } catch (err) {
     if (isQuotaExhaustedError(err)) {
       markFirestoreQuotaPaused(err);
-      return fullItems;
+      return upsertedItems;
     }
+    enqueueOutboxWrite(
+      ['schools', tenant, 'bundled', IMMUTABLE_BUNDLE_IDS.CP_TP],
+      'set',
+      {
+        bundleId: IMMUTABLE_BUNDLE_IDS.CP_TP,
+        npsn: tenant,
+        inklusiById: inklusiOutboxPatch,
+        updatedAt: now,
+      },
+      true
+    );
     notifyCloudSyncState('offline');
     throw err;
   }
 
-  return fullItems;
+  return upsertedItems;
 }
 
 export async function deleteInklusiCpTpItem(id: string, npsn?: string): Promise<void> {
@@ -280,7 +464,6 @@ export async function deleteInklusiCpTpItem(id: string, npsn?: string): Promise<
   }
   notifyCloudSyncState('syncing');
   try {
-    await deleteDoc(doc(db, 'schools', tenant, 'kktp_cp_tp_inklusi', id));
     await safeDeleteBundledField({
       bundleId: IMMUTABLE_BUNDLE_IDS.CP_TP,
       npsn: tenant,
@@ -430,7 +613,7 @@ export async function downloadInklusiTemplateDocx(): Promise<void> {
   const zip = new JSZip();
   zip.file(
     '[Content_Types].xml',
-    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`
   );
   zip.file(
     '_rels/.rels',
@@ -458,39 +641,88 @@ export async function downloadInklusiTemplateDocx(): Promise<void> {
   }, 5000);
 }
 
-function normalizeParsedRow(raw: Record<string, any>, updatedBy = 'Impor'): Omit<InklusiCpTpItem, 'id' | 'npsn' | 'updatedAt'> | null {
-  const get = (...keys: string[]): string => {
-    for (const k of keys) {
-      for (const rk of Object.keys(raw)) {
-        const cleanRk = rk.trim().toLowerCase().replace(/[^a-z0-9]/g, '_');
-        if (cleanRk === k || cleanRk.includes(k)) {
-          const val = raw[rk];
-          if (val !== undefined && val !== null && String(val).trim() !== '') {
-            return String(val).trim();
-          }
+function normalizeParsedRow(
+  raw: Record<string, any>,
+  updatedBy = 'Impor'
+): Omit<InklusiCpTpItem, 'id' | 'npsn' | 'updatedAt'> | null {
+  const cleanKey = (k: string) =>
+    String(k || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '');
+
+  const get = (exactAndPatternKeys: string[], excludePrefix?: RegExp): string => {
+    const rawKeys = Object.keys(raw);
+    for (const k of exactAndPatternKeys) {
+      const exactMatch = rawKeys.find((rk) => cleanKey(rk) === k);
+      if (exactMatch) {
+        const val = raw[exactMatch];
+        if (val !== undefined && val !== null && String(val).trim() !== '') {
+          return String(val).trim();
+        }
+      }
+    }
+    for (const k of exactAndPatternKeys) {
+      const partialMatch = rawKeys.find((rk) => {
+        const c = cleanKey(rk);
+        if (excludePrefix && excludePrefix.test(c)) return false;
+        return c.includes(k);
+      });
+      if (partialMatch) {
+        const val = raw[partialMatch];
+        if (val !== undefined && val !== null && String(val).trim() !== '') {
+          return String(val).trim();
         }
       }
     }
     return '';
   };
 
-  const deskripsiTp = get('deskripsi_tp', 'tujuan_pembelajaran', 'tp');
-  const mataPelajaran = get('mata_pelajaran', 'mapel');
-  if (!deskripsiTp || !mataPelajaran) return null;
+  const deskripsiTp = get(['deskripsi_tp', 'tujuan_pembelajaran', 'tp'], /^kode/);
+  const rawMataPelajaran = get(
+    ['mata_pelajaran', 'nama_mata_pelajaran', 'nama_mapel', 'mapel'],
+    /^kode/
+  );
+  const kodeMapelFallback = get(['kode_mapel', 'kode_mata_pelajaran']);
 
-  const ambangRaw = Number(get('ambang_kktp', 'kktp', 'ambang') || 60);
+  if (!deskripsiTp || (!rawMataPelajaran && !kodeMapelFallback)) return null;
+
+  const kelasFase = get(['kelas_fase', 'jenjang_kelas', 'kelas', 'fase']) || 'Semua Kelas / Fase';
+  const masterSubjects = getActiveMasterSubjectsForKelasFase(kelasFase);
+
+  let normalizedMapel = '';
+  if (rawMataPelajaran) {
+    normalizedMapel = normalizeSubjectName(rawMataPelajaran, kodeMapelFallback, masterSubjects);
+    if (
+      isShortCodeLikeSubjectName(normalizedMapel) &&
+      !findCanonicalSubjectMeta(rawMataPelajaran, kodeMapelFallback)
+    ) {
+      return null;
+    }
+  } else if (kodeMapelFallback) {
+    const meta = findCanonicalSubjectMeta(undefined, kodeMapelFallback);
+    if (!meta) return null;
+    normalizedMapel = normalizeSubjectName(meta.canonicalName, kodeMapelFallback, masterSubjects);
+  }
+
+  if (!normalizedMapel) return null;
+
+  const ambangRaw = Number(get(['ambang_kktp', 'kktp', 'ambang']) || 60);
 
   return {
-    jenis_inklusi: get('jenis_inklusi', 'kebutuhan_khusus', 'jenis_pdbk') || 'Tunagrahita (Hambatan intelektual)',
-    mata_pelajaran: mataPelajaran,
-    kelas_fase: get('kelas_fase', 'kelas', 'fase') || 'Semua Kelas / Fase',
-    semester: get('semester') || 'Semua Semester',
-    kode_cp: get('kode_cp') || 'CP-INK',
-    deskripsi_cp: get('deskripsi_cp', 'capaian_pembelajaran', 'cp') || deskripsiTp,
-    kode_tp: get('kode_tp') || 'TP-INK',
+    jenis_inklusi: normalizeJenisInklusiLabel(
+      get(['jenis_inklusi', 'kebutuhan_khusus', 'jenis_pdbk']) || 'Tunagrahita (Hambatan intelektual)'
+    ),
+    mata_pelajaran: normalizedMapel,
+    kelas_fase: kelasFase,
+    semester: get(['semester']) || 'Semua Semester',
+    kode_cp: get(['kode_cp']) || 'CP-INK',
+    deskripsi_cp: get(['deskripsi_cp', 'capaian_pembelajaran', 'cp'], /^kode/) || deskripsiTp,
+    kode_tp: get(['kode_tp']) || 'TP-INK',
     deskripsi_tp: deskripsiTp,
     ambang_kktp: Number.isFinite(ambangRaw) && ambangRaw >= 40 && ambangRaw <= 95 ? Math.round(ambangRaw) : 60,
-    nisn_siswa: get('nisn_siswa', 'nisn') || '',
+    nisn_siswa: get(['nisn_siswa', 'nisn']) || '',
     updatedBy,
   };
 }
@@ -522,7 +754,6 @@ export async function parseInklusiWordFile(
   const docHtml = parser.parseFromString(html, 'text/html');
   const results: Array<Omit<InklusiCpTpItem, 'id' | 'npsn' | 'updatedAt'>> = [];
 
-  // 1. Parse semua tabel Word terlebih dahulu (format kolom template resmi)
   const tables = Array.from(docHtml.querySelectorAll('table'));
   tables.forEach((tbl) => {
     const trs = Array.from(tbl.querySelectorAll('tr'));
@@ -542,7 +773,6 @@ export async function parseInklusiWordFile(
     });
   });
 
-  // 2. Fallback: jika Word berisi paragraf format KEY: VALUE dipisah baris/blok "---"
   if (results.length === 0) {
     const rawText = (docHtml.body.textContent || '').replace(/\r/g, '');
     const blocks = rawText.split(/\n-{3,}\n|\n\s*\n/);
@@ -634,6 +864,10 @@ export function resolveAdaptiveCurriculumForStudent(params: {
   const matchesSubjectAndTerm = (item: InklusiCpTpItem) => {
     const mapelOk =
       !subjectNameLower ||
+      areSubjectsEquivalent(
+        { name: item.mata_pelajaran },
+        { name: subject?.name, code: subject?.code }
+      ) ||
       item.mata_pelajaran.toLowerCase().includes(subjectNameLower) ||
       subjectNameLower.includes(item.mata_pelajaran.toLowerCase());
     const kelasVal = item.kelas_fase.toLowerCase();

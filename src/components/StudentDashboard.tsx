@@ -88,6 +88,7 @@ import {
   CBT_RESULTS_COLLECTION,
 } from '../utils/cbtResultFirestore';
 import { saveAssessmentToFirestore } from '../utils/assessmentFirestore';
+import { areSubjectsEquivalent } from '../utils/subjectNormalization';
 import { computeExamHotsStats, formatDurasiDetik } from '../utils/examRanking';
 import {
   StudentExamDraft,
@@ -2179,9 +2180,12 @@ export const StudentDashboard: React.FC<Props> = ({
         const sn = (s.name || '').toLowerCase();
         const sc = (s.code || '').toUpperCase();
         return (
+          areSubjectsEquivalent({ name: s.name, code: s.code }, { name: finishedExam.mapel }) ||
           sn === normMapel ||
           sn.includes(normMapel) ||
           normMapel.includes(sn) ||
+          ((normMapel.includes('plbj') || normMapel.includes('budaya jakarta')) &&
+            (sc.startsWith('PLBJ') || sn.includes('plbj') || sn.includes('budaya jakarta'))) ||
           ((normMapel.includes('koding') || normMapel.includes('kka')) &&
             (sc.startsWith('KKA') || sn.includes('koding') || sn.includes('kka')))
         );
@@ -2196,6 +2200,7 @@ export const StudentDashboard: React.FC<Props> = ({
         'Pendidikan Jasmani, Olahraga, dan Kesehatan (PJOK)': 's_pjok',
         'Bahasa Inggris': 's_binggris',
         'Muatan Lokal (PLBJ)': 's_plbj',
+        'Muatan Lokal (Pendidikan Lingkungan & Budaya Jakarta)': 's_plbj',
         'Koding dan Kecerdasan Artifisial (KKA)': 's_k6_kka',
       };
       const subId = matchedSubject?.id || subjectMap[finishedExam.mapel] || 's_bindonesia';
