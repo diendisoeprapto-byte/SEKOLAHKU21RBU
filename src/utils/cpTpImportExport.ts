@@ -64,7 +64,8 @@ function getRowField(
  * Lengkap dengan data terisi saat ini sehingga guru/operator tinggal menyunting atau menambah TP.
  */
 export function downloadCpTpTemplateXlsx(
-  specificGrade?: number
+  specificGrade?: number,
+  activeYear = '2026/2027'
 ): string {
   const allByClass = getStoredSubjectsByClass();
   const rows: Array<Record<string, any>> = [];
@@ -81,6 +82,7 @@ export function downloadCpTpTemplateXlsx(
     subjects.forEach((sub, sIdx) => {
       const row: Record<string, any> = {
         'No': rows.length + 1,
+        'Tahun_Ajaran': sub.tahun_ajaran || activeYear || '2026/2027',
         'Jenjang_Kelas': `Kelas ${grade}`,
         'Kode_Mapel': sub.code || `MAPEL-${grade}-${sIdx + 1}`,
         'Nama_Mata_Pelajaran': sub.name,
@@ -104,6 +106,7 @@ export function downloadCpTpTemplateXlsx(
 
   ws['!cols'] = [
     { wch: 5 },  // No
+    { wch: 14 }, // Tahun_Ajaran
     { wch: 14 }, // Jenjang_Kelas
     { wch: 14 }, // Kode_Mapel
     { wch: 38 }, // Nama_Mata_Pelajaran
@@ -122,13 +125,14 @@ export function downloadCpTpTemplateXlsx(
 
   const petunjukRows = [
     ['PETUNJUK PENGISIAN IMPORT CP DAN TP SERBU 21 (SDN RAWA BADAK UTARA 21)'],
-    ['1. Kolom "Jenjang_Kelas" wajib diisi dengan format Kelas 1 s.d. Kelas 6 (misal: "Kelas 1", "Kelas 2", dst).'],
-    ['2. Kolom "Nama_Mata_Pelajaran" adalah identitas utama mata pelajaran; "Kode_Mapel" hanya disimpan sebagai metadata kode.'],
-    ['3. Data CP & TP yang diimpor akan dipetakan ke Master Mapel SERBU 21 dan disinkronkan ke seluruh rombel paralel pada jenjang yang sama (misal 1A & 1B).'],
-    ['4. Kolom "Capaian_Pembelajaran_CP" memuat narasi Capaian Pembelajaran Fase Kurikulum Merdeka.'],
-    ['5. Kolom "TP_1" s.d. "TP_12" memuat butir Tujuan Pembelajaran yang akan tampil di Bank Soal, Penilaian Sumatif, dan e-Rapor.'],
-    ['6. Untuk Seni dan Budaya, Anda dapat menentukan cabang spesifik pada Nama Mapel: Seni Musik, Seni Rupa, Seni Tari, atau Seni Teater.'],
-    ['7. Simpan file dalam format .xlsx lalu unggah kembali melalui tombol "Import CP & TP".'],
+    ['1. Kolom "Tahun_Ajaran" memuat tahun ajaran aktif (misal: "2026/2027"). Kapasitas hingga 500 CP & TP per tahun ajaran.'],
+    ['2. Kolom "Jenjang_Kelas" wajib diisi dengan format Kelas 1 s.d. Kelas 6 (misal: "Kelas 1", "Kelas 2", dst).'],
+    ['3. Kolom "Nama_Mata_Pelajaran" adalah identitas utama mata pelajaran; "Kode_Mapel" hanya disimpan sebagai metadata kode.'],
+    ['4. Data CP & TP yang diimpor akan dipetakan ke Master Mapel SERBU 21 dan disinkronkan ke seluruh rombel paralel pada jenjang yang sama (misal 1A & 1B).'],
+    ['5. Kolom "Capaian_Pembelajaran_CP" memuat narasi Capaian Pembelajaran Fase Kurikulum Merdeka.'],
+    ['6. Kolom "TP_1" s.d. "TP_12" memuat butir Tujuan Pembelajaran yang akan tampil di Bank Soal, Penilaian Sumatif, dan e-Rapor.'],
+    ['7. Untuk Seni dan Budaya, Anda dapat menentukan cabang spesifik pada Nama Mapel: Seni Musik, Seni Rupa, Seni Tari, atau Seni Teater.'],
+    ['8. Simpan file dalam format .xlsx lalu unggah kembali melalui tombol "Import CP & TP".'],
   ];
   const wsPetunjuk = XLSX.utils.aoa_to_sheet(petunjukRows);
   XLSX.utils.book_append_sheet(wb, wsPetunjuk, 'Petunjuk');
@@ -146,7 +150,8 @@ export function downloadCpTpTemplateXlsx(
  */
 export async function parseAndApplyCpTpExcel(
   file: File,
-  currentNpsn?: string
+  currentNpsn?: string,
+  activeYear = '2026/2027'
 ): Promise<CpTpImportResult> {
   const buf = await file.arrayBuffer();
   const wb = XLSX.read(buf, { type: 'array' });
@@ -173,10 +178,18 @@ export async function parseAndApplyCpTpExcel(
     kktp: number;
     description: string;
     tujuanPembelajaran: string[];
+    tahun_ajaran: string;
   }>> = {};
 
   rawRows.forEach((row) => {
     const keys = Object.keys(row);
+
+    const rawTahun = getRowField(
+      row,
+      ['tahun_ajaran', 'tahun_pelajaran', 'thn_ajaran', 'tahun', 'ta'],
+      [/tahun.*ajaran|tahun.*pelajaran/]
+    );
+    const tahunAjaran = rawTahun || activeYear || '2026/2027';
 
     const kelasStr = getRowField(
       row,
@@ -267,6 +280,7 @@ export async function parseAndApplyCpTpExcel(
       kktp: kktpVal,
       description: cpText,
       tujuanPembelajaran: tps,
+      tahun_ajaran: tahunAjaran,
     });
 
     affectedGradesSet.add(gradeNum);
@@ -302,6 +316,7 @@ export async function parseAndApplyCpTpExcel(
         const canonicalName = normalizeSubjectName(imp.name, imp.code, mergedList);
         mergedList[existingIdx] = {
           ...prev,
+          tahun_ajaran: imp.tahun_ajaran || prev.tahun_ajaran || activeYear,
           name: canonicalName || prev.name,
           // Kode_Mapel hanya metadata kode, tidak mengubah nama mapel
           code: imp.code || prev.code,
@@ -326,6 +341,7 @@ export async function parseAndApplyCpTpExcel(
           kelas: sampleClass,
           description: imp.description,
           tujuanPembelajaran: imp.tujuanPembelajaran,
+          tahun_ajaran: imp.tahun_ajaran || activeYear,
         });
       }
     });

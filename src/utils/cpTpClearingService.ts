@@ -67,37 +67,69 @@ export async function clearAllCpTpRegulerStorageAndCloud(npsn?: string): Promise
   return Math.max(1, deletedCount);
 }
 
-export async function clearAllCpTpInklusiStorageAndCloud(npsn?: string): Promise<number> {
+export async function clearAllCpTpInklusiStorageAndCloud(
+  npsn?: string,
+  academicYear?: string
+): Promise<number> {
   guardReadOnlyFirestore('Kosongkan CP & TP Inklusi');
   const tenant = getActiveSchoolNpsn(npsn);
   let count = 0;
+  let remainingList: any[] = [];
 
   // 1. Kosongkan localStorage inklusi CP TP
   try {
     const raw = localStorage.getItem('serbu21_data_inklusi_cp_tp');
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) count = parsed.length;
+      if (Array.isArray(parsed)) {
+        if (academicYear && academicYear !== 'ALL') {
+          remainingList = parsed.filter(
+            (it: any) => String(it.tahun_ajaran || '2026/2027').trim() !== academicYear.trim()
+          );
+          count = parsed.length - remainingList.length;
+          localStorage.setItem('serbu21_data_inklusi_cp_tp', JSON.stringify(remainingList));
+        } else {
+          count = parsed.length;
+          localStorage.setItem('serbu21_data_inklusi_cp_tp', JSON.stringify([]));
+        }
+      }
     }
-    localStorage.setItem('serbu21_data_inklusi_cp_tp', JSON.stringify([]));
   } catch {}
 
-  // 2. Kosongkan inklusiById di bundled/cp_tp dengan timestamp inklusiClearedAt (1 write, hemat kuota)
+  // 2. Kosongkan di bundled/cp_tp
   if (!isFirestoreQuotaPaused()) {
     try {
       const ref = doc(db, 'schools', tenant, 'bundled', IMMUTABLE_BUNDLE_IDS.CP_TP);
-      await setDoc(
-        ref,
-        {
-          bundleId: IMMUTABLE_BUNDLE_IDS.CP_TP,
-          npsn: tenant,
-          inklusiById: deleteField(),
-          inklusiClearedAt: Date.now(),
-          updatedAt: Date.now(),
-          serverTime: serverTimestamp(),
-        },
-        { merge: true }
-      );
+      if (academicYear && academicYear !== 'ALL') {
+        const inklusiById: Record<string, any> = {};
+        remainingList.forEach((it: any) => {
+          inklusiById[it.id] = it;
+        });
+        await setDoc(
+          ref,
+          {
+            bundleId: IMMUTABLE_BUNDLE_IDS.CP_TP,
+            npsn: tenant,
+            inklusiById,
+            updatedAt: Date.now(),
+            serverTime: serverTimestamp(),
+          },
+          { merge: true }
+        );
+      } else {
+        await setDoc(
+          ref,
+          {
+            bundleId: IMMUTABLE_BUNDLE_IDS.CP_TP,
+            npsn: tenant,
+            inklusiById: deleteField(),
+            inklusiClearedAt: Date.now(),
+            updatedAt: Date.now(),
+            serverTime: serverTimestamp(),
+          },
+          { merge: true }
+        );
+      }
     } catch (err) {
       if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
     }

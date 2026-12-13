@@ -253,6 +253,7 @@ export interface Subject {
   description?: string;
   tujuanPembelajaran?: string[];
   kelas?: string;
+  tahun_ajaran?: string;
 }
 
 export interface AssessmentData {

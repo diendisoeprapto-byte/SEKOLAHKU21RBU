@@ -537,6 +537,7 @@ export const ERaporTab: React.FC<Props> = ({
         semester: activeSemester,
         inklusiItems,
         inclusionKktpMap,
+        academicYear: activeYear,
       });
 
       const hasAdaptiveCpTp = adaptive.isInklusi && adaptive.matchedItems.length > 0;
@@ -647,6 +648,7 @@ export const ERaporTab: React.FC<Props> = ({
       semester: activeSemester,
       inklusiItems,
       inclusionKktpMap,
+      academicYear: activeYear,
     });
 
     const classDefaultAmbang = effectiveSubjects[0]?.kktp || 76;

@@ -52,6 +52,7 @@ import {
 export interface InklusiCpTpItem {
   id: string;
   npsn: string;
+  tahun_ajaran?: string; // Format: "2026/2027", "2025/2026", dst.
   jenis_inklusi: string;
   mata_pelajaran: string;
   kelas_fase: string;
@@ -108,6 +109,7 @@ function normalizeInklusiItem(item: InklusiCpTpItem): InklusiCpTpItem {
   const masterSubjects = getActiveMasterSubjectsForKelasFase(item.kelas_fase);
   return {
     ...item,
+    tahun_ajaran: String(item.tahun_ajaran || '2026/2027').trim(),
     jenis_inklusi: normalizeJenisInklusiLabel(item.jenis_inklusi),
     mata_pelajaran: normalizeSubjectName(item.mata_pelajaran, undefined, masterSubjects),
     kelas_fase: String(item.kelas_fase || '').trim() || 'Semua Kelas / Fase',
@@ -127,7 +129,15 @@ function normalizeKelasFaseKey(raw?: string): string {
   return trimmed.replace(/[^a-z0-9]+/g, '_');
 }
 
-function buildInklusiGroupKey(item: Pick<InklusiCpTpItem, 'kelas_fase' | 'mata_pelajaran' | 'jenis_inklusi' | 'nisn_siswa'>): string {
+function buildInklusiGroupKey(
+  item: Pick<InklusiCpTpItem, 'kelas_fase' | 'mata_pelajaran' | 'jenis_inklusi' | 'nisn_siswa'> & {
+    tahun_ajaran?: string;
+  }
+): string {
+  const tahunKey = String(item.tahun_ajaran || '2026/2027')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_');
   const kelasKey = normalizeKelasFaseKey(item.kelas_fase);
   const mapelKey = String(getCanonicalSubjectKey(item.mata_pelajaran)).toLowerCase();
   const jenisKey = normalizeJenisInklusiLabel(item.jenis_inklusi)
@@ -136,7 +146,7 @@ function buildInklusiGroupKey(item: Pick<InklusiCpTpItem, 'kelas_fase' | 'mata_p
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '_');
   const nisnKey = String(item.nisn_siswa || '').trim();
-  return `${kelasKey}::${mapelKey}::${jenisKey}::${nisnKey}`;
+  return `${tahunKey}::${kelasKey}::${mapelKey}::${jenisKey}::${nisnKey}`;
 }
 
 export function getLocalInklusiCpTpItems(): InklusiCpTpItem[] {
@@ -182,7 +192,7 @@ export function subscribeToInklusiCurriculum(
       if ((!bundleData || (bucket === undefined && !clearedAt)) && !meta.fromCache && !checkedLegacy) {
         checkedLegacy = true;
         const colRef = collection(db, 'schools', tenant, 'kktp_cp_tp_inklusi');
-        void getDocs(query(colRef, limit(500)))
+        void getDocs(query(colRef, limit(2500)))
           .then((snapshot) => {
             const list: InklusiCpTpItem[] = [];
             snapshot.forEach((d) => {
@@ -254,6 +264,7 @@ export async function saveInklusiCpTpItem(
     ...item,
     id,
     npsn: tenant,
+    tahun_ajaran: String(item.tahun_ajaran || '2026/2027').trim(),
     jenis_inklusi: normalizeJenisInklusiLabel(item.jenis_inklusi),
     mata_pelajaran: normalizedSubjectName,
     ambang_kktp: Number.isFinite(item.ambang_kktp) ? Math.max(40, Math.min(95, Number(item.ambang_kktp))) : 60,
@@ -310,12 +321,13 @@ export async function saveBatchInklusiCpTpItems(
   const now = new Date().toISOString();
   const existing = getLocalInklusiCpTpItems();
 
-  // Kelompokkan item impor berdasarkan (kelas_fase + mapel_ternormalisasi + jenis_inklusi + nisn_siswa)
+  // Kelompokkan item impor berdasarkan (tahun_ajaran + kelas_fase + mapel_ternormalisasi + jenis_inklusi + nisn_siswa)
   const incomingGroups = new Map<string, Array<Omit<InklusiCpTpItem, 'id' | 'npsn' | 'updatedAt'>>>();
   items.forEach((raw) => {
     const masterSubjects = getActiveMasterSubjectsForKelasFase(raw.kelas_fase);
     const normalizedItem: Omit<InklusiCpTpItem, 'id' | 'npsn' | 'updatedAt'> = {
       ...raw,
+      tahun_ajaran: String(raw.tahun_ajaran || '2026/2027').trim(),
       jenis_inklusi: normalizeJenisInklusiLabel(raw.jenis_inklusi),
       mata_pelajaran: normalizeSubjectName(raw.mata_pelajaran, undefined, masterSubjects),
       kelas_fase: String(raw.kelas_fase || '').trim() || 'Semua Kelas / Fase',
@@ -481,9 +493,10 @@ export async function deleteInklusiCpTpItem(id: string, npsn?: string): Promise<
   }
 }
 
-export function downloadInklusiTemplateXlsx(): void {
+export function downloadInklusiTemplateXlsx(activeYear = '2026/2027'): void {
   const sampleRows = [
     {
+      tahun_ajaran: activeYear,
       jenis_inklusi: 'Tunagrahita (Hambatan intelektual)',
       mata_pelajaran: 'Bahasa Indonesia',
       kelas_fase: 'Fase C / Kelas 6',
@@ -496,6 +509,7 @@ export function downloadInklusiTemplateXlsx(): void {
       nisn_siswa: '',
     },
     {
+      tahun_ajaran: activeYear,
       jenis_inklusi: 'Lamban Belajar (Slow Learner)',
       mata_pelajaran: 'Matematika',
       kelas_fase: 'Fase C / Kelas 6',
@@ -508,6 +522,7 @@ export function downloadInklusiTemplateXlsx(): void {
       nisn_siswa: '',
     },
     {
+      tahun_ajaran: activeYear,
       jenis_inklusi: 'Autisme (Autism Spectrum Disorder / ASD)',
       mata_pelajaran: 'Matematika',
       kelas_fase: 'Fase C / Kelas 6',
@@ -523,7 +538,7 @@ export function downloadInklusiTemplateXlsx(): void {
   const ws = XLSX.utils.json_to_sheet(sampleRows);
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'Template_CP_TP_Inklusi');
-  XLSX.writeFile(wb, 'Template_CP_TP_Inklusi_SERBU21.xlsx');
+  XLSX.writeFile(wb, `Template_CP_TP_Inklusi_SERBU21_${activeYear.replace(/[^a-zA-Z0-9]+/g, '_')}.xlsx`);
 }
 
 function escapeXml(str: string): string {
@@ -535,8 +550,9 @@ function escapeXml(str: string): string {
     .replace(/'/g, '&apos;');
 }
 
-export async function downloadInklusiTemplateDocx(): Promise<void> {
+export async function downloadInklusiTemplateDocx(activeYear = '2026/2027'): Promise<void> {
   const columns = [
+    'tahun_ajaran',
     'jenis_inklusi',
     'mata_pelajaran',
     'kelas_fase',
@@ -550,6 +566,7 @@ export async function downloadInklusiTemplateDocx(): Promise<void> {
   ];
   const sampleRows = [
     [
+      activeYear,
       'Tunagrahita (Hambatan intelektual)',
       'Bahasa Indonesia',
       'Fase C / Kelas 6',
@@ -562,6 +579,7 @@ export async function downloadInklusiTemplateDocx(): Promise<void> {
       '',
     ],
     [
+      activeYear,
       'Lamban Belajar (Slow Learner)',
       'Matematika',
       'Fase C / Kelas 6',
@@ -574,6 +592,7 @@ export async function downloadInklusiTemplateDocx(): Promise<void> {
       '',
     ],
     [
+      activeYear,
       'Autisme (Autism Spectrum Disorder / ASD)',
       'Matematika',
       'Fase C / Kelas 6',
@@ -600,8 +619,8 @@ export async function downloadInklusiTemplateDocx(): Promise<void> {
   const documentXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
   <w:body>
-    <w:p><w:r><w:rPr><w:b/></w:rPr><w:t>TEMPLATE CP &amp; TP ADAPTIF INKLUSI / PDBK SERBU 21</w:t></w:r></w:p>
-    <w:p><w:r><w:t>Isi baris tabel di bawah ini tanpa mengubah nama header kolom pada baris pertama. Kolom nisn_siswa bersifat opsional khusus Program Pembelajaran Individual (PPI).</w:t></w:r></w:p>
+    <w:p><w:r><w:rPr><w:b/></w:rPr><w:t>TEMPLATE CP &amp; TP ADAPTIF INKLUSI / PDBK SERBU 21 (TA ${escapeXml(activeYear)})</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Isi baris tabel di bawah ini tanpa mengubah nama header kolom pada baris pertama. Kapasitas hingga 500 CP &amp; TP per tahun ajaran. Kolom nisn_siswa bersifat opsional khusus PPI.</w:t></w:r></w:p>
     <w:tbl>
       <w:tblPr><w:tblBorders><w:top w:val="single" w:sz="4"/><w:left w:val="single" w:sz="4"/><w:bottom w:val="single" w:sz="4"/><w:right w:val="single" w:sz="4"/><w:insideH w:val="single" w:sz="4"/><w:insideV w:val="single" w:sz="4"/></w:tblBorders></w:tblPr>
       ${tableRowsXml}
@@ -632,7 +651,7 @@ export async function downloadInklusiTemplateDocx(): Promise<void> {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = 'Template_CP_TP_Inklusi_SERBU21.docx';
+  a.download = `Template_CP_TP_Inklusi_SERBU21_${activeYear.replace(/[^a-zA-Z0-9]+/g, '_')}.docx`;
   document.body.appendChild(a);
   a.click();
   setTimeout(() => {
@@ -643,7 +662,8 @@ export async function downloadInklusiTemplateDocx(): Promise<void> {
 
 function normalizeParsedRow(
   raw: Record<string, any>,
-  updatedBy = 'Impor'
+  updatedBy = 'Impor',
+  defaultTahunAjaran = '2026/2027'
 ): Omit<InklusiCpTpItem, 'id' | 'npsn' | 'updatedAt'> | null {
   const cleanKey = (k: string) =>
     String(k || '')
@@ -688,6 +708,9 @@ function normalizeParsedRow(
 
   if (!deskripsiTp || (!rawMataPelajaran && !kodeMapelFallback)) return null;
 
+  const rawTahun = get(['tahun_ajaran', 'tahun_pelajaran', 'thn_ajaran', 'tahun', 'ta']);
+  const tahunAjaran = rawTahun ? rawTahun.trim() : defaultTahunAjaran;
+
   const kelasFase = get(['kelas_fase', 'jenjang_kelas', 'kelas', 'fase']) || 'Semua Kelas / Fase';
   const masterSubjects = getActiveMasterSubjectsForKelasFase(kelasFase);
 
@@ -711,6 +734,7 @@ function normalizeParsedRow(
   const ambangRaw = Number(get(['ambang_kktp', 'kktp', 'ambang']) || 60);
 
   return {
+    tahun_ajaran: tahunAjaran,
     jenis_inklusi: normalizeJenisInklusiLabel(
       get(['jenis_inklusi', 'kebutuhan_khusus', 'jenis_pdbk']) || 'Tunagrahita (Hambatan intelektual)'
     ),
@@ -729,7 +753,8 @@ function normalizeParsedRow(
 
 export async function parseInklusiExcelFile(
   file: File,
-  updatedBy = 'Impor Excel'
+  updatedBy = 'Impor Excel',
+  defaultTahunAjaran = '2026/2027'
 ): Promise<Array<Omit<InklusiCpTpItem, 'id' | 'npsn' | 'updatedAt'>>> {
   const buf = await file.arrayBuffer();
   const wb = XLSX.read(buf, { type: 'array' });
@@ -738,7 +763,7 @@ export async function parseInklusiExcelFile(
   const rows = XLSX.utils.sheet_to_json<Record<string, any>>(wb.Sheets[firstSheet], { defval: '' });
   const parsed: Array<Omit<InklusiCpTpItem, 'id' | 'npsn' | 'updatedAt'>> = [];
   rows.forEach((r) => {
-    const item = normalizeParsedRow(r, updatedBy);
+    const item = normalizeParsedRow(r, updatedBy, defaultTahunAjaran);
     if (item) parsed.push(item);
   });
   return parsed;
@@ -746,7 +771,8 @@ export async function parseInklusiExcelFile(
 
 export async function parseInklusiWordFile(
   file: File,
-  updatedBy = 'Impor Word'
+  updatedBy = 'Impor Word',
+  defaultTahunAjaran = '2026/2027'
 ): Promise<Array<Omit<InklusiCpTpItem, 'id' | 'npsn' | 'updatedAt'>>> {
   const buf = await file.arrayBuffer();
   const { value: html } = await mammoth.convertToHtml({ arrayBuffer: buf });
@@ -768,7 +794,7 @@ export async function parseInklusiWordFile(
       headers.forEach((h, i) => {
         if (h) rowObj[h] = cells[i] || '';
       });
-      const item = normalizeParsedRow(rowObj, updatedBy);
+      const item = normalizeParsedRow(rowObj, updatedBy, defaultTahunAjaran);
       if (item) results.push(item);
     });
   });
@@ -786,7 +812,7 @@ export async function parseInklusiWordFile(
           if (k && v) rowObj[k] = v;
         }
       });
-      const item = normalizeParsedRow(rowObj, updatedBy);
+      const item = normalizeParsedRow(rowObj, updatedBy, defaultTahunAjaran);
       if (item) results.push(item);
     });
   }
@@ -801,6 +827,7 @@ export function resolveAdaptiveCurriculumForStudent(params: {
   semester: string;
   inklusiItems: InklusiCpTpItem[];
   inclusionKktpMap?: InclusionKktpMap;
+  academicYear?: string;
 }): {
   isInklusi: boolean;
   jenisInklusi: string;
@@ -810,7 +837,7 @@ export function resolveAdaptiveCurriculumForStudent(params: {
   ambangKktp: number;
   matchedItems: InklusiCpTpItem[];
 } {
-  const { student, subject, className, semester, inklusiItems, inclusionKktpMap } = params;
+  const { student, subject, className, semester, inklusiItems, inclusionKktpMap, academicYear } = params;
   const defaultTps =
     subject?.tujuanPembelajaran && subject.tujuanPembelajaran.length > 0
       ? subject.tujuanPembelajaran
@@ -861,7 +888,13 @@ export function resolveAdaptiveCurriculumForStudent(params: {
     : '';
   const semNum = semester.toLowerCase().includes('2') ? '2' : '1';
 
-  const matchesSubjectAndTerm = (item: InklusiCpTpItem) => {
+  const matchesSubjectAndTerm = (item: InklusiCpTpItem, strictYear = false) => {
+    if (strictYear && academicYear) {
+      const itYear = String(item.tahun_ajaran || '').trim();
+      if (itYear && itYear !== 'Semua' && itYear !== academicYear.trim()) {
+        return false;
+      }
+    }
     const mapelOk =
       !subjectNameLower ||
       areSubjectsEquivalent(
@@ -880,15 +913,24 @@ export function resolveAdaptiveCurriculumForStudent(params: {
     return mapelOk && kelasOk && semOk;
   };
 
-  // 1. Cek PPI individual berdasarkan NISN
-  const ppiMatches = student.nisn
+  // 1. Cek PPI individual berdasarkan NISN (prioritaskan tahun ajaran aktif)
+  let ppiMatches = student.nisn
     ? inklusiItems.filter(
         (item) =>
           item.nisn_siswa &&
           item.nisn_siswa.trim() === student.nisn.trim() &&
-          matchesSubjectAndTerm(item)
+          matchesSubjectAndTerm(item, true)
       )
     : [];
+
+  if (ppiMatches.length === 0 && student.nisn) {
+    ppiMatches = inklusiItems.filter(
+      (item) =>
+        item.nisn_siswa &&
+        item.nisn_siswa.trim() === student.nisn.trim() &&
+        matchesSubjectAndTerm(item, false)
+    );
+  }
 
   if (ppiMatches.length > 0) {
     return {
@@ -902,15 +944,26 @@ export function resolveAdaptiveCurriculumForStudent(params: {
     };
   }
 
-  // 2. Cek berdasarkan Jenis Inklusi
-  const typeMatches = inklusiItems.filter((item) => {
+  // 2. Cek berdasarkan Jenis Inklusi (prioritaskan tahun ajaran aktif)
+  let typeMatches = inklusiItems.filter((item) => {
     const itemJenis = item.jenis_inklusi.toLowerCase();
     const jenisOk =
       itemJenis === jenisFull.toLowerCase() ||
       (jenisShort && itemJenis.includes(jenisShort)) ||
       itemJenis.includes('semua');
-    return jenisOk && !item.nisn_siswa?.trim() && matchesSubjectAndTerm(item);
+    return jenisOk && !item.nisn_siswa?.trim() && matchesSubjectAndTerm(item, true);
   });
+
+  if (typeMatches.length === 0) {
+    typeMatches = inklusiItems.filter((item) => {
+      const itemJenis = item.jenis_inklusi.toLowerCase();
+      const jenisOk =
+        itemJenis === jenisFull.toLowerCase() ||
+        (jenisShort && itemJenis.includes(jenisShort)) ||
+        itemJenis.includes('semua');
+      return jenisOk && !item.nisn_siswa?.trim() && matchesSubjectAndTerm(item, false);
+    });
+  }
 
   if (typeMatches.length > 0) {
     return {

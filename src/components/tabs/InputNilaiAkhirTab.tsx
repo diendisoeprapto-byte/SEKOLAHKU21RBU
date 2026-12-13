@@ -312,6 +312,7 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
         semester: selectedSemester,
         inklusiItems: effectiveInklusiItems,
         inclusionKktpMap,
+        academicYear: selectedYear,
       });
       return {
         student: st,
