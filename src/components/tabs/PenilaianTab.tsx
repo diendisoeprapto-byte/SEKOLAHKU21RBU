@@ -40,9 +40,11 @@ import { deleteSingleCbtResultFromFirestore } from '../../utils/cbtResultFiresto
 import {
   fetchAssessmentFromFirestore,
   mergeAssessmentData,
+  saveAssessmentCountToBundle,
   saveAssessmentToFirestore,
   subscribeToAssessmentDoc,
 } from '../../utils/assessmentFirestore';
+import { saveAssessmentCountsMapToCloud } from '../../utils/akademikMetaFirestore';
 import {
   extractSubjectReligion,
   isReligionSubject,
@@ -184,11 +186,13 @@ export const PenilaianTab: React.FC<Props> = ({
       setAsCountState(getAssessmentCount(assessmentKey));
     };
     window.addEventListener('sekolahku-cloud-sync-updated', handleCloudSync);
+    window.addEventListener('sekolahku-akademik-meta-updated', handleCloudSync);
 
     return () => {
       active = false;
       unsubDoc();
       window.removeEventListener('sekolahku-cloud-sync-updated', handleCloudSync);
+      window.removeEventListener('sekolahku-akademik-meta-updated', handleCloudSync);
       if (dirtyAssessmentKeyRef.current === assessmentKey) {
         flushPendingGradeEdit(assessmentKey, gradesRef.current);
       }
@@ -200,6 +204,8 @@ export const PenilaianTab: React.FC<Props> = ({
     const nextCount = asCount + 1;
     setAsCountState(nextCount);
     setAssessmentCount(assessmentKey, nextCount);
+    void saveAssessmentCountToBundle(assessmentKey, nextCount);
+    void saveAssessmentCountsMapToCloud(assessmentKey, nextCount);
     showToast(`Asesmen Sumatif (AS${nextCount}) berhasil ditambahkan!`, 'success');
   };
 
@@ -212,6 +218,8 @@ export const PenilaianTab: React.FC<Props> = ({
     const nextCount = asCount - 1;
     setAsCountState(nextCount);
     setAssessmentCount(assessmentKey, nextCount);
+    void saveAssessmentCountToBundle(assessmentKey, nextCount);
+    void saveAssessmentCountsMapToCloud(assessmentKey, nextCount);
     showToast(`Asesmen Sumatif dikurangi menjadi ${nextCount} asesmen`, 'success');
   };
 

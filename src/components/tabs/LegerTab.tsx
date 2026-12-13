@@ -4,7 +4,14 @@ import { Subject, Student, SchoolProfile } from '../../types';
 import { exportLegerToXLSX } from '../../utils/excel';
 import { getStoredAssessments, getAssessmentCount } from '../../utils/storage';
 import { calculateClassStudentRankings } from '../../utils/rankingHelper';
-import { loadAllFinalGradesForClassFromCloud } from '../../utils/finalGradeFirestore';
+import {
+  loadAllFinalGradesForClassFromCloud,
+  subscribeToFinalGradeBundle,
+} from '../../utils/finalGradeFirestore';
+import {
+  loadAllAssessmentsForClassFromCloud,
+  subscribeToClassAssessmentsBundle,
+} from '../../utils/assessmentFirestore';
 
 interface Props {
   profile: SchoolProfile;
@@ -31,16 +38,50 @@ export const LegerTab: React.FC<Props> = ({
 
   useEffect(() => {
     let active = true;
-    void loadAllFinalGradesForClassFromCloud(
-      activeYear,
-      activeSemester,
-      activeClass,
-      profile.npsn
-    ).then(() => {
+    const bump = () => {
       if (active) setFinalGradeSyncTick((t) => t + 1);
+    };
+
+    void Promise.all([
+      loadAllFinalGradesForClassFromCloud(
+        activeYear,
+        activeSemester,
+        activeClass,
+        profile.npsn
+      ),
+      loadAllAssessmentsForClassFromCloud(
+        activeYear,
+        activeSemester,
+        activeClass,
+        profile.npsn
+      ),
+    ]).then(bump);
+
+    const unsubGrades = subscribeToFinalGradeBundle({
+      academicYear: activeYear,
+      semester: activeSemester,
+      className: activeClass,
+      npsn: profile.npsn,
+      onUpdate: bump,
     });
+
+    const unsubAssessments = subscribeToClassAssessmentsBundle({
+      academicYear: activeYear,
+      semester: activeSemester,
+      className: activeClass,
+      npsn: profile.npsn,
+      onUpdate: bump,
+    });
+
+    window.addEventListener('sekolahku-cloud-sync-updated', bump);
+    window.addEventListener('sekolahku-akademik-meta-updated', bump);
+
     return () => {
       active = false;
+      unsubGrades();
+      unsubAssessments();
+      window.removeEventListener('sekolahku-cloud-sync-updated', bump);
+      window.removeEventListener('sekolahku-akademik-meta-updated', bump);
     };
   }, [activeYear, activeSemester, activeClass, profile.npsn]);
 

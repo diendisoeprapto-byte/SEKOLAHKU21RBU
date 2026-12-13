@@ -6,6 +6,10 @@ interface Props {
   initialAmbang?: number;
   subjectLabel?: string;
   onApplyAmbang?: (newAmbang: number) => void;
+  applyButtonLabel?: string;
+  onApplyAllSubjects?: (newAmbang: number) => void;
+  applyAllButtonLabel?: string;
+  variant?: 'reguler' | 'inklusi';
   readOnly?: boolean;
   compact?: boolean;
 }
@@ -14,12 +18,17 @@ export const KKTPIntervalSimulator: React.FC<Props> = ({
   initialAmbang = 76,
   subjectLabel,
   onApplyAmbang,
+  applyButtonLabel,
+  onApplyAllSubjects,
+  applyAllButtonLabel,
+  variant = 'reguler',
   readOnly = false,
   compact = false,
 }) => {
+  const isInklusiVariant = variant === 'inklusi';
   const [sliderAmbang, setSliderAmbang] = useState<number>(() => clampKktpAmbang(initialAmbang));
   const [debouncedAmbang, setDebouncedAmbang] = useState<number>(() => clampKktpAmbang(initialAmbang));
-  const [testScore, setTestScore] = useState<number>(84);
+  const [testScore, setTestScore] = useState<number>(() => (isInklusiVariant ? 75 : 84));
 
   useEffect(() => {
     const clamped = clampKktpAmbang(initialAmbang);
@@ -47,19 +56,32 @@ export const KKTPIntervalSimulator: React.FC<Props> = ({
 
   return (
     <div
-      className={`rounded-3xl border border-amber-200 bg-gradient-to-br from-amber-50/70 via-white to-emerald-50/40 shadow-xs ${
-        compact ? 'p-4 space-y-3' : 'p-5 sm:p-6 space-y-4'
-      }`}
+      className={`rounded-3xl border shadow-xs ${
+        isInklusiVariant
+          ? 'border-teal-200 bg-gradient-to-br from-teal-50/70 via-white to-amber-50/50'
+          : 'border-amber-200 bg-gradient-to-br from-amber-50/70 via-white to-emerald-50/40'
+      } ${compact ? 'p-4 space-y-3' : 'p-5 sm:p-6 space-y-4'}`}
     >
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-amber-200/70 pb-3">
+      <div
+        className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b pb-3 ${
+          isInklusiVariant ? 'border-teal-200/70' : 'border-amber-200/70'
+        }`}
+      >
         <div>
-          <span className="text-[11px] font-bold uppercase tracking-wide text-amber-800">
-            Simulator Interval KKTP • Geser Ambang, Lihat Kategorinya
+          <span
+            className={`text-[11px] font-bold uppercase tracking-wide ${
+              isInklusiVariant ? 'text-teal-800' : 'text-amber-800'
+            }`}
+          >
+            {isInklusiVariant
+              ? 'Simulator KKTP Inklusi / PDBK • Terhubung ke Nilai & e-Rapor'
+              : 'Simulator Interval KKTP • Geser Ambang, Lihat Kategorinya'}
           </span>
           <h3 className="font-display font-black text-base text-slate-900 flex items-center gap-2 mt-0.5">
-            <Sliders className="w-4 h-4 text-amber-600" />
+            <Sliders className={`w-4 h-4 ${isInklusiVariant ? 'text-teal-600' : 'text-amber-600'}`} />
             <span>
-              Kalkulator Interval Ketuntasan {subjectLabel ? `(${subjectLabel})` : 'Kurikulum Merdeka'}
+              {isInklusiVariant ? 'Kalkulator KKTP Inklusi' : 'Kalkulator Interval Ketuntasan'}{' '}
+              {subjectLabel ? `(${subjectLabel})` : 'Kurikulum Merdeka'}
             </span>
           </h3>
           <p className="text-xs text-slate-600 mt-0.5">
@@ -68,8 +90,14 @@ export const KKTPIntervalSimulator: React.FC<Props> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          <div className="px-3.5 py-2 rounded-2xl bg-white border border-amber-300 shadow-2xs flex items-center gap-2">
-            <span className="text-[11px] font-bold text-slate-600">Ambang KKTP:</span>
+          <div
+            className={`px-3.5 py-2 rounded-2xl bg-white border shadow-2xs flex items-center gap-2 ${
+              isInklusiVariant ? 'border-teal-300' : 'border-amber-300'
+            }`}
+          >
+            <span className="text-[11px] font-bold text-slate-600">
+              {isInklusiVariant ? 'Ambang Inklusi:' : 'Ambang KKTP:'}
+            </span>
             <input
               type="number"
               min={40}
@@ -77,7 +105,11 @@ export const KKTPIntervalSimulator: React.FC<Props> = ({
               disabled={readOnly}
               value={sliderAmbang}
               onChange={(e) => setSliderAmbang(clampKktpAmbang(Number(e.target.value)))}
-              className="w-16 text-center px-2 py-1 rounded-lg border border-amber-300 font-mono font-black text-sm text-amber-900 bg-amber-50/60 outline-none"
+              className={`w-16 text-center px-2 py-1 rounded-lg border font-mono font-black text-sm outline-none ${
+                isInklusiVariant
+                  ? 'border-teal-300 text-teal-900 bg-teal-50/60'
+                  : 'border-amber-300 text-amber-900 bg-amber-50/60'
+              }`}
             />
           </div>
 
@@ -85,9 +117,23 @@ export const KKTPIntervalSimulator: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => onApplyAmbang(sliderAmbang)}
-              className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-display font-black text-xs cursor-pointer shadow-xs transition"
+              className={`px-4 py-2 rounded-xl text-white font-display font-black text-xs cursor-pointer shadow-xs transition ${
+                isInklusiVariant
+                  ? 'bg-teal-600 hover:bg-teal-700'
+                  : 'bg-amber-600 hover:bg-amber-700'
+              }`}
             >
-              Terapkan ke Mapel Ini
+              {applyButtonLabel || 'Terapkan ke Mapel Ini'}
+            </button>
+          )}
+
+          {onApplyAllSubjects && !readOnly && (
+            <button
+              type="button"
+              onClick={() => onApplyAllSubjects(sliderAmbang)}
+              className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 text-white font-display font-black text-xs cursor-pointer shadow-xs transition"
+            >
+              {applyAllButtonLabel || 'Terapkan ke Semua Mapel'}
             </button>
           )}
         </div>

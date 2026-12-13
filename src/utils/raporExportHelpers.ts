@@ -14,7 +14,7 @@ import {
 } from './kokurikulerStorage';
 import { formatNipLabel, formatSignatureNipLabel, formatWaliKelasLabel, resolveWaliKelas } from './teacherSync';
 import { isSemesterOneLabel } from './semesterUtils';
-import { computeKktpIntervals } from './kktpInterval';
+import { classifyKktpScore, computeKktpIntervals } from './kktpInterval';
 import {
   getPdfImageFormat,
   loadImageDataUrlForPdf,
@@ -50,6 +50,7 @@ export interface StudentRaporSubjectRow {
   cap: string;
   source: 'final_grade' | 'regular' | 'none';
   isAdaptiveInklusi?: boolean;
+  hasAdaptiveCpTp?: boolean;
   ambangKktp?: number;
 }
 
@@ -62,6 +63,7 @@ export interface StudentRaporBundleItem {
   keputusan: string;
   isInklusi: boolean;
   jenisInklusi: string;
+  kktpAmbangEffective?: number;
 }
 
 function resolvePaperFormat(paperSize: 'A4' | 'F4'): [number, number] {
@@ -737,14 +739,16 @@ export async function downloadERaporNilaiPdf(params: {
         3: { cellWidth: contentW - 69, halign: 'left' },
       },
       head: [['No', 'Muatan Pembelajaran', 'Nilai Akhir', 'Capaian Kompetensi']],
-      body: b.subjectsWithGrades.map((sub, i) => [
-        i + 1,
-        sub.isAdaptiveInklusi
-          ? `${sub.name}\n(TP Adaptif PDBK • KKTP ${sub.ambangKktp})`
-          : sub.name,
-        sub.score > 0 ? sub.score : '-',
-        sub.cap,
-      ]),
+      body: b.subjectsWithGrades.map((sub, i) => {
+        const scoreDisplay = sub.score > 0 ? sub.score : '-';
+        if (sub.isAdaptiveInklusi) {
+          const effKktp = sub.ambangKktp ?? b.kktpAmbangEffective ?? 60;
+          const pred = sub.score > 0 ? ` • ${classifyKktpScore(sub.score, effKktp).bracket.code}` : '';
+          const tag = sub.hasAdaptiveCpTp ? 'TP Adaptif PDBK' : 'Program Inklusi';
+          return [i + 1, `${sub.name}\n(${tag} • KKTP ${effKktp}${pred})`, scoreDisplay, sub.cap];
+        }
+        return [i + 1, sub.name, scoreDisplay, sub.cap];
+      }),
       willDrawPage: () => {
         ensureCurrentPageWatermark();
       },
@@ -771,27 +775,58 @@ export async function downloadERaporNilaiPdf(params: {
       }
     };
 
-    // 5. STRIP REFERENSI INTERVAL KKTP
-    const kktpText = kktpLegend.brackets
+    // 5. STRIP REFERENSI INTERVAL KKTP (Menyesuaikan KKTP Inklusi jika siswa inklusi)
+    const studentKktpLegend = b.isInklusi
+      ? computeKktpIntervals(b.kktpAmbangEffective ?? kktpLegend.ambang)
+      : kktpLegend;
+    const kktpText = studentKktpLegend.brackets
       .map((br) => `${br.code}: ${br.min}–${br.max}`)
       .join('   |   ');
-    const kktpStripH = 7.5;
+    const customSubjectDiffs = b.isInklusi
+      ? b.subjectsWithGrades
+          .filter(
+            (sub) =>
+              typeof sub.ambangKktp === 'number' && sub.ambangKktp !== studentKktpLegend.ambang
+          )
+          .map((sub) => `${sub.name.split(':')[0].split('(')[0].trim()} (${sub.ambangKktp})`)
+      : [];
+    const customDiffNote =
+      customSubjectDiffs.length > 0
+        ? `KKTP Khusus Mapel: ${customSubjectDiffs.join(', ')}`
+        : '';
+    const customDiffLines = customDiffNote
+      ? docPdf.splitTextToSize(customDiffNote, contentW - 5)
+      : [];
+    const kktpStripH = 7.5 + (customDiffLines.length > 0 ? customDiffLines.length * 3.2 + 1 : 0);
     ensureSpace(kktpStripH + 2.5);
 
-    docPdf.setFillColor(248, 250, 252);
-    docPdf.setDrawColor(148, 163, 184);
+    if (b.isInklusi) {
+      docPdf.setFillColor(240, 253, 250);
+      docPdf.setDrawColor(20, 184, 166);
+    } else {
+      docPdf.setFillColor(248, 250, 252);
+      docPdf.setDrawColor(148, 163, 184);
+    }
     docPdf.setLineWidth(0.25);
     docPdf.roundedRect(marginX, y, contentW, kktpStripH, 1.2, 1.2, 'FD');
     docPdf.setFont('helvetica', 'bold');
-    docPdf.setFontSize(7.2);
-    docPdf.setTextColor(51, 65, 85);
+    docPdf.setFontSize(7.1);
+    docPdf.setTextColor(b.isInklusi ? 17 : 51, b.isInklusi ? 94 : 65, b.isInklusi ? 89 : 85);
     docPdf.text(
-      `Acuan Interval KKTP (Ambang ${kktpLegend.ambang}, i=${kktpLegend.intervalLabel}):`,
+      b.isInklusi
+        ? `Interval KKTP Inklusi (Ambang ${studentKktpLegend.ambang}, i=${studentKktpLegend.intervalLabel}):`
+        : `Acuan Interval KKTP (Ambang ${studentKktpLegend.ambang}, i=${studentKktpLegend.intervalLabel}):`,
       marginX + 2.5,
       y + 4.8
     );
     docPdf.setTextColor(15, 23, 42);
     docPdf.text(kktpText, pageW - marginX - 2.5, y + 4.8, { align: 'right' });
+    if (customDiffLines.length > 0) {
+      docPdf.setFont('helvetica', 'normal');
+      docPdf.setFontSize(6.6);
+      docPdf.setTextColor(17, 94, 89);
+      docPdf.text(customDiffLines, marginX + 2.5, y + 8.3);
+    }
     y += kktpStripH + 3;
 
     // 6. KOTAK HASIL KOKURIKULER (MAKSIMAL 3 DIMENSI PROFIL LULUSAN — ANTI TERPOTONG)

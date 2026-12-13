@@ -6,7 +6,15 @@ import {
   saveStoredReportNotesForTerm,
 } from '../../utils/storage';
 import { calculateClassStudentRankings } from '../../utils/rankingHelper';
-import { pushAllDataToCloud } from '../../utils/cloudSync';
+import { saveReportNotesForTermToCloud } from '../../utils/akademikMetaFirestore';
+import {
+  loadAllFinalGradesForClassFromCloud,
+  subscribeToFinalGradeBundle,
+} from '../../utils/finalGradeFirestore';
+import {
+  loadAllAssessmentsForClassFromCloud,
+  subscribeToClassAssessmentsBundle,
+} from '../../utils/assessmentFirestore';
 
 interface Props {
   students: Student[];
@@ -71,10 +79,49 @@ export const CatatanWaliTab: React.FC<Props> = ({
   const [reportNotes, setReportNotes] = useState<Record<string, StudentReportNotes>>(() =>
     getStoredReportNotesForTerm(activeYear, activeSemester)
   );
+  const [gradeSyncTick, setGradeSyncTick] = useState(0);
 
   useEffect(() => {
     setReportNotes(getStoredReportNotesForTerm(activeYear, activeSemester));
-  }, [activeYear, activeSemester]);
+
+    let active = true;
+    const refreshNotes = () => {
+      if (!active) return;
+      setReportNotes(getStoredReportNotesForTerm(activeYear, activeSemester));
+      setGradeSyncTick((t) => t + 1);
+    };
+    const refreshGrades = () => {
+      if (active) setGradeSyncTick((t) => t + 1);
+    };
+
+    void Promise.all([
+      loadAllFinalGradesForClassFromCloud(activeYear, activeSemester, activeClass),
+      loadAllAssessmentsForClassFromCloud(activeYear, activeSemester, activeClass),
+    ]).then(refreshGrades);
+
+    const unsubGrades = subscribeToFinalGradeBundle({
+      academicYear: activeYear,
+      semester: activeSemester,
+      className: activeClass,
+      onUpdate: refreshGrades,
+    });
+    const unsubAssessments = subscribeToClassAssessmentsBundle({
+      academicYear: activeYear,
+      semester: activeSemester,
+      className: activeClass,
+      onUpdate: refreshGrades,
+    });
+
+    window.addEventListener('sekolahku-akademik-meta-updated', refreshNotes);
+    window.addEventListener('sekolahku-cloud-sync-updated', refreshNotes);
+    return () => {
+      active = false;
+      unsubGrades();
+      unsubAssessments();
+      window.removeEventListener('sekolahku-akademik-meta-updated', refreshNotes);
+      window.removeEventListener('sekolahku-cloud-sync-updated', refreshNotes);
+    };
+  }, [activeYear, activeSemester, activeClass]);
 
   const filteredStudents = useMemo(() => {
     return students.filter((s) => s.kelas === activeClass);
@@ -89,7 +136,7 @@ export const CatatanWaliTab: React.FC<Props> = ({
       activeYear,
       activeSemester
     );
-  }, [students, subjects, activeClass, activeYear, activeSemester]);
+  }, [students, subjects, activeClass, activeYear, activeSemester, gradeSyncTick]);
 
   const studentRankMap = useMemo(() => {
     const map: Record<string, { rank: number; total: number }> = {};
@@ -120,7 +167,7 @@ export const CatatanWaliTab: React.FC<Props> = ({
 
   const handleSave = () => {
     saveStoredReportNotesForTerm(activeYear, activeSemester, reportNotes);
-    pushAllDataToCloud({ reportNotes });
+    void saveReportNotesForTermToCloud(activeYear, activeSemester, reportNotes);
     showToast(`Catatan Wali Kelas & Keputusan (${activeSemester} ${activeYear}) berhasil disimpan!`, 'success');
   };
 
@@ -173,7 +220,7 @@ export const CatatanWaliTab: React.FC<Props> = ({
     });
     setReportNotes(updated);
     saveStoredReportNotesForTerm(activeYear, activeSemester, updated);
-    pushAllDataToCloud({ reportNotes: updated });
+    void saveReportNotesForTermToCloud(activeYear, activeSemester, updated);
     showToast(`Berhasil! Catatan wali kelas untuk seluruh ${count} siswa berhasil di-generate otomatis sesuai peringkat.`, 'success');
   };
 
@@ -204,7 +251,7 @@ export const CatatanWaliTab: React.FC<Props> = ({
     });
     setReportNotes(updated);
     saveStoredReportNotesForTerm(activeYear, activeSemester, updated);
-    pushAllDataToCloud({ reportNotes: updated });
+    void saveReportNotesForTermToCloud(activeYear, activeSemester, updated);
     showToast(`Berhasil! Seluruh ${count} siswa otomatis diset naik kelas / lulus sesuai jenjang kelas masing-masing.`, 'success');
   };
 

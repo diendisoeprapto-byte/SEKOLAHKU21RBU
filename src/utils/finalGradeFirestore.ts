@@ -6,8 +6,10 @@ import {
   serverTimestamp,
   collection,
   getDocs,
-  deleteDoc,
   deleteField,
+  query,
+  where,
+  limit,
 } from 'firebase/firestore';
 import {
   db,
@@ -20,7 +22,7 @@ import {
 } from './firebase';
 import { getActiveSchoolNpsn } from './examAnswerKeyFirestore';
 import { Subject } from '../types';
-import { getStoredAssessments, getAssessmentCount } from './storage';
+import { getStoredAssessments, getAssessmentCount, runWithoutStorageSync } from './storage';
 import {
   IMMUTABLE_LOCAL_KEYS,
   isEmptyCorePayload,
@@ -61,6 +63,9 @@ const sanitizeFieldSegment = (raw: string): string =>
     .trim()
     .replace(/[^a-zA-Z0-9_-]+/g, '_')
     .replace(/^_+|_+$/g, '') || 'default';
+
+const makeClearedSubjectKey = (subjectId: string, academicYear: string): string =>
+  `${sanitizeFieldSegment(subjectId)}__${sanitizeFieldSegment(academicYear)}`;
 
 export const getFinalGradeDocId = (
   academicYear: string,
@@ -109,6 +114,55 @@ export async function loadBundledCpTpFromCloud(
   return null;
 }
 
+function applyClearedSubjectsTombstones(
+  bundleData: any,
+  filter: {
+    academicYear: string;
+    semester: string;
+    className: string;
+    subjectId?: string;
+  },
+  target: Record<string, FinalGradeItem>,
+  localAll: Record<string, FinalGradeItem>
+): boolean {
+  if (!bundleData || typeof bundleData !== 'object') return false;
+  const clearedMap = bundleData.clearedSubjects;
+  if (!clearedMap || typeof clearedMap !== 'object') return false;
+
+  let removedAny = false;
+  const checkCleared = (item: FinalGradeItem | undefined): boolean => {
+    if (!item) return false;
+    if (
+      item.academicYear !== filter.academicYear ||
+      item.semester !== filter.semester ||
+      item.className !== filter.className
+    ) {
+      return false;
+    }
+    if (filter.subjectId && item.subjectId !== filter.subjectId) return false;
+    const key = makeClearedSubjectKey(item.subjectId, item.academicYear);
+    const clearedTs = Number(clearedMap[key] || 0);
+    if (!clearedTs) return false;
+    const itemTs = Date.parse(String(item.updatedAt || '')) || 0;
+    return itemTs <= clearedTs;
+  };
+
+  Object.keys(target).forEach((k) => {
+    if (checkCleared(target[k])) {
+      delete target[k];
+      removedAny = true;
+    }
+  });
+  Object.keys(localAll).forEach((k) => {
+    if (checkCleared(localAll[k])) {
+      delete localAll[k];
+      removedAny = true;
+    }
+  });
+
+  return removedAny;
+}
+
 function extractBundledGradesIntoMap(
   bundleData: any,
   filter: {
@@ -121,10 +175,15 @@ function extractBundledGradesIntoMap(
   localAll: Record<string, FinalGradeItem>
 ): boolean {
   if (!bundleData || typeof bundleData !== 'object') return false;
+  const clearedMap =
+    bundleData.clearedSubjects && typeof bundleData.clearedSubjects === 'object'
+      ? bundleData.clearedSubjects
+      : {};
   const gradesRoot = bundleData.grades;
-  if (!gradesRoot || typeof gradesRoot !== 'object') return false;
 
-  let changed = false;
+  let changed = applyClearedSubjectsTombstones(bundleData, filter, target, localAll);
+  if (!gradesRoot || typeof gradesRoot !== 'object') return changed;
+
   Object.values(gradesRoot).forEach((subjectBucket: any) => {
     if (!subjectBucket || typeof subjectBucket !== 'object') return;
     Object.values(subjectBucket).forEach((rawItem: any) => {
@@ -136,6 +195,13 @@ function extractBundledGradesIntoMap(
         item.className === filter.className &&
         (!filter.subjectId || item.subjectId === filter.subjectId)
       ) {
+        const clearedTs = Number(
+          clearedMap[makeClearedSubjectKey(item.subjectId, item.academicYear)] || 0
+        );
+        const itemTs = Date.parse(String(item.updatedAt || '')) || 0;
+        if (clearedTs && itemTs <= clearedTs) {
+          return;
+        }
         const docId =
           item.id ||
           getFinalGradeDocId(
@@ -158,6 +224,62 @@ function extractBundledGradesIntoMap(
   return changed;
 }
 
+function buildBundledNestedPayload(items: FinalGradeItem[]): Record<string, any> {
+  const first = items[0];
+  const bundleDocId = getFinalGradeBundleDocId(first.className, first.semester);
+  const gradesTree: Record<string, Record<string, FinalGradeItem>> = {};
+  const clearTombstones: Record<string, any> = {};
+
+  items.forEach((item) => {
+    const subKey = sanitizeFieldSegment(item.subjectId);
+    const yearKey = sanitizeFieldSegment(item.academicYear);
+    const stuKey = sanitizeFieldSegment(item.studentId);
+    const entryKey = `${yearKey}__${stuKey}`;
+    if (!gradesTree[subKey]) gradesTree[subKey] = {};
+    gradesTree[subKey][entryKey] = {
+      ...item,
+      updatedAt: item.updatedAt || new Date().toISOString(),
+    };
+    clearTombstones[makeClearedSubjectKey(item.subjectId, item.academicYear)] = deleteField();
+  });
+
+  return {
+    id: bundleDocId,
+    className: first.className,
+    semester: first.semester,
+    updatedAt: new Date().toISOString(),
+    serverTime: serverTimestamp(),
+    grades: gradesTree,
+    clearedSubjects: clearTombstones,
+  };
+}
+
+function buildOutboxSafeBundledPayload(items: FinalGradeItem[]): Record<string, any> {
+  const first = items[0];
+  const bundleDocId = getFinalGradeBundleDocId(first.className, first.semester);
+  const gradesTree: Record<string, Record<string, FinalGradeItem>> = {};
+
+  items.forEach((item) => {
+    const subKey = sanitizeFieldSegment(item.subjectId);
+    const yearKey = sanitizeFieldSegment(item.academicYear);
+    const stuKey = sanitizeFieldSegment(item.studentId);
+    const entryKey = `${yearKey}__${stuKey}`;
+    if (!gradesTree[subKey]) gradesTree[subKey] = {};
+    gradesTree[subKey][entryKey] = {
+      ...item,
+      updatedAt: item.updatedAt || new Date().toISOString(),
+    };
+  });
+
+  return {
+    id: bundleDocId,
+    className: first.className,
+    semester: first.semester,
+    updatedAt: new Date().toISOString(),
+    grades: gradesTree,
+  };
+}
+
 export async function loadFinalGradesFromCloud(
   academicYear: string,
   semester: string,
@@ -168,11 +290,13 @@ export async function loadFinalGradesFromCloud(
   const tenant = getActiveSchoolNpsn(npsn);
   const result: Record<string, FinalGradeItem> = {};
 
+  let localAll: Record<string, FinalGradeItem> = {};
   try {
     const rawLocal = readLocalRawWithMigration(FINAL_GRADES_LOCAL_KEY, LEGACY_FINAL_GRADES_KEYS);
     if (rawLocal) {
       const parsed = JSON.parse(rawLocal);
       if (parsed && typeof parsed === 'object') {
+        localAll = parsed;
         Object.entries(parsed).forEach(([id, item]: [string, any]) => {
           if (
             item &&
@@ -191,57 +315,60 @@ export async function loadFinalGradesFromCloud(
   }
 
   try {
+    // 1. Hemat kuota: baca 1 dokumen bundled/grades_{kelas}_{semester} saja
     const bundleDocId = getFinalGradeBundleDocId(className, semester);
-    const [snapFinal, snapGrades, snapBundle] = await Promise.all([
-      getDocs(collection(db, 'schools', tenant, 'final_grades')),
-      getDocs(collection(db, 'schools', tenant, 'grades')).catch(() => null),
-      getDoc(doc(db, 'schools', tenant, 'bundled', bundleDocId)).catch(() => null),
-    ]);
-    let localAll: Record<string, FinalGradeItem> = {};
-    try {
-      const raw = readLocalRawWithMigration(FINAL_GRADES_LOCAL_KEY, LEGACY_FINAL_GRADES_KEYS);
-      if (raw) localAll = JSON.parse(raw) || {};
-    } catch {
-      localAll = {};
-    }
+    const snapBundle = await getDoc(doc(db, 'schools', tenant, 'bundled', bundleDocId));
     let changed = false;
-    const processSnap = (snap: any) => {
-      if (!snap) return;
-      snap.forEach((d: any) => {
+
+    if (snapBundle.exists()) {
+      changed = extractBundledGradesIntoMap(
+        snapBundle.data(),
+        { academicYear, semester, className, subjectId },
+        result,
+        localAll
+      );
+    } else {
+      // 2. Migrasi terarah (1 query terbatas per kelas) hanya jika dokumen bundle belum pernah ada
+      const legacyQ = query(
+        collection(db, 'schools', tenant, 'final_grades'),
+        where('className', '==', className),
+        limit(400)
+      );
+      const legacySnap = await getDocs(legacyQ);
+      const toMigrate: FinalGradeItem[] = [];
+      legacySnap.forEach((d) => {
         const data = d.data() as FinalGradeItem;
         if (
           data &&
           data.academicYear === academicYear &&
           data.semester === semester &&
-          data.className === className &&
-          data.subjectId === subjectId
+          data.className === className
         ) {
-          const existing = result[d.id];
-          if (!existing || String(data.updatedAt || '') >= String(existing.updatedAt || '')) {
-            result[d.id] = data;
-            localAll[d.id] = data;
-            changed = true;
+          toMigrate.push({ ...data, id: d.id });
+          if (data.subjectId === subjectId) {
+            const existing = result[d.id];
+            if (!existing || String(data.updatedAt || '') >= String(existing.updatedAt || '')) {
+              result[d.id] = { ...data, id: d.id };
+              localAll[d.id] = { ...data, id: d.id };
+              changed = true;
+            }
           }
         }
       });
-    };
-    processSnap(snapGrades);
-    processSnap(snapFinal);
-    if (snapBundle && snapBundle.exists()) {
-      if (
-        extractBundledGradesIntoMap(
-          snapBundle.data(),
-          { academicYear, semester, className, subjectId },
-          result,
-          localAll
-        )
-      ) {
-        changed = true;
+      if (toMigrate.length > 0 && !isFirestoreQuotaPaused()) {
+        void setDoc(
+          doc(db, 'schools', tenant, 'bundled', bundleDocId),
+          stripUndefinedDeep(buildOutboxSafeBundledPayload(toMigrate)),
+          { merge: true }
+        ).catch(() => {});
       }
     }
+
     if (changed) {
       try {
-        localStorage.setItem(FINAL_GRADES_LOCAL_KEY, JSON.stringify(localAll));
+        runWithoutStorageSync(() => {
+          localStorage.setItem(FINAL_GRADES_LOCAL_KEY, JSON.stringify(localAll));
+        });
       } catch {
         // ignore quota
       }
@@ -286,16 +413,28 @@ export async function loadAllFinalGradesForClassFromCloud(
   }
 
   try {
+    // 1. Hemat kuota: baca 1 dokumen bundled/grades_{kelas}_{semester} saja
     const bundleDocId = getFinalGradeBundleDocId(className, semester);
-    const [snapFinal, snapGrades, snapBundle] = await Promise.all([
-      getDocs(collection(db, 'schools', tenant, 'final_grades')),
-      getDocs(collection(db, 'schools', tenant, 'grades')).catch(() => null),
-      getDoc(doc(db, 'schools', tenant, 'bundled', bundleDocId)).catch(() => null),
-    ]);
+    const snapBundle = await getDoc(doc(db, 'schools', tenant, 'bundled', bundleDocId));
     let changed = false;
-    const processSnap = (snap: any) => {
-      if (!snap) return;
-      snap.forEach((d: any) => {
+
+    if (snapBundle.exists()) {
+      changed = extractBundledGradesIntoMap(
+        snapBundle.data(),
+        { academicYear, semester, className },
+        result,
+        localAll
+      );
+    } else {
+      // 2. Migrasi terarah (1 query terbatas per kelas) hanya jika dokumen bundle belum ada
+      const legacyQ = query(
+        collection(db, 'schools', tenant, 'final_grades'),
+        where('className', '==', className),
+        limit(400)
+      );
+      const legacySnap = await getDocs(legacyQ);
+      const toMigrate: FinalGradeItem[] = [];
+      legacySnap.forEach((d) => {
         const data = d.data() as FinalGradeItem;
         if (
           data &&
@@ -303,32 +442,29 @@ export async function loadAllFinalGradesForClassFromCloud(
           data.semester === semester &&
           data.className === className
         ) {
+          toMigrate.push({ ...data, id: d.id });
           const existing = result[d.id];
           if (!existing || String(data.updatedAt || '') >= String(existing.updatedAt || '')) {
-            result[d.id] = data;
-            localAll[d.id] = data;
+            result[d.id] = { ...data, id: d.id };
+            localAll[d.id] = { ...data, id: d.id };
             changed = true;
           }
         }
       });
-    };
-    processSnap(snapGrades);
-    processSnap(snapFinal);
-    if (snapBundle && snapBundle.exists()) {
-      if (
-        extractBundledGradesIntoMap(
-          snapBundle.data(),
-          { academicYear, semester, className },
-          result,
-          localAll
-        )
-      ) {
-        changed = true;
+      if (toMigrate.length > 0 && !isFirestoreQuotaPaused()) {
+        void setDoc(
+          doc(db, 'schools', tenant, 'bundled', bundleDocId),
+          stripUndefinedDeep(buildOutboxSafeBundledPayload(toMigrate)),
+          { merge: true }
+        ).catch(() => {});
       }
     }
+
     if (changed) {
       try {
-        localStorage.setItem(FINAL_GRADES_LOCAL_KEY, JSON.stringify(localAll));
+        runWithoutStorageSync(() => {
+          localStorage.setItem(FINAL_GRADES_LOCAL_KEY, JSON.stringify(localAll));
+        });
       } catch {
         // ignore quota
       }
@@ -340,33 +476,6 @@ export async function loadAllFinalGradesForClassFromCloud(
   return result;
 }
 
-function buildBundledNestedPayload(items: FinalGradeItem[]): Record<string, any> {
-  const first = items[0];
-  const bundleDocId = getFinalGradeBundleDocId(first.className, first.semester);
-  const gradesTree: Record<string, Record<string, FinalGradeItem>> = {};
-
-  items.forEach((item) => {
-    const subKey = sanitizeFieldSegment(item.subjectId);
-    const yearKey = sanitizeFieldSegment(item.academicYear);
-    const stuKey = sanitizeFieldSegment(item.studentId);
-    const entryKey = `${yearKey}__${stuKey}`;
-    if (!gradesTree[subKey]) gradesTree[subKey] = {};
-    gradesTree[subKey][entryKey] = {
-      ...item,
-      updatedAt: item.updatedAt || new Date().toISOString(),
-    };
-  });
-
-  return {
-    id: bundleDocId,
-    className: first.className,
-    semester: first.semester,
-    updatedAt: new Date().toISOString(),
-    serverTime: serverTimestamp(),
-    grades: gradesTree,
-  };
-}
-
 export async function saveFinalGradeItem(
   item: FinalGradeItem,
   npsn?: string
@@ -375,9 +484,8 @@ export async function saveFinalGradeItem(
 }
 
 /**
- * Menyimpan daftar nilai akhir rapor sekaligus dengan Nested Field Merge pada
- * `schools/{npsn}/bundled/grades_{kelas}_{semester}` serta menjaga kompatibilitas
- * koleksi `final_grades` dan `grades`.
+ * Menyimpan daftar nilai akhir rapor sekaligus ke dokumen bundled
+ * `schools/{npsn}/bundled/grades_{kelas}_{semester}` (1 write per batch, hemat kuota).
  */
 export async function saveFinalGradesBatchWithNestedMerge(
   items: FinalGradeItem[],
@@ -404,7 +512,12 @@ export async function saveFinalGradesBatchWithNestedMerge(
       );
       parsed[docId] = stripUndefinedDeep({ ...item, id: docId });
     });
-    localStorage.setItem(FINAL_GRADES_LOCAL_KEY, JSON.stringify(parsed));
+    runWithoutStorageSync(() => {
+      localStorage.setItem(FINAL_GRADES_LOCAL_KEY, JSON.stringify(parsed));
+    });
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('sekolahku-cloud-sync-updated'));
+    }
   } catch (e) {
     console.warn('Gagal simpan lokal final grade:', e);
   }
@@ -419,25 +532,8 @@ export async function saveFinalGradesBatchWithNestedMerge(
 
   const enqueueAllToOutbox = () => {
     Object.entries(byBundleId).forEach(([bundleDocId, groupItems]) => {
-      const outboxBundle = stripUndefinedDeep(buildBundledNestedPayload(groupItems));
-      delete outboxBundle.serverTime;
+      const outboxBundle = stripUndefinedDeep(buildOutboxSafeBundledPayload(groupItems));
       enqueueOutboxWrite(['schools', tenant, 'bundled', bundleDocId], 'set', outboxBundle, true);
-    });
-    items.forEach((item) => {
-      const docId = getFinalGradeDocId(
-        item.academicYear,
-        item.semester,
-        item.className,
-        item.subjectId,
-        item.studentId
-      );
-      const payload = stripUndefinedDeep({
-        ...item,
-        id: docId,
-        updatedAt: item.updatedAt || new Date().toISOString(),
-      });
-      enqueueOutboxWrite(['schools', tenant, 'final_grades', docId], 'set', payload, true);
-      enqueueOutboxWrite(['schools', tenant, 'grades', docId], 'set', payload, true);
     });
   };
 
@@ -448,40 +544,12 @@ export async function saveFinalGradesBatchWithNestedMerge(
   }
 
   const writeTasks: Array<Promise<void>> = [];
-
   Object.entries(byBundleId).forEach(([bundleDocId, groupItems]) => {
     const bundlePayload = stripUndefinedDeep(buildBundledNestedPayload(groupItems));
     writeTasks.push(
       setDoc(
         doc(db, 'schools', tenant, 'bundled', bundleDocId),
         bundlePayload,
-        { merge: true }
-      )
-    );
-  });
-
-  items.forEach((item) => {
-    const docId = getFinalGradeDocId(
-      item.academicYear,
-      item.semester,
-      item.className,
-      item.subjectId,
-      item.studentId
-    );
-    const payload = stripUndefinedDeep({
-      ...item,
-      id: docId,
-      updatedAt: item.updatedAt || new Date().toISOString(),
-    });
-    writeTasks.push(
-      setDoc(
-        doc(db, 'schools', tenant, 'final_grades', docId),
-        { ...payload, serverTime: serverTimestamp() },
-        { merge: true }
-      ),
-      setDoc(
-        doc(db, 'schools', tenant, 'grades', docId),
-        { ...payload, serverTime: serverTimestamp() },
         { merge: true }
       )
     );
@@ -528,6 +596,8 @@ export async function clearFinalGradesForSubjectClass(
 ): Promise<void> {
   guardReadOnlyFirestore('Kosongkan Nilai Akhir Rapor');
   const tenant = getActiveSchoolNpsn(npsn);
+  const removedStudentIds: string[] = [];
+
   try {
     const rawLocal = readLocalRawWithMigration(FINAL_GRADES_LOCAL_KEY, LEGACY_FINAL_GRADES_KEYS);
     if (rawLocal) {
@@ -541,81 +611,72 @@ export async function clearFinalGradesForSubjectClass(
           item.className === className &&
           item.subjectId === subjectId
         ) {
+          if (item.studentId) removedStudentIds.push(item.studentId);
           delete parsed[k];
         }
       });
-      localStorage.setItem(FINAL_GRADES_LOCAL_KEY, JSON.stringify(parsed));
+      runWithoutStorageSync(() => {
+        localStorage.setItem(FINAL_GRADES_LOCAL_KEY, JSON.stringify(parsed));
+      });
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('sekolahku-cloud-sync-updated'));
+      }
     }
   } catch {
     // ignore
   }
 
+  const bundleDocId = getFinalGradeBundleDocId(className, semester);
+  const subKey = sanitizeFieldSegment(subjectId);
+  const yearKey = sanitizeFieldSegment(academicYear);
+  const clearedKey = makeClearedSubjectKey(subjectId, academicYear);
+  const clearedAt = Date.now();
+
   if (isFirestoreQuotaPaused()) {
+    enqueueOutboxWrite(
+      ['schools', tenant, 'bundled', bundleDocId],
+      'set',
+      {
+        clearedSubjects: { [clearedKey]: clearedAt },
+        updatedAt: new Date().toISOString(),
+      },
+      true
+    );
     return;
   }
 
   try {
-    const bundleDocId = getFinalGradeBundleDocId(className, semester);
     const bundleRef = doc(db, 'schools', tenant, 'bundled', bundleDocId);
-    const [snapFinal, snapGrades, snapBundle] = await Promise.all([
-      getDocs(collection(db, 'schools', tenant, 'final_grades')),
-      getDocs(collection(db, 'schools', tenant, 'grades')).catch(() => null),
-      getDoc(bundleRef).catch(() => null),
-    ]);
-    const batchDeletes: Array<Promise<void>> = [];
-    snapFinal.forEach((d) => {
-      const data = d.data() as FinalGradeItem;
-      if (
-        data &&
-        data.academicYear === academicYear &&
-        data.semester === semester &&
-        data.className === className &&
-        data.subjectId === subjectId
-      ) {
-        batchDeletes.push(deleteDoc(doc(db, 'schools', tenant, 'final_grades', d.id)));
-      }
-    });
-    if (snapGrades) {
-      snapGrades.forEach((d) => {
-        const data = d.data() as FinalGradeItem;
-        if (
-          data &&
-          data.academicYear === academicYear &&
-          data.semester === semester &&
-          data.className === className &&
-          data.subjectId === subjectId
-        ) {
-          batchDeletes.push(deleteDoc(doc(db, 'schools', tenant, 'grades', d.id)));
-        }
-      });
-    }
+    const snapBundle = await getDoc(bundleRef).catch(() => null);
+    const deleteMap: Record<string, any> = {};
+    const yearPrefix = `${yearKey}__`;
+
     if (snapBundle && snapBundle.exists()) {
-      const subKey = sanitizeFieldSegment(subjectId);
-      const yearPrefix = `${sanitizeFieldSegment(academicYear)}__`;
       const bucket = snapBundle.data()?.grades?.[subKey];
       if (bucket && typeof bucket === 'object') {
-        const deleteMap: Record<string, any> = {};
         Object.keys(bucket).forEach((entryKey) => {
           const entry = bucket[entryKey];
           if (entryKey.startsWith(yearPrefix) || entry?.academicYear === academicYear) {
             deleteMap[entryKey] = deleteField();
           }
         });
-        if (Object.keys(deleteMap).length > 0) {
-          batchDeletes.push(
-            setDoc(
-              bundleRef,
-              {
-                updatedAt: new Date().toISOString(),
-                grades: { [subKey]: deleteMap },
-              },
-              { merge: true }
-            )
-          );
-        }
       }
     }
-    await Promise.all(batchDeletes);
+
+    removedStudentIds.forEach((stuId) => {
+      deleteMap[`${yearPrefix}${sanitizeFieldSegment(stuId)}`] = deleteField();
+    });
+
+    await setDoc(
+      bundleRef,
+      {
+        updatedAt: new Date().toISOString(),
+        serverTime: serverTimestamp(),
+        clearedSubjects: { [clearedKey]: clearedAt },
+        ...(Object.keys(deleteMap).length > 0 ? { grades: { [subKey]: deleteMap } } : {}),
+      },
+      { merge: true }
+    );
   } catch (err) {
     if (isQuotaExhaustedError(err)) {
       markFirestoreQuotaPaused(err);
@@ -746,7 +807,20 @@ export function subscribeToFinalGradeBundle(params: {
         let localAll: Record<string, FinalGradeItem> = {};
         try {
           const raw = readLocalRawWithMigration(FINAL_GRADES_LOCAL_KEY, LEGACY_FINAL_GRADES_KEYS);
-          if (raw) localAll = JSON.parse(raw) || {};
+          if (raw) {
+            localAll = JSON.parse(raw) || {};
+            Object.entries(localAll).forEach(([id, item]: [string, any]) => {
+              if (
+                item &&
+                item.academicYear === params.academicYear &&
+                item.semester === params.semester &&
+                item.className === params.className &&
+                (!params.subjectId || item.subjectId === params.subjectId)
+              ) {
+                result[id] = item;
+              }
+            });
+          }
         } catch {
           localAll = {};
         }
@@ -763,7 +837,12 @@ export function subscribeToFinalGradeBundle(params: {
         );
         if (changed) {
           try {
-            localStorage.setItem(FINAL_GRADES_LOCAL_KEY, JSON.stringify(localAll));
+            runWithoutStorageSync(() => {
+              localStorage.setItem(FINAL_GRADES_LOCAL_KEY, JSON.stringify(localAll));
+            });
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(new Event('sekolahku-cloud-sync-updated'));
+            }
           } catch {}
           params.onUpdate(result);
         }

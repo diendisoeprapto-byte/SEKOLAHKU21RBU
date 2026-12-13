@@ -15,8 +15,8 @@ import {
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { Student } from '../../types';
-import { notifyStorageMutation } from '../../utils/storage';
-import { pushAllDataToCloud } from '../../utils/cloudSync';
+import { notifyStorageMutation, runWithoutStorageSync } from '../../utils/storage';
+import { savePenilaianEkskulForTermToCloud } from '../../utils/akademikMetaFirestore';
 import { isSemesterOneLabel } from '../../utils/semesterUtils';
 
 export interface EkskulAssessmentItem {
@@ -145,7 +145,30 @@ export const PenilaianEkskulTab: React.FC<Props> = ({
     storeRef.current = loaded;
     dirtyTermRef.current = null;
     setPenilaianStore(loaded);
+
+    const handleMetaSync = () => {
+      try {
+        const savedEkskul = localStorage.getItem('sekolahku_ekskul_list');
+        if (savedEkskul) {
+          const parsedEkskul = JSON.parse(savedEkskul);
+          if (Array.isArray(parsedEkskul) && parsedEkskul.length > 0) {
+            setEkskulList(parsedEkskul);
+          }
+        }
+      } catch {}
+      if (!dirtyTermRef.current) {
+        const latest = getStoredPenilaianEkskul(activeYear, activeSemester);
+        storeRef.current = latest;
+        setPenilaianStore(latest);
+      }
+    };
+
+    window.addEventListener('sekolahku-akademik-meta-updated', handleMetaSync);
+    window.addEventListener('sekolahku-cloud-sync-updated', handleMetaSync);
+
     return () => {
+      window.removeEventListener('sekolahku-akademik-meta-updated', handleMetaSync);
+      window.removeEventListener('sekolahku-cloud-sync-updated', handleMetaSync);
       if (autoSaveTimerRef.current !== null) {
         window.clearTimeout(autoSaveTimerRef.current);
         autoSaveTimerRef.current = null;
@@ -155,6 +178,11 @@ export const PenilaianEkskulTab: React.FC<Props> = ({
           storeRef.current,
           dirtyTermRef.current.year,
           dirtyTermRef.current.semester
+        );
+        void savePenilaianEkskulForTermToCloud(
+          dirtyTermRef.current.year,
+          dirtyTermRef.current.semester,
+          storeRef.current
         );
         dirtyTermRef.current = null;
       }
@@ -241,7 +269,10 @@ export const PenilaianEkskulTab: React.FC<Props> = ({
     }
     autoSaveTimerRef.current = window.setTimeout(() => {
       autoSaveTimerRef.current = null;
-      saveStoredPenilaianEkskul(storeRef.current, activeYear, activeSemester);
+      runWithoutStorageSync(() => {
+        saveStoredPenilaianEkskul(storeRef.current, activeYear, activeSemester);
+      });
+      void savePenilaianEkskulForTermToCloud(activeYear, activeSemester, storeRef.current);
       dirtyTermRef.current = null;
     }, 500);
   };
@@ -269,7 +300,9 @@ export const PenilaianEkskulTab: React.FC<Props> = ({
     dirtyTermRef.current = null;
     storeRef.current = newStore;
     setPenilaianStore(newStore);
-    saveStoredPenilaianEkskul(newStore, activeYear, activeSemester);
+    runWithoutStorageSync(() => {
+      saveStoredPenilaianEkskul(newStore, activeYear, activeSemester);
+    });
     const sanitizedForCloud = Object.fromEntries(
       Object.entries(newStore).map(([ekId, list]) => [
         ekId,
@@ -279,7 +312,7 @@ export const PenilaianEkskulTab: React.FC<Props> = ({
         ),
       ])
     );
-    pushAllDataToCloud({ penilaianEkskul: sanitizedForCloud });
+    void savePenilaianEkskulForTermToCloud(activeYear, activeSemester, sanitizedForCloud);
     showToast(
       `Penilaian untuk ekstrakurikuler ${activeEkskul?.nama} (${completedGrades.length} siswa) pada ${activeSemester} (${activeYear}) berhasil disimpan!`,
       'success'
@@ -301,8 +334,11 @@ export const PenilaianEkskulTab: React.FC<Props> = ({
     storeRef.current = newStore;
     dirtyTermRef.current = null;
     setPenilaianStore(newStore);
-    saveStoredPenilaianEkskul(newStore, activeYear, activeSemester);
-    showToast(`Seluruh siswa diisi ${predikat} & tersimpan! Klik 'Simpan Penilaian' untuk sinkron penuh ke cloud.`, 'success');
+    runWithoutStorageSync(() => {
+      saveStoredPenilaianEkskul(newStore, activeYear, activeSemester);
+    });
+    void savePenilaianEkskulForTermToCloud(activeYear, activeSemester, newStore);
+    showToast(`Seluruh siswa diisi ${predikat} & langsung tersinkron ke seluruh perangkat!`, 'success');
   };
 
   const handleExportExcel = () => {

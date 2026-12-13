@@ -1,5 +1,6 @@
 import {
   collection,
+  doc,
   writeBatch,
   onSnapshot,
   getDocs,
@@ -31,7 +32,6 @@ import {
   IMMUTABLE_BUNDLE_IDS,
   IMMUTABLE_LOCAL_KEYS,
   isDeletingRef,
-  hasPendingLocalChangesRef,
   isEmptyCorePayload,
   readBundledDocOnce,
   readLocalJsonWithMigration,
@@ -68,18 +68,54 @@ function buildStudentsBundleItemsMap(students: Student[]): Record<string, Studen
 
 function extractStudentsFromBundledDoc(bundleData: Record<string, any> | null | undefined): Student[] {
   if (!bundleData || typeof bundleData !== 'object') return [];
+  const deletedIds =
+    bundleData.deletedIds && typeof bundleData.deletedIds === 'object'
+      ? (bundleData.deletedIds as Record<string, number | string>)
+      : {};
+  const map = new Map<string, Student>();
+
+  const applyRecord = (raw: any) => {
+    if (!raw || typeof raw !== 'object' || (!raw.nama && !raw.id)) return;
+    const id = String(raw.id || '').trim();
+    if (!id) return;
+    const delVal = deletedIds[sanitizeBundleSegment(id)] ?? deletedIds[id];
+    const delTs = typeof delVal === 'number' ? delVal : delVal ? Date.parse(String(delVal)) : 0;
+    const itemTs = raw.updatedAt
+      ? typeof raw.updatedAt === 'number'
+        ? raw.updatedAt
+        : Date.parse(String(raw.updatedAt)) || 0
+      : 0;
+    if (delTs > 0 && itemTs <= delTs) {
+      map.delete(id);
+      return;
+    }
+    const prev = map.get(id);
+    if (!prev) {
+      map.set(id, raw as Student);
+      return;
+    }
+    const prevTs = (prev as any).updatedAt
+      ? typeof (prev as any).updatedAt === 'number'
+        ? (prev as any).updatedAt
+        : Date.parse(String((prev as any).updatedAt)) || 0
+      : 0;
+    if (itemTs >= prevTs) {
+      map.set(id, {
+        ...prev,
+        ...(raw as Student),
+        fotoUrl: (raw as Student).fotoUrl || prev.fotoUrl || '',
+      });
+    }
+  };
+
   if (Array.isArray(bundleData.list)) {
-    return bundleData.list.filter((raw: any) => raw && typeof raw === 'object' && (raw.nama || raw.id)) as Student[];
+    bundleData.list.forEach(applyRecord);
   }
   const bucket = bundleData.itemsById;
-  if (!bucket || typeof bucket !== 'object' || Array.isArray(bucket)) return [];
-  const list: Student[] = [];
-  Object.values(bucket).forEach((raw: any) => {
-    if (raw && typeof raw === 'object' && (raw.nama || raw.id)) {
-      list.push(raw as Student);
-    }
-  });
-  return list;
+  if (bucket && typeof bucket === 'object' && !Array.isArray(bucket)) {
+    Object.values(bucket).forEach(applyRecord);
+  }
+  return Array.from(map.values());
 }
 
 function mergeStudentCollections(primaryList: Student[], bundledList: Student[]): Student[] {
@@ -347,6 +383,12 @@ export async function saveSingleStudentToFirestore(
       rootField: 'itemsById',
       entryKey: studentId,
       entryValue: payload,
+      extraFields: remainingStudents
+        ? {
+            list: sortStudentsAlphabetically(remainingStudents),
+            count: remainingStudents.length,
+          }
+        : undefined,
     });
     notifyCloudSyncState('connected');
     return true;
@@ -428,6 +470,13 @@ export async function deleteStudentFromFirestore(
         npsn,
         rootField: 'itemsById',
         entryKey: studentId,
+      });
+      await safeMergeBundledField({
+        bundleId: IMMUTABLE_BUNDLE_IDS.STUDENTS,
+        npsn,
+        rootField: 'deletedIds',
+        entryKey: studentId,
+        entryValue: Date.now(),
       });
     }
 
@@ -588,19 +637,20 @@ export async function fetchStudentsFromFirestore(): Promise<Student[]> {
   const npsn = resolveTenantNpsn();
   const tenantPath = `schools/${npsn}/${STUDENTS_COLLECTION}`;
   try {
+    const bundledData = await readBundledDocOnce<Record<string, any>>(IMMUTABLE_BUNDLE_IDS.STUDENTS, npsn);
+    const bundledList = extractStudentsFromBundledDoc(bundledData);
+    if (bundledList.length > 0 || (bundledData && (Array.isArray(bundledData.list) || bundledData.itemsById))) {
+      return sortStudentsAlphabetically(bundledList);
+    }
+
     const colRef = tenantCollection(STUDENTS_COLLECTION, npsn);
-    const [snapshot, bundledData] = await Promise.all([
-      getDocs(query(colRef, limit(1000))),
-      readBundledDocOnce<Record<string, any>>(IMMUTABLE_BUNDLE_IDS.STUDENTS, npsn),
-    ]);
+    const snapshot = await getDocs(query(colRef, limit(1000)));
     const students: Student[] = [];
     snapshot.forEach((docSnap) => {
       students.push({ ...(docSnap.data() as Student), id: docSnap.id });
     });
-    const bundledList = extractStudentsFromBundledDoc(bundledData);
-
-    if (students.length > 0 || bundledList.length > 0) {
-      return mergeStudentCollections(students, bundledList);
+    if (students.length > 0) {
+      return sortStudentsAlphabetically(students);
     }
 
     // Fallback read from legacy root collection once if tenant collection is empty
@@ -622,95 +672,91 @@ export function subscribeToStudentsCollection(
   const npsn = resolveTenantNpsn();
   const tenantPath = `schools/${npsn}/${STUDENTS_COLLECTION}`;
   let migratedLegacy = false;
-  let primaryStudents: Student[] = [];
-  let bundledStudents: Student[] = [];
-  let primaryReady = false;
   let bundledReady = false;
+  let unsubFallbackCollection: (() => void) | null = null;
 
-  const emitMerged = (fromCache: boolean) => {
-    const merged = mergeStudentCollections(primaryStudents, bundledStudents);
-    if (merged.length > 0) {
-      onUpdate(merged);
-      return;
-    }
-    if (!fromCache && primaryReady) {
-      onUpdate([]);
-    }
-  };
-
-  try {
-    const unsubBundled = subscribeToBundledDoc<Record<string, any>>({
-      bundleId: IMMUTABLE_BUNDLE_IDS.STUDENTS,
-      npsn,
-      onData: (bundleData) => {
-        if (isDeletingRef.current || hasPendingLocalChangesRef.current) return;
-        bundledStudents = extractStudentsFromBundledDoc(bundleData);
-        bundledReady = true;
-        if (bundledStudents.length > 0) {
-          const sorted = sortStudentsAlphabetically(bundledStudents);
-          saveStoredStudents(sorted);
-          localStorage.setItem('sekolahku_students_seeded', 'true');
-          onUpdate(sorted);
-        } else if (bundleData && (Array.isArray(bundleData.list) || bundleData.itemsById)) {
-          saveStoredStudents([]);
-          onUpdate([]);
-        }
-      },
-    });
-
+  const startFallbackCollectionMigration = () => {
+    if (unsubFallbackCollection || migratedLegacy) return;
+    migratedLegacy = true;
     const colRef = tenantCollection(STUDENTS_COLLECTION, npsn);
     const boundedQuery = query(colRef, limit(1000));
-    const unsubCollection = onSnapshot(
+    unsubFallbackCollection = onSnapshot(
       boundedQuery,
       (snapshot) => {
-        if (isDeletingRef.current || hasPendingLocalChangesRef.current) return;
-        if (bundledReady) {
-          // Dokumen bundled adalah authoritative single source of truth; jangan resurrect siswa yang sudah dihapus
-          return;
-        }
-
+        if (isDeletingRef.current || bundledReady) return;
         const list: Student[] = [];
         snapshot.forEach((docSnap) => {
           list.push({ ...(docSnap.data() as Student), id: docSnap.id });
         });
-        primaryStudents = list;
-        primaryReady = true;
-
-        if (
-          list.length === 0 &&
-          bundledStudents.length === 0 &&
-          !migratedLegacy &&
-          !snapshot.metadata?.fromCache
-        ) {
-          migratedLegacy = true;
+        if (list.length > 0) {
+          onUpdate(sortStudentsAlphabetically(list));
+          return;
+        }
+        if (!snapshot.metadata?.fromCache) {
           void getDocs(query(collection(db, STUDENTS_COLLECTION), limit(1000)))
             .then((legacySnap) => {
               const legacyList: Student[] = [];
               legacySnap.forEach((d) => {
                 legacyList.push({ ...(d.data() as Student), id: d.id });
               });
-              if (legacyList.length > 0) {
-                primaryStudents = legacyList;
-                emitMerged(false);
-              } else {
-                emitMerged(false);
-              }
+              onUpdate(sortStudentsAlphabetically(legacyList));
             })
-            .catch(() => emitMerged(false));
-          return;
+            .catch(() => onUpdate([]));
         }
-
-        emitMerged(Boolean(snapshot.metadata?.fromCache) && !bundledReady);
       },
       (error) => {
         logFirestoreError(error, OperationType.LIST, tenantPath);
         if (onError) onError(error);
       }
     );
+  };
+
+  try {
+    const unsubBundled = onSnapshot(
+      doc(db, 'schools', npsn, 'bundled', IMMUTABLE_BUNDLE_IDS.STUDENTS),
+      (snap) => {
+        if (isDeletingRef.current) return;
+        if (!snap.exists()) {
+          if (!snap.metadata?.fromCache && !bundledReady) {
+            startFallbackCollectionMigration();
+          }
+          return;
+        }
+
+        const bundleData = snap.data() as Record<string, any>;
+        const extracted = extractStudentsFromBundledDoc(bundleData);
+        const hasExplicitContainer = Boolean(
+          bundleData && (Array.isArray(bundleData.list) || bundleData.itemsById)
+        );
+
+        if (extracted.length > 0 || hasExplicitContainer) {
+          bundledReady = true;
+          if (unsubFallbackCollection) {
+            unsubFallbackCollection();
+            unsubFallbackCollection = null;
+          }
+          const sorted = sortStudentsAlphabetically(extracted);
+          saveStoredStudents(sorted);
+          if (sorted.length > 0) {
+            localStorage.setItem('sekolahku_students_seeded', 'true');
+          }
+          onUpdate(sorted);
+        } else if (!snap.metadata?.fromCache) {
+          startFallbackCollectionMigration();
+        }
+      },
+      (error) => {
+        logFirestoreError(error, OperationType.LIST, `schools/${npsn}/bundled/students`);
+        if (onError) onError(error);
+      }
+    );
 
     return () => {
       unsubBundled();
-      unsubCollection();
+      if (unsubFallbackCollection) {
+        unsubFallbackCollection();
+        unsubFallbackCollection = null;
+      }
     };
   } catch (e) {
     logFirestoreError(e, OperationType.LIST, tenantPath);

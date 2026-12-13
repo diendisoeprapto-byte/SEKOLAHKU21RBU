@@ -45,7 +45,15 @@ import {
   resolveWaliKelas,
 } from '../../utils/teacherSync';
 import { isDateInSemester, isSemesterOneLabel } from '../../utils/semesterUtils';
-import { getEffectiveSubjectGrade, loadAllFinalGradesForClassFromCloud } from '../../utils/finalGradeFirestore';
+import {
+  getEffectiveSubjectGrade,
+  loadAllFinalGradesForClassFromCloud,
+  subscribeToFinalGradeBundle,
+} from '../../utils/finalGradeFirestore';
+import {
+  loadAllAssessmentsForClassFromCloud,
+  subscribeToClassAssessmentsBundle,
+} from '../../utils/assessmentFirestore';
 import { isEndiSoepraptoUser } from '../../utils/sarahAttachments';
 import { isUsableRealPhotoUrl } from '../../utils/faceRecognition';
 import { isReligionSubject, matchesStudentReligion, normalizeAgama } from '../../utils/religionUtils';
@@ -60,12 +68,25 @@ import {
   getPredikatLabel,
   getStoredKokurikulerConfig,
   loadKokurikulerConfigFromCloud,
+  subscribeToKokurikulerBundle,
 } from '../../utils/kokurikulerStorage';
-import { computeKktpIntervals } from '../../utils/kktpInterval';
+import { classifyKktpScore, computeKktpIntervals } from '../../utils/kktpInterval';
+import {
+  DEFAULT_INKLUSI_KKTP,
+  InclusionKktpMap,
+  KKTP_INKLUSI_UPDATED_EVENT,
+  getStoredInclusionKktpMap,
+} from '../../utils/kktpInklusiStorage';
 import KKTPIntervalSimulator from '../KKTPIntervalSimulator';
 import { syncRaporSemesterToBukuInduk } from '../../utils/bukuIndukFirestore';
 import { APP_VERSION } from '../../utils/appVersion';
-import { getStoredManualAttendanceForTerm } from './InputKetidakhadiranManualTab';
+import {
+  ManualAbsenMap,
+  getManualTermEntryKey,
+  getStoredManualAttendanceForTerm,
+  saveStoredManualAttendanceForTerm,
+} from './InputKetidakhadiranManualTab';
+import { IMMUTABLE_BUNDLE_IDS, subscribeToBundledDoc } from '../../utils/immutableStorage';
 import {
   SCHOOL_IDENTITY_DEFAULTS,
   StudentRaporBundleItem,
@@ -144,12 +165,25 @@ export const ERaporTab: React.FC<Props> = ({
   const [showSimulator, setShowSimulator] = useState(false);
   const [finalGradeSyncTick, setFinalGradeSyncTick] = useState(0);
   const [inklusiItems, setInklusiItems] = useState<InklusiCpTpItem[]>([]);
+  const [inclusionKktpMap, setInclusionKktpMap] = useState<InclusionKktpMap>(() =>
+    getStoredInclusionKktpMap()
+  );
   const [kokurikulerConfig, setKokurikulerConfig] = useState<KokurikulerTermConfig>(() =>
     getStoredKokurikulerConfig(activeYear, activeSemester, activeClass)
   );
   const [isSyncingBukuInduk, setIsSyncingBukuInduk] = useState(false);
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
   const [failedCoverPhotoIds, setFailedCoverPhotoIds] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    const syncInklusiKktp = () => setInclusionKktpMap(getStoredInclusionKktpMap());
+    window.addEventListener(KKTP_INKLUSI_UPDATED_EVENT, syncInklusiKktp);
+    window.addEventListener('storage', syncInklusiKktp);
+    return () => {
+      window.removeEventListener(KKTP_INKLUSI_UPDATED_EVENT, syncInklusiKktp);
+      window.removeEventListener('storage', syncInklusiKktp);
+    };
+  }, []);
 
   useEffect(() => {
     const syncWatermarkState = () => {
@@ -233,16 +267,58 @@ export const ERaporTab: React.FC<Props> = ({
 
   useEffect(() => {
     let active = true;
-    void loadAllFinalGradesForClassFromCloud(
-      activeYear,
-      activeSemester,
-      activeClass,
-      profile.npsn
-    ).then(() => {
+    const bump = () => {
       if (active) setFinalGradeSyncTick((t) => t + 1);
+    };
+
+    void Promise.all([
+      loadAllFinalGradesForClassFromCloud(activeYear, activeSemester, activeClass, profile.npsn),
+      loadAllAssessmentsForClassFromCloud(activeClass, activeSemester, profile.npsn),
+    ]).then(() => {
+      bump();
     });
+
+    const unsubGrades = subscribeToFinalGradeBundle({
+      academicYear: activeYear,
+      semester: activeSemester,
+      className: activeClass,
+      npsn: profile.npsn,
+      onUpdate: () => bump(),
+    });
+
+    const unsubAssessments = subscribeToClassAssessmentsBundle({
+      academicYear: activeYear,
+      semester: activeSemester,
+      className: activeClass,
+      npsn: profile.npsn,
+      onUpdate: () => bump(),
+    });
+
+    const termKey = getManualTermEntryKey(activeClass, activeYear, activeSemester);
+    const unsubAttendance = subscribeToBundledDoc<{ manualByTerm?: Record<string, ManualAbsenMap> }>({
+      bundleId: IMMUTABLE_BUNDLE_IDS.ATTENDANCE,
+      npsn: profile.npsn,
+      onData: (bundleData) => {
+        if (!active) return;
+        const cloudTermMap = bundleData?.manualByTerm?.[termKey];
+        if (cloudTermMap && typeof cloudTermMap === 'object' && !Array.isArray(cloudTermMap)) {
+          saveStoredManualAttendanceForTerm(activeClass, activeYear, activeSemester, cloudTermMap);
+          bump();
+        }
+      },
+    });
+
+    const handleSyncEvent = () => bump();
+    window.addEventListener('sekolahku-cloud-sync-updated', handleSyncEvent);
+    window.addEventListener('sekolahku-akademik-meta-updated', handleSyncEvent);
+
     return () => {
       active = false;
+      unsubGrades();
+      unsubAssessments();
+      unsubAttendance();
+      window.removeEventListener('sekolahku-cloud-sync-updated', handleSyncEvent);
+      window.removeEventListener('sekolahku-akademik-meta-updated', handleSyncEvent);
     };
   }, [activeYear, activeSemester, activeClass, profile.npsn]);
 
@@ -256,7 +332,7 @@ export const ERaporTab: React.FC<Props> = ({
     return () => unsub();
   }, [profile.npsn]);
 
-  // Load 3 Dimensi Profil Lulusan Kokurikuler dari lokal & cloud
+  // Load 3 Dimensi Profil Lulusan Kokurikuler dari lokal & cloud (realtime)
   useEffect(() => {
     let active = true;
     setKokurikulerConfig(getStoredKokurikulerConfig(activeYear, activeSemester, activeClass));
@@ -265,8 +341,18 @@ export const ERaporTab: React.FC<Props> = ({
         if (active) setKokurikulerConfig(cfg);
       }
     );
+    const unsubKokur = subscribeToKokurikulerBundle({
+      academicYear: activeYear,
+      semester: activeSemester,
+      className: activeClass,
+      npsn: profile.npsn,
+      onUpdate: (cfg) => {
+        if (active) setKokurikulerConfig(cfg);
+      },
+    });
     return () => {
       active = false;
+      unsubKokur();
     };
   }, [activeYear, activeSemester, activeClass, profile.npsn]);
 
@@ -283,7 +369,7 @@ export const ERaporTab: React.FC<Props> = ({
 
   const effectiveSubjects = useMemo(
     () => getStoredSubjectsForClass(activeClass),
-    [activeClass, subjects]
+    [activeClass, subjects, finalGradeSyncTick]
   );
 
   const student = filteredStudents.find((s) => s.id === selectedStudentId) || filteredStudents[0];
@@ -445,9 +531,11 @@ export const ERaporTab: React.FC<Props> = ({
         className: activeClass,
         semester: activeSemester,
         inklusiItems,
+        inclusionKktpMap,
       });
 
-      isAdaptiveInklusi = adaptive.isInklusi && adaptive.matchedItems.length > 0;
+      const hasAdaptiveCpTp = adaptive.isInklusi && adaptive.matchedItems.length > 0;
+      isAdaptiveInklusi = adaptive.isInklusi;
       ambangKktp = adaptive.ambangKktp;
 
       if (matched) {
@@ -465,7 +553,7 @@ export const ERaporTab: React.FC<Props> = ({
         gradeSource = eff.source;
       }
 
-      if (isAdaptiveInklusi && finalScore > 0 && !dynamicCap.includes('Adaptif')) {
+      if (hasAdaptiveCpTp && finalScore > 0 && !dynamicCap.includes('Adaptif')) {
         dynamicCap = `[Program Adaptif PDBK • KKTP ${ambangKktp}] ${dynamicCap}`;
       }
 
@@ -475,6 +563,7 @@ export const ERaporTab: React.FC<Props> = ({
         cap: dynamicCap,
         source: gradeSource,
         isAdaptiveInklusi,
+        hasAdaptiveCpTp,
         ambangKktp,
       };
     });
@@ -552,7 +641,27 @@ export const ERaporTab: React.FC<Props> = ({
       className: activeClass,
       semester: activeSemester,
       inklusiItems,
+      inclusionKktpMap,
     });
+
+    const classDefaultAmbang = effectiveSubjects[0]?.kktp || 76;
+    let kktpAmbangEffective = classDefaultAmbang;
+    if (adaptiveMeta.isInklusi) {
+      const freq = new Map<number, number>();
+      subs.forEach((s) => {
+        const val = typeof s.ambangKktp === 'number' ? s.ambangKktp : DEFAULT_INKLUSI_KKTP;
+        freq.set(val, (freq.get(val) || 0) + 1);
+      });
+      let bestVal = adaptiveMeta.ambangKktp || DEFAULT_INKLUSI_KKTP;
+      let bestCount = -1;
+      freq.forEach((cnt, val) => {
+        if (cnt > bestCount) {
+          bestCount = cnt;
+          bestVal = val;
+        }
+      });
+      kktpAmbangEffective = bestVal;
+    }
 
     const catatanWali = notes?.catatanWali
       ? notes.catatanWali
@@ -569,6 +678,7 @@ export const ERaporTab: React.FC<Props> = ({
       keputusan,
       isInklusi: adaptiveMeta.isInklusi,
       jenisInklusi: adaptiveMeta.jenisInklusi,
+      kktpAmbangEffective,
     };
   };
 
@@ -594,6 +704,7 @@ export const ERaporTab: React.FC<Props> = ({
       activeSemester,
       finalGradeSyncTick,
       inklusiItems,
+      inclusionKktpMap,
       attendanceRecords,
       notesMap,
     ]
@@ -604,7 +715,6 @@ export const ERaporTab: React.FC<Props> = ({
     ? primaryBundle.subjectsWithGrades.some((s) => s.score > 0)
     : false;
   const defaultKktpAmbang = effectiveSubjects[0]?.kktp || 76;
-  const kktpLegend = useMemo(() => computeKktpIntervals(defaultKktpAmbang), [defaultKktpAmbang]);
 
   const formattedPrintDate = new Date().toLocaleDateString('id-ID', {
     day: 'numeric',
@@ -1032,8 +1142,13 @@ export const ERaporTab: React.FC<Props> = ({
       {submenu === 'nilai' && showSimulator && (
         <div className="no-print">
           <KKTPIntervalSimulator
-            initialAmbang={defaultKktpAmbang}
-            subjectLabel={`${activeClass} • ${effectiveSubjects[0]?.name || 'Umum'}`}
+            variant={primaryBundle?.isInklusi ? 'inklusi' : 'reguler'}
+            initialAmbang={primaryBundle?.kktpAmbangEffective ?? defaultKktpAmbang}
+            subjectLabel={
+              primaryBundle?.isInklusi
+                ? `Inklusi (${primaryBundle.jenisInklusi.split('(')[0].trim()}) • ${activeClass}`
+                : `${activeClass} • ${effectiveSubjects[0]?.name || 'Umum'}`
+            }
             readOnly={true}
             compact={true}
           />
@@ -1381,6 +1496,16 @@ export const ERaporTab: React.FC<Props> = ({
             const bundleWaliNip = bundleWali
               ? formatSignatureNipLabel(bundleWali.statusPegawai, bundleWali.nip)
               : '';
+            const bundleKktpLegend = computeKktpIntervals(
+              bundle.kktpAmbangEffective ?? defaultKktpAmbang
+            );
+            const customInclusionMapelList = bundle.isInklusi
+              ? bundle.subjectsWithGrades.filter(
+                  (sub) =>
+                    typeof sub.ambangKktp === 'number' &&
+                    sub.ambangKktp !== bundleKktpLegend.ambang
+                )
+              : [];
             return (
             <div key={bundle.student.id} className="space-y-6 print:space-y-0">
               {printScope === 'rombel' && (
@@ -1502,8 +1627,12 @@ export const ERaporTab: React.FC<Props> = ({
                           <td className="p-2 border-r border-slate-900 font-bold leading-tight">
                             <div>{sub.name}</div>
                             {sub.isAdaptiveInklusi && (
-                              <div className="mt-0.5 text-[9px] font-bold text-amber-800">
-                                TP Adaptif PDBK (KKTP {sub.ambangKktp})
+                              <div className="mt-0.5 text-[9px] font-bold text-teal-800">
+                                {sub.hasAdaptiveCpTp ? 'TP Adaptif PDBK' : 'Program Inklusi'} (KKTP {sub.ambangKktp}
+                                {sub.score > 0
+                                  ? ` • ${classifyKktpScore(sub.score, sub.ambangKktp || DEFAULT_INKLUSI_KKTP).bracket.code}`
+                                  : ''}
+                                )
                               </div>
                             )}
                           </td>
@@ -1518,17 +1647,35 @@ export const ERaporTab: React.FC<Props> = ({
                 </div>
 
                 {/* Strip Referensi Interval KKTP (PI, C, B, SB) */}
-                <div className="border border-slate-400 rounded-md px-2.5 py-1.5 mb-2.5 text-[9.5px] bg-slate-50/70 flex flex-wrap items-center justify-between gap-2 print-avoid-break">
-                  <span className="font-bold text-slate-700">
-                    Acuan Interval KKTP (Ambang {kktpLegend.ambang}, i={kktpLegend.intervalLabel}):
-                  </span>
-                  <div className="flex flex-wrap gap-2 font-mono font-bold text-slate-800">
-                    {kktpLegend.brackets.map((br) => (
-                      <span key={br.code}>
-                        {br.code}: {br.min}–{br.max} ({br.isTuntas ? 'Tuntas' : 'Perlu Intervensi'})
-                      </span>
-                    ))}
+                <div
+                  className={`border rounded-md px-2.5 py-1.5 mb-2.5 text-[9.5px] space-y-1 print-avoid-break ${
+                    bundle.isInklusi
+                      ? 'border-teal-500/70 bg-teal-50/60'
+                      : 'border-slate-400 bg-slate-50/70'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className={`font-bold ${bundle.isInklusi ? 'text-teal-900' : 'text-slate-700'}`}>
+                      {bundle.isInklusi
+                        ? `Acuan Interval KKTP Inklusi (Ambang ${bundleKktpLegend.ambang}, i=${bundleKktpLegend.intervalLabel}):`
+                        : `Acuan Interval KKTP (Ambang ${bundleKktpLegend.ambang}, i=${bundleKktpLegend.intervalLabel}):`}
+                    </span>
+                    <div className="flex flex-wrap gap-2 font-mono font-bold text-slate-800">
+                      {bundleKktpLegend.brackets.map((br) => (
+                        <span key={br.code}>
+                          {br.code}: {br.min}–{br.max} ({br.isTuntas ? 'Tuntas' : 'Perlu Intervensi'})
+                        </span>
+                      ))}
+                    </div>
                   </div>
+                  {customInclusionMapelList.length > 0 && (
+                    <div className="text-[8.5px] font-semibold text-teal-900 border-t border-teal-200/70 pt-0.5">
+                      KKTP Khusus Mapel:{' '}
+                      {customInclusionMapelList
+                        .map((s) => `${s.name.split(':')[0].split('(')[0].trim()} (${s.ambangKktp})`)
+                        .join(', ')}
+                    </div>
+                  )}
                 </div>
 
                 <div className="mt-auto pt-2 border-t border-slate-300 text-[10px] text-slate-700 font-mono flex items-center justify-between">

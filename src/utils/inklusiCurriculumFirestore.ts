@@ -2,7 +2,7 @@ import {
   collection,
   deleteDoc,
   doc,
-  onSnapshot,
+  getDocs,
   setDoc,
   writeBatch,
   query,
@@ -34,6 +34,11 @@ import {
   stripUndefinedDeep,
   subscribeToBundledDoc,
 } from './immutableStorage';
+import {
+  DEFAULT_INKLUSI_KKTP,
+  InclusionKktpMap,
+  getExplicitInclusionKktpForSubject,
+} from './kktpInklusiStorage';
 
 export interface InklusiCpTpItem {
   id: string;
@@ -74,21 +79,6 @@ function setLocalInklusiCpTpItems(items: InklusiCpTpItem[]): void {
   }
 }
 
-function mergeInklusiLists(a: InklusiCpTpItem[], b: InklusiCpTpItem[]): InklusiCpTpItem[] {
-  const byId = new Map<string, InklusiCpTpItem>();
-  b.forEach((it) => {
-    if (it?.id) byId.set(it.id, it);
-  });
-  a.forEach((it) => {
-    if (!it?.id) return;
-    const prev = byId.get(it.id);
-    if (!prev || String(it.updatedAt || '') >= String(prev.updatedAt || '')) {
-      byId.set(it.id, it);
-    }
-  });
-  return Array.from(byId.values());
-}
-
 export function subscribeToInklusiCurriculum(
   onChange: (items: InklusiCpTpItem[]) => void,
   onError?: (err: Error) => void,
@@ -100,65 +90,73 @@ export function subscribeToInklusiCurriculum(
     onChange(local);
   }
 
-  let primaryList: InklusiCpTpItem[] = [];
-  let bundledList: InklusiCpTpItem[] = [];
-  let primaryReady = false;
-
-  const emitMerged = (fromCache: boolean) => {
-    const merged = mergeInklusiLists(primaryList, bundledList);
-    if (merged.length > 0) {
-      setLocalInklusiCpTpItems(merged);
-      onChange(merged);
-      return;
-    }
-    if (!fromCache && primaryReady && getLocalInklusiCpTpItems().length === 0) {
-      onChange([]);
-    }
-  };
-
-  const colRef = collection(db, 'schools', tenant, 'kktp_cp_tp_inklusi');
-  const q = query(colRef, limit(500));
-  const unsubCol = onSnapshot(
-    q,
-    (snapshot) => {
-      const list: InklusiCpTpItem[] = [];
-      snapshot.forEach((d) => {
-        const data = d.data() as InklusiCpTpItem;
-        if (data && data.deskripsi_tp) {
-          list.push({ ...data, id: d.id });
-        }
-      });
-      primaryList = list;
-      primaryReady = true;
-      emitMerged(Boolean(snapshot.metadata?.fromCache));
-    },
-    (err) => {
-      console.warn('Listener CP/TP Inklusi:', err);
-      onError?.(err);
-    }
-  );
+  let checkedLegacy = false;
 
   const unsubBundled = subscribeToBundledDoc<Record<string, any>>({
     bundleId: IMMUTABLE_BUNDLE_IDS.CP_TP,
     npsn: tenant,
     onData: (bundleData, meta) => {
       const bucket = bundleData?.inklusiById;
-      if (!bucket || typeof bucket !== 'object') return;
-      const list: InklusiCpTpItem[] = [];
-      Object.values(bucket).forEach((raw: any) => {
-        if (raw && typeof raw === 'object' && raw.deskripsi_tp) {
-          list.push(raw as InklusiCpTpItem);
-        }
-      });
-      bundledList = list;
-      if (bundledList.length > 0 || primaryReady) {
-        emitMerged(meta.fromCache && !primaryReady);
+      const clearedAt = Number(bundleData?.inklusiClearedAt || 0);
+
+      if ((!bundleData || (bucket === undefined && !clearedAt)) && !meta.fromCache && !checkedLegacy) {
+        checkedLegacy = true;
+        const colRef = collection(db, 'schools', tenant, 'kktp_cp_tp_inklusi');
+        void getDocs(query(colRef, limit(500)))
+          .then((snapshot) => {
+            const list: InklusiCpTpItem[] = [];
+            snapshot.forEach((d) => {
+              const data = d.data() as InklusiCpTpItem;
+              if (data && data.deskripsi_tp) {
+                list.push({ ...data, id: d.id });
+              }
+            });
+            setLocalInklusiCpTpItems(list);
+            onChange(list);
+            if (list.length > 0) {
+              const inklusiById: Record<string, InklusiCpTpItem> = {};
+              list.forEach((it) => {
+                inklusiById[sanitizeBundleSegment(it.id)] = it;
+              });
+              void safeWriteBundledDoc({
+                bundleId: IMMUTABLE_BUNDLE_IDS.CP_TP,
+                npsn: tenant,
+                guardNonEmptyTarget: list,
+                payload: { inklusiById },
+                merge: true,
+              });
+            }
+          })
+          .catch((err) => {
+            console.warn('Migrasi CP/TP Inklusi:', err);
+            onError?.(err);
+          });
+        return;
       }
+
+      if (bucket && typeof bucket === 'object') {
+        const list: InklusiCpTpItem[] = [];
+        Object.values(bucket).forEach((raw: any) => {
+          if (raw && typeof raw === 'object' && raw.deskripsi_tp) {
+            const itemTs = Date.parse(String(raw.updatedAt || '')) || 0;
+            if (!clearedAt || itemTs >= clearedAt) {
+              list.push(raw as InklusiCpTpItem);
+            }
+          }
+        });
+        setLocalInklusiCpTpItems(list);
+        onChange(list);
+      } else if (clearedAt > 0 && !meta.fromCache) {
+        setLocalInklusiCpTpItems([]);
+        onChange([]);
+      }
+    },
+    onError: (err) => {
+      onError?.(err instanceof Error ? err : new Error(String(err || 'Gagal sinkronisasi inklusi')));
     },
   });
 
   return () => {
-    unsubCol();
     unsubBundled();
   };
 }
@@ -568,10 +566,11 @@ export async function parseInklusiWordFile(
 
 export function resolveAdaptiveCurriculumForStudent(params: {
   student?: Pick<Student, 'nisn' | 'kebutuhanKhusus' | 'learningStatus'> | null;
-  subject?: Pick<Subject, 'name' | 'kktp' | 'description' | 'tujuanPembelajaran'> | null;
+  subject?: Partial<Pick<Subject, 'id' | 'name' | 'code' | 'kktp' | 'description' | 'tujuanPembelajaran'>> | null;
   className: string;
   semester: string;
   inklusiItems: InklusiCpTpItem[];
+  inclusionKktpMap?: InclusionKktpMap;
 }): {
   isInklusi: boolean;
   jenisInklusi: string;
@@ -581,7 +580,7 @@ export function resolveAdaptiveCurriculumForStudent(params: {
   ambangKktp: number;
   matchedItems: InklusiCpTpItem[];
 } {
-  const { student, subject, className, semester, inklusiItems } = params;
+  const { student, subject, className, semester, inklusiItems, inclusionKktpMap } = params;
   const defaultTps =
     subject?.tujuanPembelajaran && subject.tujuanPembelajaran.length > 0
       ? subject.tujuanPembelajaran
@@ -609,6 +608,14 @@ export function resolveAdaptiveCurriculumForStudent(params: {
       matchedItems: [],
     };
   }
+
+  const explicitInklusiAmbang = getExplicitInclusionKktpForSubject(
+    className,
+    subject,
+    inclusionKktpMap
+  );
+  const fallbackInklusiAmbang =
+    explicitInklusiAmbang ?? Math.min(defaultAmbang, DEFAULT_INKLUSI_KKTP);
 
   const jenisFull = student.kebutuhanKhusus || 'Inklusi / PDBK';
   const jenisShort = jenisFull.split('(')[0].trim().toLowerCase();
@@ -656,7 +663,7 @@ export function resolveAdaptiveCurriculumForStudent(params: {
       isPpiMatch: true,
       cpDescription: ppiMatches[0].deskripsi_cp || defaultCp,
       tps: ppiMatches.map((m) => `${m.kode_tp ? `[${m.kode_tp}] ` : ''}${m.deskripsi_tp}`),
-      ambangKktp: ppiMatches[0].ambang_kktp || 60,
+      ambangKktp: ppiMatches[0].ambang_kktp || fallbackInklusiAmbang,
       matchedItems: ppiMatches,
     };
   }
@@ -678,7 +685,8 @@ export function resolveAdaptiveCurriculumForStudent(params: {
       isPpiMatch: false,
       cpDescription: typeMatches[0].deskripsi_cp || defaultCp,
       tps: typeMatches.map((m) => `${m.kode_tp ? `[${m.kode_tp}] ` : ''}${m.deskripsi_tp}`),
-      ambangKktp: typeMatches[0].ambang_kktp || 60,
+      ambangKktp:
+        explicitInklusiAmbang ?? typeMatches[0].ambang_kktp ?? fallbackInklusiAmbang,
       matchedItems: typeMatches,
     };
   }
@@ -689,7 +697,7 @@ export function resolveAdaptiveCurriculumForStudent(params: {
     isPpiMatch: false,
     cpDescription: defaultCp,
     tps: defaultTps,
-    ambangKktp: Math.min(defaultAmbang, 65),
+    ambangKktp: fallbackInklusiAmbang,
     matchedItems: [],
   };
 }

@@ -34,7 +34,12 @@ import {
   loadFinalGradeLockStatus,
   saveFinalGradeLockStatus,
   subscribeFinalGradeLock,
+  subscribeToFinalGradeBundle,
 } from '../../utils/finalGradeFirestore';
+import {
+  loadAllAssessmentsForClassFromCloud,
+  subscribeToClassAssessmentsBundle,
+} from '../../utils/assessmentFirestore';
 import {
   ACADEMIC_YEARS,
   CLASSES_LIST,
@@ -50,7 +55,13 @@ import {
   subscribeToInklusiCurriculum,
 } from '../../utils/inklusiCurriculumFirestore';
 import { syncRaporSemesterToBukuInduk } from '../../utils/bukuIndukFirestore';
-import { classifyKktpScore } from '../../utils/kktpInterval';
+import { classifyKktpScore, computeKktpIntervals } from '../../utils/kktpInterval';
+import {
+  InclusionKktpMap,
+  KKTP_INKLUSI_UPDATED_EVENT,
+  getEffectiveInclusionKktpForSubject,
+  getStoredInclusionKktpMap,
+} from '../../utils/kktpInklusiStorage';
 import {
   extractSubjectReligion,
   isReligionSubject,
@@ -128,7 +139,20 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [isResetConfirmOpen, setIsResetConfirmOpen] = useState<boolean>(false);
   const [inklusiItems, setInklusiItems] = useState<InklusiCpTpItem[]>(() => getLocalInklusiCpTpItems());
+  const [inclusionKktpMap, setInclusionKktpMap] = useState<InclusionKktpMap>(() =>
+    getStoredInclusionKktpMap()
+  );
   const [bundledCpTpDoc, setBundledCpTpDoc] = useState<Record<string, any> | null>(null);
+
+  useEffect(() => {
+    const syncInklusiKktp = () => setInclusionKktpMap(getStoredInclusionKktpMap());
+    window.addEventListener(KKTP_INKLUSI_UPDATED_EVENT, syncInklusiKktp);
+    window.addEventListener('storage', syncInklusiKktp);
+    return () => {
+      window.removeEventListener(KKTP_INKLUSI_UPDATED_EVENT, syncInklusiKktp);
+      window.removeEventListener('storage', syncInklusiKktp);
+    };
+  }, []);
 
   // State Import & Unduh Template Excel Nilai Akhir
   const [isImportModalOpen, setIsImportModalOpen] = useState<boolean>(false);
@@ -174,17 +198,25 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
 
   const isFormDisabled = isReadOnlyUser || (lockDoc.isLocked && !canLockUnlock);
 
-  // Load final grades & lock status
+  // Load final grades & lock status + realtime bundle listeners
   useEffect(() => {
     let active = true;
     setIsLoading(true);
-    void loadFinalGradesFromCloud(
-      selectedYear,
-      selectedSemester,
-      selectedClass,
-      selectedSubjectId,
-      profile.npsn
-    ).then((map) => {
+    void Promise.all([
+      loadFinalGradesFromCloud(
+        selectedYear,
+        selectedSemester,
+        selectedClass,
+        selectedSubjectId,
+        profile.npsn
+      ),
+      loadAllAssessmentsForClassFromCloud(
+        selectedYear,
+        selectedSemester,
+        selectedClass,
+        profile.npsn
+      ),
+    ]).then(([map]) => {
       if (active) {
         setGradesMap(map);
         setIsLoading(false);
@@ -199,9 +231,34 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
       if (active) setLockDoc(newLock);
     });
 
+    const unsubGrades = subscribeToFinalGradeBundle({
+      academicYear: selectedYear,
+      semester: selectedSemester,
+      className: selectedClass,
+      subjectId: selectedSubjectId,
+      npsn: profile.npsn,
+      onUpdate: (liveMap) => {
+        if (!active) return;
+        setGradesMap(liveMap);
+      },
+    });
+
+    const unsubAssessments = subscribeToClassAssessmentsBundle({
+      academicYear: selectedYear,
+      semester: selectedSemester,
+      className: selectedClass,
+      npsn: profile.npsn,
+      onUpdate: () => {
+        if (!active) return;
+        setGradesMap((prev) => ({ ...prev }));
+      },
+    });
+
     return () => {
       active = false;
       unsubLock();
+      unsubGrades();
+      unsubAssessments();
     };
   }, [selectedYear, selectedSemester, selectedClass, selectedSubjectId, profile.npsn]);
 
@@ -246,6 +303,7 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
         className: selectedClass,
         semester: selectedSemester,
         inklusiItems: effectiveInklusiItems,
+        inclusionKktpMap,
       });
       return {
         student: st,
@@ -267,7 +325,29 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
     selectedSubjectId,
     effectiveSelectedSubject,
     effectiveInklusiItems,
+    inclusionKktpMap,
   ]);
+
+  const subjectInclusionKktp = useMemo(
+    () =>
+      getEffectiveInclusionKktpForSubject(
+        selectedClass,
+        effectiveSelectedSubject,
+        effectiveSelectedSubject?.kktp || 75,
+        inclusionKktpMap
+      ),
+    [selectedClass, effectiveSelectedSubject, inclusionKktpMap]
+  );
+
+  const subjectInclusionIntervals = useMemo(
+    () => computeKktpIntervals(subjectInclusionKktp.ambang),
+    [subjectInclusionKktp.ambang]
+  );
+
+  const hasInclusionStudentInSubject = useMemo(
+    () => studentRows.some((r) => r.adaptive.isInklusi),
+    [studentRows]
+  );
 
   const [rowEdits, setRowEdits] = useState<
     Record<
@@ -1000,19 +1080,38 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
 
       {/* Panel Referensi TP */}
       <div className="bg-gradient-to-br from-indigo-900 to-slate-900 text-white p-5 rounded-3xl shadow-md space-y-3">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="font-display font-black text-sm text-indigo-200 flex items-center gap-2">
             <Sparkles className="w-4 h-4 text-amber-300" /> Referensi Tujuan Pembelajaran (TP 1 – TP {tpList.length}) • {selectedSubject?.name}
           </h3>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <span className="text-[10px] font-bold text-emerald-200 bg-emerald-950/70 border border-emerald-500/40 px-2.5 py-0.5 rounded-full">
               Sinkron Jenjang ({gradeSiblingsLabel})
             </span>
             <span className="text-[10px] font-mono text-indigo-300 bg-indigo-950 px-2.5 py-0.5 rounded-full">
-              Kktp: {selectedSubject?.kktp || 75}
+              KKTP Reguler: {selectedSubject?.kktp || 75}
             </span>
+            {hasInclusionStudentInSubject && (
+              <span className="text-[10px] font-mono font-bold text-teal-200 bg-teal-950/80 border border-teal-400/40 px-2.5 py-0.5 rounded-full">
+                KKTP Inklusi: {subjectInclusionKktp.ambang}
+              </span>
+            )}
           </div>
         </div>
+        {hasInclusionStudentInSubject && (
+          <div className="px-3 py-2 rounded-2xl bg-teal-950/60 border border-teal-400/30 text-[11px] text-teal-100 flex flex-wrap items-center justify-between gap-2">
+            <span className="font-bold">
+              Interval KKTP Inklusi (Ambang {subjectInclusionIntervals.ambang}, i={subjectInclusionIntervals.intervalLabel}):
+            </span>
+            <div className="flex flex-wrap gap-2 font-mono font-bold">
+              {subjectInclusionIntervals.brackets.map((br) => (
+                <span key={br.code}>
+                  {br.code}: {br.min}–{br.max}
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
           {tpList.map((tpText, idx) => (
             <div key={idx} className="p-3 rounded-2xl bg-white/10 border border-white/15 space-y-1">
@@ -1130,7 +1229,7 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
                         />
                         {kktpResult && (
                           <div className={`mt-1 text-[10px] font-black ${kktpResult.bracket.isTuntas ? 'text-emerald-700' : 'text-rose-700'}`}>
-                            {kktpResult.bracket.code} • {kktpResult.bracket.isTuntas ? 'Tuntas' : 'Perlu Intervensi'}
+                            {kktpResult.bracket.code} ({kktpResult.bracket.min}–{kktpResult.bracket.max}) • {kktpResult.bracket.isTuntas ? 'Tuntas' : 'Perlu Intervensi'}
                           </div>
                         )}
                         {!isFormDisabled && (

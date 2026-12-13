@@ -38,6 +38,7 @@ import {
   SchoolProfile,
   ActiveUser,
   KEBUTUHAN_KHUSUS_OPTIONS,
+  isSiswaInklusi,
 } from '../../types';
 import {
   IMMUTABLE_BUNDLE_IDS,
@@ -71,9 +72,19 @@ import {
   getStoredKokurikulerConfig,
   loadKokurikulerConfigFromCloud,
   saveKokurikulerConfig,
+  subscribeToKokurikulerBundle,
   clampSelectedDimensions,
 } from '../../utils/kokurikulerStorage';
-import { computeKktpIntervals } from '../../utils/kktpInterval';
+import { saveEkskulListToCloud } from '../../utils/akademikMetaFirestore';
+import { clampKktpAmbang, computeKktpIntervals } from '../../utils/kktpInterval';
+import {
+  InclusionKktpMap,
+  KKTP_INKLUSI_UPDATED_EVENT,
+  getEffectiveInclusionKktpForSubject,
+  getStoredInclusionKktpMap,
+  saveInclusionKktpForAllSubjectsInClass,
+  saveInclusionKktpForClassSubject,
+} from '../../utils/kktpInklusiStorage';
 import { KKTPIntervalSimulator } from '../KKTPIntervalSimulator';
 import {
   InklusiCpTpItem,
@@ -90,6 +101,11 @@ import {
   downloadCpTpTemplateXlsx,
   parseAndApplyCpTpExcel,
 } from '../../utils/cpTpImportExport';
+import {
+  clearAllCpTpGlobalStorageAndCloud,
+  clearAllCpTpInklusiStorageAndCloud,
+  clearAllCpTpRegulerStorageAndCloud,
+} from '../../utils/cpTpClearingService';
 
 interface Props {
   subType: 'cp' | 'tp' | 'kktp' | 'ekskul' | 'kokurikuler';
@@ -134,6 +150,10 @@ export const KurikulumTabs: React.FC<Props> = ({
 
   // Sub-tab CP & TP: Reguler vs Inklusi/PDBK
   const [cpTpMode, setCpTpMode] = useState<'reguler' | 'inklusi'>('reguler');
+  const [kktpMode, setKktpMode] = useState<'reguler' | 'inklusi'>('reguler');
+  const [inklusiKktpMap, setInklusiKktpMap] = useState<InclusionKktpMap>(() =>
+    getStoredInclusionKktpMap()
+  );
   const [inklusiItems, setInklusiItems] = useState<InklusiCpTpItem[]>([]);
   const [inklusiSearch, setInklusiSearch] = useState('');
   const [inklusiJenisFilter, setInklusiJenisFilter] = useState('ALL');
@@ -148,6 +168,20 @@ export const KurikulumTabs: React.FC<Props> = ({
   const [inkFormDeskripsiTp, setInkFormDeskripsiTp] = useState<string>('');
   const [inkFormAmbang, setInkFormAmbang] = useState<number>(60);
   const [inkFormNisn, setInkFormNisn] = useState<string>('');
+
+  // States untuk modal konfirmasi kosongkan CP & TP
+  const [clearingMode, setClearingMode] = useState<'reguler' | 'inklusi' | 'all' | null>(null);
+  const [isClearing, setIsClearing] = useState(false);
+
+  useEffect(() => {
+    const syncInklusiKktp = () => setInklusiKktpMap(getStoredInclusionKktpMap());
+    window.addEventListener(KKTP_INKLUSI_UPDATED_EVENT, syncInklusiKktp);
+    window.addEventListener('storage', syncInklusiKktp);
+    return () => {
+      window.removeEventListener(KKTP_INKLUSI_UPDATED_EVENT, syncInklusiKktp);
+      window.removeEventListener('storage', syncInklusiKktp);
+    };
+  }, []);
 
   // Scoped Firestore listener HANYA saat sub-tab Inklusi dibuka
   useEffect(() => {
@@ -295,16 +329,32 @@ export const KurikulumTabs: React.FC<Props> = ({
     initialKokuConfig.studentNotes || {}
   );
 
-  // Muat dari Firestore saat membuka tab kokurikuler / berganti semester atau rombel
+  // Sinkronisasi daftar ekstrakurikuler dari perubahan cloud realtime
+  useEffect(() => {
+    const syncEkskul = () => {
+      try {
+        const saved = localStorage.getItem('sekolahku_ekskul_list');
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            setEkskulList(parsed);
+          }
+        }
+      } catch {}
+    };
+    window.addEventListener('sekolahku-akademik-meta-updated', syncEkskul);
+    window.addEventListener('sekolahku-cloud-sync-updated', syncEkskul);
+    return () => {
+      window.removeEventListener('sekolahku-akademik-meta-updated', syncEkskul);
+      window.removeEventListener('sekolahku-cloud-sync-updated', syncEkskul);
+    };
+  }, []);
+
+  // Muat & berlangganan realtime dari Firestore saat membuka tab kokurikuler / berganti semester atau rombel
   useEffect(() => {
     if (subType !== 'kokurikuler') return;
     let active = true;
-    void loadKokurikulerConfigFromCloud(
-      activeYear,
-      activeSemester,
-      selectedClass,
-      profile?.npsn
-    ).then((cfg) => {
+    const applyCfg = (cfg: ReturnType<typeof getStoredKokurikulerConfig>) => {
       if (!active) return;
       setTemaProyek(cfg.temaProyek);
       setNamaProyek(cfg.namaProyek);
@@ -317,9 +367,26 @@ export const KurikulumTabs: React.FC<Props> = ({
       );
       setRatings(cfg.ratings || {});
       setStudentNotes(cfg.studentNotes || {});
+    };
+
+    void loadKokurikulerConfigFromCloud(
+      activeYear,
+      activeSemester,
+      selectedClass,
+      profile?.npsn
+    ).then(applyCfg);
+
+    const unsubKoku = subscribeToKokurikulerBundle({
+      academicYear: activeYear,
+      semester: activeSemester,
+      className: selectedClass,
+      npsn: profile?.npsn,
+      onUpdate: applyCfg,
     });
+
     return () => {
       active = false;
+      unsubKoku();
     };
   }, [subType, activeYear, activeSemester, selectedClass, profile?.npsn]);
 
@@ -450,6 +517,7 @@ export const KurikulumTabs: React.FC<Props> = ({
     setEkskulList(updated);
     localStorage.setItem('sekolahku_ekskul_list', JSON.stringify(updated));
     notifyStorageMutation('sekolahku_ekskul_list');
+    void saveEkskulListToCloud(updated, profile?.npsn);
     setNewEkskulNama('');
     setNewEkskulPembina('');
     showToast(`Ekstrakurikuler ${newItem.nama} berhasil ditambahkan!`, 'success');
@@ -461,7 +529,8 @@ export const KurikulumTabs: React.FC<Props> = ({
       const updated = ekskulList.filter((_, i) => i !== index);
       setEkskulList(updated);
       localStorage.setItem('sekolahku_ekskul_list', JSON.stringify(updated));
-    notifyStorageMutation('sekolahku_ekskul_list');
+      notifyStorageMutation('sekolahku_ekskul_list');
+      void saveEkskulListToCloud(updated, profile?.npsn);
       showToast(`Ekstrakurikuler ${nama} berhasil dihapus!`, 'success');
     }
   };
@@ -481,6 +550,7 @@ export const KurikulumTabs: React.FC<Props> = ({
     setEkskulList(updated);
     localStorage.setItem('sekolahku_ekskul_list', JSON.stringify(updated));
     notifyStorageMutation('sekolahku_ekskul_list');
+    void saveEkskulListToCloud(updated, profile?.npsn);
   };
 
   const handleSelectAllClassMembers = (ekskulId: string, classToSelect: string) => {
@@ -500,6 +570,7 @@ export const KurikulumTabs: React.FC<Props> = ({
     setEkskulList(updated);
     localStorage.setItem('sekolahku_ekskul_list', JSON.stringify(updated));
     notifyStorageMutation('sekolahku_ekskul_list');
+    void saveEkskulListToCloud(updated, profile?.npsn);
     showToast(
       `Seluruh siswa ${classToSelect === 'all' ? 'sekolah' : classToSelect} berhasil ditambahkan ke ekstrakurikuler!`,
       'success'
@@ -522,6 +593,7 @@ export const KurikulumTabs: React.FC<Props> = ({
     setEkskulList(updated);
     localStorage.setItem('sekolahku_ekskul_list', JSON.stringify(updated));
     notifyStorageMutation('sekolahku_ekskul_list');
+    void saveEkskulListToCloud(updated, profile?.npsn);
     showToast(
       `Daftar siswa ${classToClear === 'all' ? 'sekolah' : classToClear} dihapus dari ekstrakurikuler!`,
       'success'
@@ -549,7 +621,7 @@ export const KurikulumTabs: React.FC<Props> = ({
     setEkskulList(updated);
     localStorage.setItem('sekolahku_ekskul_list', JSON.stringify(updated));
     notifyStorageMutation('sekolahku_ekskul_list');
-    pushAllDataToCloud({ ekskulList: updated });
+    void saveEkskulListToCloud(updated, profile?.npsn);
     showToast(`Pembina ekstrakurikuler ${editingPembinaEkskul.nama} berhasil diperbarui menjadi "${tempPembinaName.trim()}"!`, 'success');
     setEditingPembinaEkskul(null);
     setTempPembinaName('');
@@ -853,6 +925,34 @@ export const KurikulumTabs: React.FC<Props> = ({
     }
   };
 
+  const handleExecuteClearCpTp = async () => {
+    if (isReadOnly || !clearingMode) return;
+    setIsClearing(true);
+    try {
+      let count = 0;
+      if (clearingMode === 'reguler') {
+        count = await clearAllCpTpRegulerStorageAndCloud(profile?.npsn);
+        onUpdateSubjects?.(getStoredSubjectsForClass(selectedClass), selectedClass);
+        showToast(`Berhasil mengosongkan seluruh CP & TP Reguler (${count} jenjang).`, 'success');
+      } else if (clearingMode === 'inklusi') {
+        count = await clearAllCpTpInklusiStorageAndCloud(profile?.npsn);
+        setInklusiItems([]);
+        showToast(`Berhasil mengosongkan seluruh CP & TP Inklusi (${count} butir).`, 'success');
+      } else if (clearingMode === 'all') {
+        count = await clearAllCpTpGlobalStorageAndCloud(profile?.npsn);
+        setInklusiItems([]);
+        onUpdateSubjects?.(getStoredSubjectsForClass(selectedClass), selectedClass);
+        showToast(`Berhasil mengosongkan seluruh CP & TP Reguler & Inklusi (${count} data).`, 'success');
+      }
+      setClearingMode(null);
+      window.dispatchEvent(new Event('sekolahku-cloud-sync-updated'));
+    } catch (err: any) {
+      showToast(`Gagal mengosongkan CP & TP: ${err?.message || ''}`, 'error');
+    } finally {
+      setIsClearing(false);
+    }
+  };
+
   const filteredInklusiItems = useMemo(() => {
     const q = inklusiSearch.trim().toLowerCase();
     return inklusiItems.filter((item) => {
@@ -914,6 +1014,23 @@ export const KurikulumTabs: React.FC<Props> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setClearingMode('inklusi')}
+                className="px-3 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-300 text-xs font-black flex items-center gap-1.5 cursor-pointer transition"
+                title="Kosongkan seluruh data CP & TP Inklusi"
+              >
+                <span>🗑️ Kosongkan CP &amp; TP Inklusi</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setClearingMode('all')}
+                className="px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-xs font-black flex items-center gap-1.5 cursor-pointer transition"
+                title="Kosongkan seluruh data CP & TP Reguler & Inklusi"
+              >
+                <span>⚠️ Kosongkan Semua CP &amp; TP (Reg &amp; Ink)</span>
+              </button>
+
               <button
                 type="button"
                 onClick={downloadInklusiTemplateXlsx}
@@ -1219,6 +1336,23 @@ export const KurikulumTabs: React.FC<Props> = ({
 
               {!isReadOnly && (
                 <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setClearingMode('reguler')}
+                    className="bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-300 font-display font-black px-3 py-2 rounded-xl text-xs flex items-center gap-1.5 cursor-pointer transition"
+                    title="Kosongkan seluruh data CP & TP Reguler"
+                  >
+                    <span>🗑️ Kosongkan CP &amp; TP Reguler</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setClearingMode('all')}
+                    className="bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 font-display font-black px-3 py-2 rounded-xl text-xs flex items-center gap-1 cursor-pointer transition"
+                    title="Kosongkan seluruh data CP & TP Reguler & Inklusi"
+                  >
+                    <span>⚠️ Kosongkan Semua CP &amp; TP</span>
+                  </button>
+
                   <button
                     type="button"
                     onClick={() => downloadCpTpTemplateXlsx(gradeNum)}
@@ -1768,133 +1902,405 @@ export const KurikulumTabs: React.FC<Props> = ({
       )}
 
       {/* 3.3 KKTP */}
-      {subType === 'kktp' && (
-        <div className="space-y-6">
-          <KKTPIntervalSimulator
-            initialAmbang={selectedSubject?.kktp || 76}
-            subjectLabel={selectedSubject?.name}
-            readOnly={isReadOnly}
-            onApplyAmbang={(newAmbang) => {
-              if (isReadOnly || !selectedSubject) return;
-              const updated = currentClassSubjects.map((s) =>
-                s.id === selectedSubject.id ? { ...s, kktp: newAmbang } : s
-              );
-              saveStoredSubjectsForClass(selectedClass, updated);
-              onUpdateSubjects?.(updated, selectedClass);
-              const existingKktpMap = readLocalJsonWithMigration<Record<string, any>>(
-                IMMUTABLE_LOCAL_KEYS.KKTP_SETTINGS,
-                [],
-                {}
-              );
-              const kktpEntry = {
-                kelas: selectedClass,
-                subjectId: selectedSubject.id,
-                subjectName: selectedSubject.name,
-                kktp: newAmbang,
-                updatedAt: new Date().toISOString(),
-                updatedBy: activeUser?.name || 'guru',
-              };
-              writeImmutableLocalJson(IMMUTABLE_LOCAL_KEYS.KKTP_SETTINGS, {
-                ...existingKktpMap,
-                [`${selectedClass}__${selectedSubject.id}`]: kktpEntry,
-              });
-              void safeMergeBundledField({
-                bundleId: IMMUTABLE_BUNDLE_IDS.KKTP_SETTINGS,
-                rootField: 'byClassAndSubject',
-                entryKey: `${selectedClass}__${selectedSubject.id}`,
-                entryValue: kktpEntry,
-                npsn: profile?.npsn,
-              });
-              showToast(
-                `Ambang KKTP ${selectedSubject.name} diperbarui menjadi ${newAmbang} (disinkronkan se-jenjang)!`,
-                'success'
-              );
-            }}
-          />
+      {subType === 'kktp' && (() => {
+        const inclusionStudentsInClass = students.filter(
+          (st) =>
+            st.kelas === selectedClass &&
+            (st.learningStatus === 'inklusi' || isSiswaInklusi(st.kebutuhanKhusus))
+        );
+        const totalInclusionStudents = students.filter(
+          (st) => st.learningStatus === 'inklusi' || isSiswaInklusi(st.kebutuhanKhusus)
+        ).length;
+        const selectedInklusiInfo = getEffectiveInclusionKktpForSubject(
+          selectedClass,
+          selectedSubject,
+          selectedSubject?.kktp || 76,
+          inklusiKktpMap
+        );
 
-          <div className="bg-white p-6 rounded-3xl shadow-md border border-slate-100 space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
-              <div>
-                <span className="text-xs font-extrabold uppercase bg-amber-100 text-amber-900 px-3 py-1 rounded-full">
-                  Menu 3. Kurikulum &amp; Perangkat
-                </span>
-                <h2 className="text-xl font-display font-black text-slate-800 mt-1 flex items-center gap-2">
-                  <CheckSquare className="w-5 h-5 text-amber-600" /> Tabel Interval KKTP per Mapel ({selectedClass} • {faseName})
-                </h2>
-                <p className="text-xs text-slate-500">
-                  Dihitung otomatis menggunakan rumus baku i = (100 − Ambang KKTP) / 3 untuk kategori PI, C, B, dan SB.
-                </p>
+        const handleSaveInklusiSubjectAmbang = (sub: Subject, rawVal: number, silent = false) => {
+          if (isReadOnly) return;
+          const clamped = clampKktpAmbang(rawVal);
+          const nextMap = saveInclusionKktpForClassSubject({
+            kelas: selectedClass,
+            subject: sub,
+            kktp: clamped,
+            npsn: profile?.npsn,
+            updatedBy: activeUser?.name || 'guru',
+          });
+          setInklusiKktpMap(nextMap);
+          if (!silent) {
+            showToast(
+              `KKTP Inklusi ${sub.name} diatur ke ${clamped} (sinkron se-jenjang ${gradeSiblingsLabel} & e-Rapor)!`,
+              'success'
+            );
+          }
+        };
+
+        return (
+          <div className="space-y-6">
+            {/* Switcher Reguler vs Inklusi */}
+            <div className="bg-white p-4 rounded-3xl shadow-xs border border-slate-100 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setKktpMode('reguler')}
+                  className={`px-4 py-2 rounded-2xl text-xs font-display font-black transition cursor-pointer ${
+                    kktpMode === 'reguler'
+                      ? 'bg-amber-600 text-white shadow-sm'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  KKTP Reguler &amp; Interval Nilai
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setKktpMode('inklusi')}
+                  className={`px-4 py-2 rounded-2xl text-xs font-display font-black transition cursor-pointer flex items-center gap-2 ${
+                    kktpMode === 'inklusi'
+                      ? 'bg-teal-600 text-white shadow-sm'
+                      : 'bg-teal-50 text-teal-900 border border-teal-200 hover:bg-teal-100'
+                  }`}
+                >
+                  <span>KKTP Inklusi (PDBK) &amp; Rentang Interval</span>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-mono ${
+                      kktpMode === 'inklusi'
+                        ? 'bg-white/20 text-white'
+                        : 'bg-teal-200/80 text-teal-950'
+                    }`}
+                  >
+                    {inclusionStudentsInClass.length} di {selectedClass} ({totalInclusionStudents} Sekolah)
+                  </span>
+                </button>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1.5 bg-amber-50 border border-amber-300 px-3 py-1.5 rounded-xl shadow-2xs">
+                <GraduationCap className="w-4 h-4 text-amber-700" />
+                <span className="text-[11px] font-bold text-amber-950">Rombel:</span>
                 <select
-                  value={selectedSubjectId}
-                  onChange={(e) => setSelectedSubjectId(e.target.value)}
-                  className="px-3 py-1.5 rounded-xl border border-amber-300 bg-white text-xs font-black text-slate-800"
+                  value={selectedClass}
+                  onChange={(e) => setSelectedClass(e.target.value)}
+                  className="bg-white border border-amber-300 rounded-lg px-2 py-0.5 text-xs font-black text-amber-950 cursor-pointer outline-none"
                 >
-                  {currentClassSubjects.map((s) => (
-                    <option key={s.id} value={s.id}>{s.name}</option>
+                  {CLASSES_LIST.map((cls) => (
+                    <option key={cls} value={cls}>
+                      {cls}
+                    </option>
                   ))}
                 </select>
-                <div className="flex items-center gap-1.5 bg-amber-50 border border-amber-300 px-3 py-1.5 rounded-xl shadow-2xs">
-                  <GraduationCap className="w-4 h-4 text-amber-700" />
-                  <span className="text-[11px] font-bold text-amber-950">Rombel:</span>
-                  <select
-                    value={selectedClass}
-                    onChange={(e) => setSelectedClass(e.target.value)}
-                    className="bg-white border border-amber-300 rounded-lg px-2 py-0.5 text-xs font-black text-amber-950 cursor-pointer outline-none"
-                  >
-                    {CLASSES_LIST.map((cls) => (
-                      <option key={cls} value={cls}>
-                        {cls}
-                      </option>
-                    ))}
-                  </select>
-                </div>
               </div>
             </div>
 
-            <div className="overflow-x-auto rounded-2xl border border-slate-200">
-              <table className="w-full text-xs text-left">
-                <thead className="bg-slate-100 text-slate-700 font-extrabold border-b">
-                  <tr>
-                    <th className="p-3">Mata Pelajaran</th>
-                    <th className="p-3 text-center">Ambang KKTP</th>
-                    <th className="p-3 text-center">Lebar (i)</th>
-                    <th className="p-3">PI (Belum Tuntas)</th>
-                    <th className="p-3">C (Tuntas)</th>
-                    <th className="p-3">B (Tuntas)</th>
-                    <th className="p-3">SB (Tuntas)</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {currentClassSubjects.map((s) => {
-                    const iv = computeKktpIntervals(s.kktp || 76);
-                    const [pi, c, b, sb] = iv.brackets;
-                    return (
-                      <tr
-                        key={s.id}
-                        onClick={() => setSelectedSubjectId(s.id)}
-                        className={`cursor-pointer hover:bg-amber-50/40 ${
-                          s.id === selectedSubjectId ? 'bg-amber-50/70' : ''
-                        }`}
-                      >
-                        <td className="p-3 font-bold text-slate-800">{s.name}</td>
-                        <td className="p-3 text-center font-mono font-black text-rose-700">{iv.ambang}</td>
-                        <td className="p-3 text-center font-mono text-slate-600">{iv.intervalLabel}</td>
-                        <td className="p-3 font-mono text-rose-700">{pi.min}–{pi.max}</td>
-                        <td className="p-3 font-mono text-amber-800">{c.min}–{c.max}</td>
-                        <td className="p-3 font-mono text-sky-800 font-bold">{b.min}–{b.max}</td>
-                        <td className="p-3 font-mono text-emerald-800 font-bold">{sb.min}–{sb.max}</td>
-                      </tr>
+            {kktpMode === 'reguler' ? (
+              <>
+                <KKTPIntervalSimulator
+                  initialAmbang={selectedSubject?.kktp || 76}
+                  subjectLabel={selectedSubject?.name}
+                  readOnly={isReadOnly}
+                  onApplyAmbang={(newAmbang) => {
+                    if (isReadOnly || !selectedSubject) return;
+                    const updated = currentClassSubjects.map((s) =>
+                      s.id === selectedSubject.id ? { ...s, kktp: newAmbang } : s
                     );
-                  })}
-                </tbody>
-              </table>
-            </div>
+                    saveStoredSubjectsForClass(selectedClass, updated);
+                    onUpdateSubjects?.(updated, selectedClass);
+                    const existingKktpMap = readLocalJsonWithMigration<Record<string, any>>(
+                      IMMUTABLE_LOCAL_KEYS.KKTP_SETTINGS,
+                      [],
+                      {}
+                    );
+                    const kktpEntry = {
+                      kelas: selectedClass,
+                      subjectId: selectedSubject.id,
+                      subjectName: selectedSubject.name,
+                      kktp: newAmbang,
+                      updatedAt: new Date().toISOString(),
+                      updatedBy: activeUser?.name || 'guru',
+                    };
+                    writeImmutableLocalJson(IMMUTABLE_LOCAL_KEYS.KKTP_SETTINGS, {
+                      ...existingKktpMap,
+                      [`${selectedClass}__${selectedSubject.id}`]: kktpEntry,
+                    });
+                    void safeMergeBundledField({
+                      bundleId: IMMUTABLE_BUNDLE_IDS.KKTP_SETTINGS,
+                      rootField: 'byClassAndSubject',
+                      entryKey: `${selectedClass}__${selectedSubject.id}`,
+                      entryValue: kktpEntry,
+                      npsn: profile?.npsn,
+                    });
+                    showToast(
+                      `Ambang KKTP ${selectedSubject.name} diperbarui menjadi ${newAmbang} (disinkronkan se-jenjang)!`,
+                      'success'
+                    );
+                  }}
+                />
+
+                <div className="bg-white p-6 rounded-3xl shadow-md border border-slate-100 space-y-5">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+                    <div>
+                      <span className="text-xs font-extrabold uppercase bg-amber-100 text-amber-900 px-3 py-1 rounded-full">
+                        Menu 3. Kurikulum &amp; Perangkat
+                      </span>
+                      <h2 className="text-xl font-display font-black text-slate-800 mt-1 flex items-center gap-2">
+                        <CheckSquare className="w-5 h-5 text-amber-600" /> Tabel Interval KKTP Reguler per Mapel ({selectedClass} • {faseName})
+                      </h2>
+                      <p className="text-xs text-slate-500">
+                        Dihitung otomatis menggunakan rumus baku i = (100 − Ambang KKTP) / 3 untuk kategori PI, C, B, dan SB.
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        value={selectedSubjectId}
+                        onChange={(e) => setSelectedSubjectId(e.target.value)}
+                        className="px-3 py-1.5 rounded-xl border border-amber-300 bg-white text-xs font-black text-slate-800"
+                      >
+                        {currentClassSubjects.map((s) => (
+                          <option key={s.id} value={s.id}>{s.name}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="overflow-x-auto rounded-2xl border border-slate-200">
+                    <table className="w-full text-xs text-left">
+                      <thead className="bg-slate-100 text-slate-700 font-extrabold border-b">
+                        <tr>
+                          <th className="p-3">Mata Pelajaran</th>
+                          <th className="p-3 text-center">Ambang KKTP</th>
+                          <th className="p-3 text-center">Lebar (i)</th>
+                          <th className="p-3">PI (Belum Tuntas)</th>
+                          <th className="p-3">C (Tuntas)</th>
+                          <th className="p-3">B (Tuntas)</th>
+                          <th className="p-3">SB (Tuntas)</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {currentClassSubjects.map((s) => {
+                          const iv = computeKktpIntervals(s.kktp || 76);
+                          const [pi, c, b, sb] = iv.brackets;
+                          return (
+                            <tr
+                              key={s.id}
+                              onClick={() => setSelectedSubjectId(s.id)}
+                              className={`cursor-pointer hover:bg-amber-50/40 ${
+                                s.id === selectedSubjectId ? 'bg-amber-50/70' : ''
+                              }`}
+                            >
+                              <td className="p-3 font-bold text-slate-800">{s.name}</td>
+                              <td className="p-3 text-center font-mono font-black text-rose-700">{iv.ambang}</td>
+                              <td className="p-3 text-center font-mono text-slate-600">{iv.intervalLabel}</td>
+                              <td className="p-3 font-mono text-rose-700">{pi.min}–{pi.max}</td>
+                              <td className="p-3 font-mono text-amber-800">{c.min}–{c.max}</td>
+                              <td className="p-3 font-mono text-sky-800 font-bold">{b.min}–{b.max}</td>
+                              <td className="p-3 font-mono text-emerald-800 font-bold">{sb.min}–{sb.max}</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="p-4 rounded-2xl bg-teal-50 border border-teal-200 text-xs text-teal-950 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="font-display font-black text-sm text-teal-900">
+                      Koneksi Otomatis KKTP Inklusi → Nilai Akhir &amp; e-Rapor
+                    </div>
+                    <p className="text-[11px] text-teal-800 mt-0.5 leading-relaxed">
+                      Setiap perubahan <strong>Ambang KKTP Inklusi</strong> &amp; rentang interval (<strong>PI, C, B, SB</strong>) langsung menjadi acuan ketuntasan pada <strong>Input Nilai Akhir</strong> serta ditampilkan di <strong>Pratinjau &amp; PDF e-Rapor</strong> khusus peserta didik berstatus <strong>Inklusi / PDBK</strong> (tersinkron se-jenjang {gradeSiblingsLabel}).
+                    </p>
+                  </div>
+                </div>
+
+                <KKTPIntervalSimulator
+                  variant="inklusi"
+                  initialAmbang={selectedInklusiInfo.ambang}
+                  subjectLabel={`Inklusi • ${selectedSubject?.name || 'Umum'}`}
+                  readOnly={isReadOnly}
+                  applyButtonLabel="Terapkan KKTP Inklusi ke Mapel Ini"
+                  applyAllButtonLabel={`Terapkan ke Semua Mapel ${selectedClass}`}
+                  onApplyAmbang={(newAmbang) => {
+                    if (!selectedSubject) return;
+                    handleSaveInklusiSubjectAmbang(selectedSubject, newAmbang);
+                  }}
+                  onApplyAllSubjects={(newAmbang) => {
+                    if (isReadOnly) return;
+                    const clamped = clampKktpAmbang(newAmbang);
+                    const nextMap = saveInclusionKktpForAllSubjectsInClass({
+                      kelas: selectedClass,
+                      subjects: currentClassSubjects,
+                      kktp: clamped,
+                      npsn: profile?.npsn,
+                      updatedBy: activeUser?.name || 'guru',
+                    });
+                    setInklusiKktpMap(nextMap);
+                    showToast(
+                      `Seluruh mapel inklusi jenjang ${gradeSiblingsLabel} diatur ke Ambang ${clamped} dan tersambung ke e-Rapor!`,
+                      'success'
+                    );
+                  }}
+                />
+
+                <div className="bg-white p-6 rounded-3xl shadow-md border border-slate-100 space-y-5">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+                    <div>
+                      <span className="text-xs font-extrabold uppercase bg-teal-100 text-teal-900 px-3 py-1 rounded-full">
+                        KKTP Khusus Peserta Didik Berkebutuhan Khusus (PDBK)
+                      </span>
+                      <h2 className="text-xl font-display font-black text-slate-800 mt-1 flex items-center gap-2">
+                        <CheckSquare className="w-5 h-5 text-teal-600" /> Tabel Rentang Interval Nilai KKTP Inklusi ({selectedClass} • {faseName})
+                      </h2>
+                      <p className="text-xs text-slate-500">
+                        Klik baris mata pelajaran untuk simulasi, atau ubah langsung angka <strong>Ambang Inklusi</strong> di tabel untuk menyimpan intervalnya.
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        value={selectedSubjectId}
+                        onChange={(e) => setSelectedSubjectId(e.target.value)}
+                        className="px-3 py-1.5 rounded-xl border border-teal-300 bg-white text-xs font-black text-slate-800"
+                      >
+                        {currentClassSubjects.map((s) => (
+                          <option key={s.id} value={s.id}>{s.name}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="overflow-x-auto rounded-2xl border border-slate-200">
+                    <table className="w-full text-xs text-left">
+                      <thead className="bg-teal-50/90 text-teal-950 font-extrabold border-b border-teal-200">
+                        <tr>
+                          <th className="p-3">Mata Pelajaran</th>
+                          <th className="p-3 text-center">KKTP Reguler</th>
+                          <th className="p-3 text-center">Ambang Inklusi</th>
+                          <th className="p-3 text-center">Lebar (i)</th>
+                          <th className="p-3">PI (Perlu Intervensi)</th>
+                          <th className="p-3">C (Tuntas Minimal)</th>
+                          <th className="p-3">B (Tuntas Optimal)</th>
+                          <th className="p-3">SB (Sangat Baik)</th>
+                          <th className="p-3 text-center">Sumber</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {currentClassSubjects.map((s) => {
+                          const info = getEffectiveInclusionKktpForSubject(
+                            selectedClass,
+                            s,
+                            s.kktp || 76,
+                            inklusiKktpMap
+                          );
+                          const iv = computeKktpIntervals(info.ambang);
+                          const [pi, c, b, sb] = iv.brackets;
+                          return (
+                            <tr
+                              key={s.id}
+                              onClick={() => setSelectedSubjectId(s.id)}
+                              className={`cursor-pointer hover:bg-teal-50/40 ${
+                                s.id === selectedSubjectId ? 'bg-teal-50/75' : ''
+                              }`}
+                            >
+                              <td className="p-3 font-bold text-slate-800">{s.name}</td>
+                              <td className="p-3 text-center font-mono text-slate-500 font-bold">
+                                {s.kktp || 76}
+                              </td>
+                              <td
+                                className="p-2.5 text-center"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                {isReadOnly ? (
+                                  <span className="font-mono font-black text-teal-800">{iv.ambang}</span>
+                                ) : (
+                                  <input
+                                    type="number"
+                                    min={40}
+                                    max={97}
+                                    defaultValue={iv.ambang}
+                                    key={`${selectedClass}_${s.id}_${iv.ambang}`}
+                                    onBlur={(e) => {
+                                      const parsed = Number(e.target.value);
+                                      if (Number.isFinite(parsed) && clampKktpAmbang(parsed) !== iv.ambang) {
+                                        handleSaveInklusiSubjectAmbang(s, parsed);
+                                      }
+                                    }}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter') {
+                                        (e.target as HTMLInputElement).blur();
+                                      }
+                                    }}
+                                    className="w-16 text-center px-2 py-1 rounded-lg border border-teal-300 bg-white font-mono font-black text-teal-900 focus:border-teal-600 outline-none"
+                                  />
+                                )}
+                              </td>
+                              <td className="p-3 text-center font-mono text-slate-600">{iv.intervalLabel}</td>
+                              <td className="p-3 font-mono text-rose-700 font-semibold">{pi.min}–{pi.max}</td>
+                              <td className="p-3 font-mono text-amber-800 font-semibold">{c.min}–{c.max}</td>
+                              <td className="p-3 font-mono text-sky-800 font-bold">{b.min}–{b.max}</td>
+                              <td className="p-3 font-mono text-emerald-800 font-bold">{sb.min}–{sb.max}</td>
+                              <td className="p-3 text-center">
+                                {info.isExplicit ? (
+                                  <span className="inline-block px-2 py-0.5 rounded-full bg-teal-100 text-teal-900 border border-teal-300 text-[10px] font-black">
+                                    Diatur Khusus
+                                  </span>
+                                ) : (
+                                  <span className="inline-block px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[10px] font-bold">
+                                    Default (60)
+                                  </span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {/* Daftar Siswa Inklusi Terhubung di Rombel Aktif */}
+                  <div className="rounded-2xl border border-teal-200 bg-teal-50/40 p-4 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="font-display font-black text-xs text-teal-950 uppercase tracking-wide">
+                        Peserta Didik Inklusi Terhubung di {selectedClass} ({inclusionStudentsInClass.length} Siswa)
+                      </h3>
+                      <span className="text-[11px] font-bold text-teal-800">
+                        Otomatis memakai rentang interval KKTP Inklusi di e-Rapor
+                      </span>
+                    </div>
+                    {inclusionStudentsInClass.length === 0 ? (
+                      <p className="text-xs text-slate-600">
+                        Belum ada siswa yang dipetakan sebagai Inklusi di {selectedClass}. Pengaturan tetap tersimpan untuk jenjang {gradeSiblingsLabel} dan akan otomatis aktif begitu ada siswa dengan Jenis Inklusi di Menu Data Siswa.
+                      </p>
+                    ) : (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                        {inclusionStudentsInClass.map((st) => (
+                          <div
+                            key={st.id}
+                            className="bg-white border border-teal-200 rounded-xl px-3 py-2 flex items-center justify-between gap-2"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-bold text-xs text-slate-900 truncate">{st.nama}</div>
+                              <div className="text-[10.5px] text-teal-800 font-semibold truncate">
+                                {st.kebutuhanKhusus || 'Inklusi / PDBK'}
+                              </div>
+                            </div>
+                            <span className="px-2 py-0.5 rounded-lg bg-teal-100 text-teal-900 font-mono font-black text-[10px] shrink-0">
+                              KKTP {selectedInklusiInfo.ambang}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </>
+            )}
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* 3.4 Menu Ekstrakurikuler */}
       {subType === 'ekskul' && (
@@ -2770,6 +3176,53 @@ export const KurikulumTabs: React.FC<Props> = ({
                 className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-display font-bold text-xs cursor-pointer"
               >
                 Tutup
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Modal Konfirmasi Kosongkan CP & TP */}
+      {clearingMode && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-md:max-w-md w-full p-6 shadow-2xl border border-rose-200 space-y-5 animate-in zoom-in-95">
+            <div className="flex items-center gap-3 text-rose-600">
+              <div className="w-12 h-12 rounded-2xl bg-rose-100 flex items-center justify-center shrink-0">
+                <AlertCircle className="w-6 h-6" />
+              </div>
+              <div>
+                <h3 className="font-display font-black text-base text-slate-900">
+                  {clearingMode === 'reguler'
+                    ? 'Kosongkan Seluruh CP & TP Reguler?'
+                    : clearingMode === 'inklusi'
+                    ? 'Kosongkan Seluruh CP & TP Inklusi?'
+                    : 'Kosongkan Semua CP & TP (Reguler & Inklusi)?'}
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Tindakan ini permanen dan menghapus seluruh deskripsi CP serta daftar TP dari penyimpanan lokal dan Cloud Firestore. Data yang dihapus tidak dapat dikembalikan.
+                </p>
+              </div>
+            </div>
+
+            <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-xs text-rose-900 font-medium">
+              ⚠️ <strong>Peringatan Sistem:</strong> Pastikan Anda telah mencadangkan data penting atau mengekspor template sebelum melakukan pengosongan database kurikulum.
+            </div>
+
+            <div className="flex justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                disabled={isClearing}
+                onClick={() => setClearingMode(null)}
+                className="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={isClearing}
+                onClick={() => void handleExecuteClearCpTp()}
+                className="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black shadow-md flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {isClearing ? 'Menghapus Permanen...' : 'Ya, Kosongkan Sekarang'}
               </button>
             </div>
           </div>

@@ -8,6 +8,7 @@ import {
 } from './storage';
 import { getGradeNumberFromClass } from '../data/classCurriculumData';
 import { pushAllDataToCloud } from './cloudSync';
+import { IMMUTABLE_BUNDLE_IDS, safeWriteBundledDoc } from './immutableStorage';
 
 export interface CpTpImportResult {
   totalRows: number;
@@ -241,6 +242,16 @@ export async function parseAndApplyCpTpExcel(
 
   const syncedByClass = syncSubjectsByClassPerGrade();
   try {
+    void safeWriteBundledDoc({
+      bundleId: IMMUTABLE_BUNDLE_IDS.CP_TP,
+      npsn: currentNpsn,
+      guardNonEmptyTarget: syncedByClass,
+      payload: {
+        subjectsByClass: syncedByClass,
+        updatedAt: new Date().toISOString(),
+      },
+      merge: true,
+    });
     pushAllDataToCloud({ subjectsByClass: syncedByClass });
   } catch {
     // Non-blocking cloud push

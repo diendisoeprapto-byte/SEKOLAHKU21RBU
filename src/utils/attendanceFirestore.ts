@@ -1,12 +1,14 @@
 import {
-  collection,
   doc,
   writeBatch,
   onSnapshot,
   setDoc,
+  deleteField,
   serverTimestamp,
   getDoc,
   getDocs,
+  query,
+  limit,
 } from 'firebase/firestore';
 import {
   db,
@@ -25,9 +27,9 @@ import { KaldikDay } from '../types';
 import {
   IMMUTABLE_BUNDLE_IDS,
   isEmptyCorePayload,
-  safeMergeBundledField,
-  safeWriteBundledDoc,
+  readBundledDocOnce,
   sanitizeBundleSegment,
+  stripUndefinedDeep,
 } from './immutableStorage';
 
 export const ATTENDANCE_COLLECTION = 'attendance';
@@ -36,7 +38,8 @@ export const KALDIK_DOC_ID = 'kaldik_days';
 
 const PENDING_ATTENDANCE_UPSERTS_KEY = 'sekolahku_pending_attendance_upserts_v1';
 const PENDING_ATTENDANCE_DELETES_KEY = 'sekolahku_pending_attendance_deletes_v1';
-const ATTENDANCE_WRITE_TIMEOUT_MS = 5000;
+const ATTENDANCE_WRITE_TIMEOUT_MS = 6000;
+const MAX_SCAN_BY_DATE_BYTES = 620 * 1024;
 
 async function withAttendanceTimeout<T>(
   promise: Promise<T>,
@@ -200,111 +203,171 @@ export function applyPendingAttendanceOverlay(
   return merged;
 }
 
-async function commitAttendanceUpsertChunks(records: AttendanceRecordItem[]): Promise<boolean> {
-  if (!records || records.length === 0) return true;
-  if (isFirestoreQuotaPaused()) return false;
-  const CHUNK_SIZE = 350;
-  const chunks: AttendanceRecordItem[][] = [];
-  for (let i = 0; i < records.length; i += CHUNK_SIZE) {
-    chunks.push(records.slice(i, i + CHUNK_SIZE));
-  }
+type PackedScanValue = { s: string; t: string; u?: string } | string;
 
-  let allSucceeded = true;
-  const nowIso = new Date().toISOString();
+function buildSizeSafeScanByDate(
+  records: AttendanceRecordItem[]
+): Record<string, Record<string, PackedScanValue>> {
+  const byDate: Record<string, Record<string, PackedScanValue>> = {};
+  records.forEach((rec) => {
+    if (!rec.date || !rec.studentId) return;
+    const dk = sanitizeBundleSegment(rec.date);
+    const sk = sanitizeBundleSegment(rec.studentId);
+    if (!byDate[dk]) byDate[dk] = {};
+    byDate[dk][sk] = {
+      s: rec.status,
+      t: rec.time || '07:00',
+      ...(rec.updatedAt ? { u: rec.updatedAt } : {}),
+    };
+  });
 
-  for (let i = 0; i < chunks.length; i += 3) {
-    if (isFirestoreQuotaPaused()) {
-      allSucceeded = false;
+  const sortedDatesDesc = Object.keys(byDate).sort((a, b) => b.localeCompare(a));
+  const bounded: Record<string, Record<string, PackedScanValue>> = {};
+  let approxBytes = 64;
+  for (const dk of sortedDatesDesc) {
+    const dayStrLen = JSON.stringify(byDate[dk]).length + dk.length + 12;
+    if (approxBytes + dayStrLen > MAX_SCAN_BY_DATE_BYTES && Object.keys(bounded).length > 0) {
       break;
     }
-    const group = chunks.slice(i, i + 3);
-    const results = await Promise.all(
-      group.map(async (chunk) => {
-        const batch = writeBatch(db);
-        chunk.forEach((rec) => {
-          const docId = rec.id || `${rec.date}_${rec.studentId}`;
-          const docRef = tenantDoc(ATTENDANCE_COLLECTION, docId);
-          batch.set(
-            docRef,
-            {
-              ...rec,
-              id: docId,
-              updatedAt: rec.updatedAt || nowIso,
-              serverTime: serverTimestamp(),
-            },
-            { merge: true }
-          );
-        });
-        const ok = await withAttendanceTimeout(
-          batch.commit().then(() => true).catch((err) => {
-            if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
-            console.warn('Attendance batch commit warning:', err);
-            return false;
-          }),
-          ATTENDANCE_WRITE_TIMEOUT_MS,
-          false
-        );
-        if (ok) {
-          removePendingAttendanceUpserts(
-            chunk.flatMap((r) => [r.id || `${r.date}_${r.studentId}`, `${r.date}_${r.studentId}`])
-          );
-        }
-        return ok;
-      })
-    );
-    if (results.some((r) => !r)) {
-      allSucceeded = false;
-    }
+    bounded[dk] = byDate[dk];
+    approxBytes += dayStrLen;
   }
-  return allSucceeded;
+  return bounded;
 }
 
-async function commitAttendanceDeleteChunks(recordIds: string[]): Promise<boolean> {
+function extractAttendanceMapFromScanByDate(
+  scanByDate: Record<string, Record<string, any>> | undefined | null
+): Record<string, AttendanceRecordItem> {
+  const map: Record<string, AttendanceRecordItem> = {};
+  if (!scanByDate || typeof scanByDate !== 'object') return map;
+
+  Object.entries(scanByDate).forEach(([dateKey, studentsMap]) => {
+    if (!studentsMap || typeof studentsMap !== 'object' || Array.isArray(studentsMap)) return;
+    Object.entries(studentsMap).forEach(([studentId, rawVal]) => {
+      if (!rawVal) return;
+      let status = 'Hadir';
+      let time = '07:00';
+      let updatedAt: string | undefined;
+      if (typeof rawVal === 'string') {
+        const [s, t] = rawVal.split('|');
+        if (s) status = s;
+        if (t) time = t;
+      } else if (typeof rawVal === 'object') {
+        status = rawVal.s || rawVal.status || 'Hadir';
+        time = rawVal.t || rawVal.time || '07:00';
+        updatedAt = rawVal.u || rawVal.updatedAt;
+      }
+      const key = `${dateKey}_${studentId}`;
+      map[key] = {
+        id: key,
+        studentId,
+        date: dateKey,
+        status: status as AttendanceRecordItem['status'],
+        time,
+        ...(updatedAt ? { updatedAt } : {}),
+      };
+    });
+  });
+
+  return map;
+}
+
+function parseRecordIdToDateAndStudent(recordId: string): { date?: string; studentId?: string } {
+  const match = String(recordId || '').match(/^(\d{4}-\d{2}-\d{2})_(.+)$/);
+  if (match) {
+    return { date: match[1], studentId: match[2] };
+  }
+  return {};
+}
+
+async function commitAttendanceUpsertToBundle(records: AttendanceRecordItem[]): Promise<boolean> {
+  if (!records || records.length === 0) return true;
+  if (isFirestoreQuotaPaused()) return false;
+  const npsn = resolveTenantNpsn();
+  const scanByDate = buildSizeSafeScanByDate(records);
+  if (Object.keys(scanByDate).length === 0) return true;
+
+  const docRef = doc(db, 'schools', npsn, 'bundled', IMMUTABLE_BUNDLE_IDS.ATTENDANCE);
+  const ok = await withAttendanceTimeout(
+    setDoc(
+      docRef,
+      stripUndefinedDeep({
+        bundleId: IMMUTABLE_BUNDLE_IDS.ATTENDANCE,
+        npsn,
+        scanByDate,
+        scanUpdatedAt: Date.now(),
+        updatedAt: Date.now(),
+        serverTime: serverTimestamp(),
+      }),
+      { merge: true }
+    )
+      .then(() => true)
+      .catch((err) => {
+        if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
+        console.warn('Attendance bundle commit warning:', err);
+        return false;
+      }),
+    ATTENDANCE_WRITE_TIMEOUT_MS,
+    false
+  );
+
+  if (ok) {
+    removePendingAttendanceUpserts(
+      records.flatMap((r) => [r.id || `${r.date}_${r.studentId}`, `${r.date}_${r.studentId}`])
+    );
+  }
+  return ok;
+}
+
+async function commitAttendanceDeleteToBundle(recordIds: string[]): Promise<boolean> {
   if (!recordIds || recordIds.length === 0) return true;
   if (isFirestoreQuotaPaused()) return false;
+  const npsn = resolveTenantNpsn();
   const uniqueIds = Array.from(new Set(recordIds.filter(Boolean)));
-  const CHUNK_SIZE = 350;
-  const chunks: string[][] = [];
-  for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
-    chunks.push(uniqueIds.slice(i, i + CHUNK_SIZE));
-  }
+  const scanDeletes: Record<string, Record<string, any>> = {};
+  uniqueIds.forEach((id) => {
+    const parsed = parseRecordIdToDateAndStudent(id);
+    if (parsed.date && parsed.studentId) {
+      const dk = sanitizeBundleSegment(parsed.date);
+      const sk = sanitizeBundleSegment(parsed.studentId);
+      if (!scanDeletes[dk]) scanDeletes[dk] = {};
+      scanDeletes[dk][sk] = deleteField();
+    }
+  });
 
-  let allSucceeded = true;
-  for (let i = 0; i < chunks.length; i += 3) {
-    if (isFirestoreQuotaPaused()) {
-      allSucceeded = false;
-      break;
-    }
-    const group = chunks.slice(i, i + 3);
-    const results = await Promise.all(
-      group.map(async (chunk) => {
-        const batch = writeBatch(db);
-        chunk.forEach((id) => batch.delete(tenantDoc(ATTENDANCE_COLLECTION, id)));
-        const ok = await withAttendanceTimeout(
-          batch.commit().then(() => true).catch((err) => {
-            if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
-            console.warn('Attendance batch delete warning:', err);
-            return false;
-          }),
-          ATTENDANCE_WRITE_TIMEOUT_MS,
-          false
-        );
-        if (ok) {
-          removePendingAttendanceDeletes(chunk);
-        }
-        return ok;
-      })
-    );
-    if (results.some((r) => !r)) {
-      allSucceeded = false;
-    }
+  const docRef = doc(db, 'schools', npsn, 'bundled', IMMUTABLE_BUNDLE_IDS.ATTENDANCE);
+  const ok = await withAttendanceTimeout(
+    setDoc(
+      docRef,
+      {
+        bundleId: IMMUTABLE_BUNDLE_IDS.ATTENDANCE,
+        npsn,
+        ...(Object.keys(scanDeletes).length > 0 ? { scanByDate: scanDeletes } : {}),
+        scanUpdatedAt: Date.now(),
+        updatedAt: Date.now(),
+        serverTime: serverTimestamp(),
+      },
+      { merge: true }
+    )
+      .then(() => true)
+      .catch((err) => {
+        if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
+        console.warn('Attendance bundle delete warning:', err);
+        return false;
+      }),
+    ATTENDANCE_WRITE_TIMEOUT_MS,
+    false
+  );
+
+  if (ok) {
+    removePendingAttendanceDeletes(uniqueIds);
   }
-  return allSucceeded;
+  return ok;
 }
 
 /**
- * Menyimpan satu catatan kehadiran siswa secara langsung ke koleksi 'attendance' di Firestore
- * dengan pengaman antrean lokal agar tidak hilang jika koneksi melambat / offline.
+ * Menyimpan satu catatan kehadiran siswa langsung ke dokumen bundled/attendance
+ * dengan pengaman antrean lokal agar sinkron realtime hemat kuota di seluruh perangkat.
  */
 export async function saveSingleAttendanceToFirestore(
   record: AttendanceRecordItem
@@ -326,40 +389,8 @@ export async function saveSingleAttendanceToFirestore(
   notifyCloudSyncState('syncing');
 
   try {
-    const docRef = tenantDoc(ATTENDANCE_COLLECTION, docId);
-    const ok = await withAttendanceTimeout(
-      setDoc(
-        docRef,
-        {
-          ...cleanRecord,
-          serverTime: serverTimestamp(),
-        },
-        { merge: true }
-      )
-        .then(() => true)
-        .catch((err) => {
-          if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
-          console.warn('Gagal menyimpan kehadiran siswa ke Firestore:', err);
-          return false;
-        }),
-      ATTENDANCE_WRITE_TIMEOUT_MS,
-      false
-    );
+    const ok = await commitAttendanceUpsertToBundle([cleanRecord]);
     if (ok) {
-      removePendingAttendanceUpserts([docId, `${cleanRecord.date}_${cleanRecord.studentId}`]);
-      if (cleanRecord.date && cleanRecord.studentId && !isFirestoreQuotaPaused()) {
-        void safeMergeBundledField({
-          bundleId: IMMUTABLE_BUNDLE_IDS.ATTENDANCE,
-          rootField: 'scanByDate',
-          entryKey: cleanRecord.date,
-          entryValue: {
-            [sanitizeBundleSegment(cleanRecord.studentId)]: {
-              s: cleanRecord.status,
-              t: cleanRecord.time || '07:00',
-            },
-          },
-        });
-      }
       notifyCloudSyncState('connected');
     } else {
       notifyCloudSyncState('offline');
@@ -374,7 +405,7 @@ export async function saveSingleAttendanceToFirestore(
 }
 
 /**
- * Menyimpan banyak catatan kehadiran sekaligus menggunakan writeBatch (Tandai Semua Hadir / seed)
+ * Menyimpan banyak catatan kehadiran sekaligus ke dokumen bundled/attendance (1 write saja)
  */
 export async function saveBatchAttendanceToFirestore(
   records: AttendanceRecordItem[]
@@ -400,23 +431,8 @@ export async function saveBatchAttendanceToFirestore(
   notifyCloudSyncState('syncing');
 
   try {
-    const ok = await commitAttendanceUpsertChunks(normalized);
+    const ok = await commitAttendanceUpsertToBundle(normalized);
     if (ok) {
-      const scanByDate: Record<string, Record<string, { s: string; t: string }>> = {};
-      normalized.slice(-150).forEach((rec) => {
-        if (!rec.date || !rec.studentId) return;
-        const dk = sanitizeBundleSegment(rec.date);
-        const sk = sanitizeBundleSegment(rec.studentId);
-        if (!scanByDate[dk]) scanByDate[dk] = {};
-        scanByDate[dk][sk] = { s: rec.status, t: rec.time || '07:00' };
-      });
-      if (Object.keys(scanByDate).length > 0) {
-        void safeWriteBundledDoc({
-          bundleId: IMMUTABLE_BUNDLE_IDS.ATTENDANCE,
-          payload: { scanByDate },
-          merge: true,
-        });
-      }
       notifyCloudSyncState('connected');
     } else {
       notifyCloudSyncState('offline');
@@ -430,7 +446,7 @@ export async function saveBatchAttendanceToFirestore(
 }
 
 /**
- * Menghapus beberapa catatan kehadiran dari Firestore (reset harian / reset bulanan)
+ * Menghapus beberapa catatan kehadiran dari dokumen bundled/attendance
  */
 export async function deleteAttendanceRecordsFromFirestore(
   recordIds: string[]
@@ -441,7 +457,7 @@ export async function deleteAttendanceRecordsFromFirestore(
 
   enqueuePendingAttendanceDeletes(recordIds);
   try {
-    return await commitAttendanceDeleteChunks(recordIds);
+    return await commitAttendanceDeleteToBundle(recordIds);
   } catch (error) {
     console.warn('Gagal menghapus data kehadiran dari Firestore:', error);
     return false;
@@ -459,11 +475,11 @@ export async function flushPendingAttendanceToFirestore(): Promise<number> {
   let flushedCount = 0;
   try {
     if (deletes.length > 0) {
-      const delOk = await commitAttendanceDeleteChunks(deletes);
+      const delOk = await commitAttendanceDeleteToBundle(deletes);
       if (delOk) flushedCount += deletes.length;
     }
     if (upserts.length > 0) {
-      const upOk = await commitAttendanceUpsertChunks(upserts);
+      const upOk = await commitAttendanceUpsertToBundle(upserts);
       if (upOk) flushedCount += upserts.length;
     }
   } finally {
@@ -473,8 +489,7 @@ export async function flushPendingAttendanceToFirestore(): Promise<number> {
 }
 
 /**
- * Mengganti seluruh koleksi 'attendance' di Firestore agar persis sama dengan cadangan
- * (menghapus dokumen kehadiran usang lalu menulis ulang data cadangan).
+ * Mengganti riwayat kehadiran di bundled/attendance (tetap menjaga manualByTerm!)
  */
 export async function replaceAttendanceInFirestore(
   records: AttendanceRecordItem[]
@@ -490,49 +505,39 @@ export async function replaceAttendanceInFirestore(
   }
   notifyCloudSyncState('syncing');
   try {
+    const npsn = resolveTenantNpsn();
     localStorage.removeItem(PENDING_ATTENDANCE_UPSERTS_KEY);
     localStorage.removeItem(PENDING_ATTENDANCE_DELETES_KEY);
-    const colRef = tenantCollection(ATTENDANCE_COLLECTION);
+
     const normalized = records.map((rec) => ({
       ...rec,
       id: rec.id || `${rec.date}_${rec.studentId}`,
+      updatedAt: rec.updatedAt || new Date().toISOString(),
     }));
-    const targetIds = new Set(normalized.map((r) => r.id));
 
-    const existingSnap = await getDocs(colRef);
-    const staleIds: string[] = [];
-    existingSnap.forEach((docSnap) => {
-      if (!targetIds.has(docSnap.id)) {
-        staleIds.push(docSnap.id);
-      }
-    });
+    const existingBundle = await readBundledDocOnce<Record<string, any>>(
+      IMMUTABLE_BUNDLE_IDS.ATTENDANCE,
+      npsn
+    );
+    const preservedManualByTerm =
+      existingBundle?.manualByTerm && typeof existingBundle.manualByTerm === 'object'
+        ? existingBundle.manualByTerm
+        : undefined;
 
-    if (staleIds.length > 0) {
-      const CHUNK_SIZE = 350;
-      for (let i = 0; i < staleIds.length; i += CHUNK_SIZE) {
-        if (isFirestoreQuotaPaused()) return false;
-        const chunk = staleIds.slice(i, i + CHUNK_SIZE);
-        const batch = writeBatch(db);
-        chunk.forEach((id) => batch.delete(tenantDoc(ATTENDANCE_COLLECTION, id)));
-        await batch.commit();
-      }
-    }
-
-    const CHUNK_SIZE = 350;
-    for (let i = 0; i < normalized.length; i += CHUNK_SIZE) {
-      if (isFirestoreQuotaPaused()) return false;
-      const chunk = normalized.slice(i, i + CHUNK_SIZE);
-      const batch = writeBatch(db);
-      chunk.forEach((rec) => {
-        const docRef = tenantDoc(ATTENDANCE_COLLECTION, rec.id);
-        batch.set(docRef, {
-          ...rec,
-          updatedAt: rec.updatedAt || new Date().toISOString(),
-          serverTime: serverTimestamp(),
-        });
-      });
-      await batch.commit();
-    }
+    const scanByDate = buildSizeSafeScanByDate(normalized);
+    await setDoc(
+      doc(db, 'schools', npsn, 'bundled', IMMUTABLE_BUNDLE_IDS.ATTENDANCE),
+      stripUndefinedDeep({
+        bundleId: IMMUTABLE_BUNDLE_IDS.ATTENDANCE,
+        npsn,
+        scanByDate,
+        ...(preservedManualByTerm ? { manualByTerm: preservedManualByTerm } : {}),
+        scanUpdatedAt: Date.now(),
+        updatedAt: Date.now(),
+        serverTime: serverTimestamp(),
+      }),
+      { merge: false }
+    );
 
     safeSetLocalStorage('sekolahku_attendance_seeded', 'true');
     notifyCloudSyncState('connected');
@@ -549,17 +554,27 @@ export async function replaceAttendanceInFirestore(
 }
 
 export async function fetchAttendanceFromFirestore(): Promise<Record<string, AttendanceRecordItem>> {
+  const npsn = resolveTenantNpsn();
   try {
-    const colRef = tenantCollection(ATTENDANCE_COLLECTION);
-    let snapshot = await getDocs(colRef);
-    if (snapshot.empty) {
-      snapshot = await getDocs(collection(db, ATTENDANCE_COLLECTION));
+    // 1. Hemat kuota: baca 1 dokumen bundled/attendance terlebih dahulu
+    const bundled = await readBundledDocOnce<Record<string, any>>(
+      IMMUTABLE_BUNDLE_IDS.ATTENDANCE,
+      npsn
+    );
+    if (bundled && bundled.scanByDate && typeof bundled.scanByDate === 'object') {
+      const map = extractAttendanceMapFromScanByDate(bundled.scanByDate);
+      return applyPendingAttendanceOverlay(map);
     }
+
+    // 2. Migrasi sekali pakai hanya jika bundled/attendance.scanByDate belum tersedia
+    const colRef = tenantCollection(ATTENDANCE_COLLECTION, npsn);
+    const snapshot = await getDocs(query(colRef, limit(1200)));
     const map: Record<string, AttendanceRecordItem> = {};
+    const list: AttendanceRecordItem[] = [];
     snapshot.forEach((docSnap) => {
       const data = docSnap.data() as AttendanceRecordItem;
       const key = data.date && data.studentId ? `${data.date}_${data.studentId}` : docSnap.id;
-      map[key] = {
+      const item: AttendanceRecordItem = {
         id: docSnap.id,
         studentId: data.studentId,
         date: data.date,
@@ -567,7 +582,13 @@ export async function fetchAttendanceFromFirestore(): Promise<Record<string, Att
         time: data.time || '07:00',
         ...(data.updatedAt ? { updatedAt: data.updatedAt } : {}),
       };
+      map[key] = item;
+      list.push(item);
     });
+
+    if (list.length > 0) {
+      void commitAttendanceUpsertToBundle(list);
+    }
     return applyPendingAttendanceOverlay(map);
   } catch (error) {
     console.error('Gagal mengambil data kehadiran dari Firestore:', error);
@@ -576,7 +597,8 @@ export async function fetchAttendanceFromFirestore(): Promise<Record<string, Att
 }
 
 /**
- * Realtime listener onSnapshot untuk koleksi 'attendance' di Firestore (schools/{npsn}/attendance)
+ * Realtime listener onSnapshot untuk 1 dokumen tunggal schools/{npsn}/bundled/attendance
+ * sehingga seluruh perangkat menerima perubahan presensi instan tanpa memindai koleksi attendance.
  */
 export function subscribeToAttendanceCollection(
   onUpdate: (
@@ -587,28 +609,20 @@ export function subscribeToAttendanceCollection(
 ): () => void {
   const npsn = resolveTenantNpsn();
   let checkedLegacy = false;
-  try {
-    const colRef = tenantCollection(ATTENDANCE_COLLECTION, npsn);
-    const unsubscribe = onSnapshot(
-      colRef,
-      (snapshot) => {
-        const map: Record<string, AttendanceRecordItem> = {};
-        snapshot.forEach((docSnap) => {
-          const data = docSnap.data() as AttendanceRecordItem;
-          const key = data.date && data.studentId ? `${data.date}_${data.studentId}` : docSnap.id;
-          map[key] = {
-            id: docSnap.id,
-            studentId: data.studentId,
-            date: data.date,
-            status: data.status,
-            time: data.time || '07:00',
-            ...(data.updatedAt ? { updatedAt: data.updatedAt } : {}),
-          };
-        });
 
-        if (Object.keys(map).length === 0 && !checkedLegacy && !snapshot.metadata?.fromCache) {
+  try {
+    const bundleRef = doc(db, 'schools', npsn, 'bundled', IMMUTABLE_BUNDLE_IDS.ATTENDANCE);
+    const unsubscribe = onSnapshot(
+      bundleRef,
+      (snap) => {
+        const fromCache = Boolean(snap.metadata?.fromCache);
+        const data = snap.exists() ? (snap.data() as Record<string, any>) : null;
+        const hasScanBucket =
+          Boolean(data) && data!.scanByDate && typeof data!.scanByDate === 'object';
+
+        if (!hasScanBucket && !fromCache && !checkedLegacy) {
           checkedLegacy = true;
-          void getDocs(collection(db, ATTENDANCE_COLLECTION))
+          void getDocs(query(tenantCollection(ATTENDANCE_COLLECTION, npsn), limit(1200)))
             .then((legacySnap) => {
               if (legacySnap.empty) {
                 const overlaid = applyPendingAttendanceOverlay({});
@@ -618,15 +632,15 @@ export function subscribeToAttendanceCollection(
               const legacyMap: Record<string, AttendanceRecordItem> = {};
               const legacyArr: AttendanceRecordItem[] = [];
               legacySnap.forEach((docSnap) => {
-                const data = docSnap.data() as AttendanceRecordItem;
-                const key = data.date && data.studentId ? `${data.date}_${data.studentId}` : docSnap.id;
+                const d = docSnap.data() as AttendanceRecordItem;
+                const key = d.date && d.studentId ? `${d.date}_${d.studentId}` : docSnap.id;
                 const rec: AttendanceRecordItem = {
                   id: docSnap.id,
-                  studentId: data.studentId,
-                  date: data.date,
-                  status: data.status,
-                  time: data.time || '07:00',
-                  ...(data.updatedAt ? { updatedAt: data.updatedAt } : {}),
+                  studentId: d.studentId,
+                  date: d.date,
+                  status: d.status,
+                  time: d.time || '07:00',
+                  ...(d.updatedAt ? { updatedAt: d.updatedAt } : {}),
                 };
                 legacyMap[key] = rec;
                 legacyArr.push(rec);
@@ -634,21 +648,29 @@ export function subscribeToAttendanceCollection(
               const overlaid = applyPendingAttendanceOverlay(legacyMap);
               saveStoredAttendance(overlaid);
               onUpdate(overlaid, { empty: Object.keys(overlaid).length === 0, fromCache: false });
+              if (legacyArr.length > 0) {
+                void commitAttendanceUpsertToBundle(legacyArr);
+              }
             })
             .catch(() => {});
           return;
         }
 
-        const overlaid = applyPendingAttendanceOverlay(map);
+        if (!hasScanBucket) {
+          // Dokumen hanya berisi manualByTerm (atau masih cache kosong), jangan hapus data scan lokal
+          return;
+        }
+
+        const baseMap = extractAttendanceMapFromScanByDate(data!.scanByDate);
+        const overlaid = applyPendingAttendanceOverlay(baseMap);
         const isEmpty = Object.keys(overlaid).length === 0;
-        const fromCache = Boolean(snapshot.metadata?.fromCache);
         if (!isEmpty || !fromCache) {
           saveStoredAttendance(overlaid);
         }
         onUpdate(overlaid, { empty: isEmpty, fromCache });
       },
       (error) => {
-        console.error('Error listener onSnapshot attendance:', error);
+        console.error('Error listener onSnapshot bundled attendance:', error);
         if (onError) onError(error);
       }
     );

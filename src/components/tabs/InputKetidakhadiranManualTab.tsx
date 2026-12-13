@@ -63,7 +63,7 @@ const getLegacyManualAttendanceStorageKey = (
   return `${LEGACY_MANUAL_ABSEN_STORAGE_PREFIX}_${cleanClass}_${cleanYear}_${cleanSem}`;
 };
 
-const getManualTermEntryKey = (kelas: string, year: string, semester: string): string =>
+export const getManualTermEntryKey = (kelas: string, year: string, semester: string): string =>
   sanitizeBundleSegment(`${kelas || 'Kelas_6A'}_${year || '2026-2027'}_${semester || 'Semester_1'}`);
 
 export const getStoredManualAttendanceForTerm = (
@@ -162,6 +162,7 @@ export const InputKetidakhadiranManualTab: React.FC<Props> = ({
         if (cloudTermMap && typeof cloudTermMap === 'object' && !Array.isArray(cloudTermMap) && Object.keys(cloudTermMap).length > 0) {
           setAbsenMap(cloudTermMap);
           saveStoredManualAttendanceForTerm(selectedClass, selectedYear, selectedSemester, cloudTermMap);
+          window.dispatchEvent(new Event('sekolahku-cloud-sync-updated'));
         }
         setIsLoadingCloud(false);
       },
@@ -225,6 +226,7 @@ export const InputKetidakhadiranManualTab: React.FC<Props> = ({
           },
           npsn: profile.npsn,
         });
+        window.dispatchEvent(new Event('sekolahku-cloud-sync-updated'));
       }
 
       showToast(`Rekap ketidakhadiran manual rombel ${selectedClass} berhasil disimpan permanen!`, 'success');

@@ -78,13 +78,17 @@ import {
   IMMUTABLE_BUNDLE_IDS,
   IMMUTABLE_LOCAL_KEYS,
   isDeletingRef,
-  hasPendingLocalChangesRef,
   isEmptyCorePayload,
   safeWriteBundledDoc,
   setPendingLocalChanges,
   subscribeToBundledDoc,
   writeImmutableLocalJson,
 } from './utils/immutableStorage';
+import { subscribeToAkademikMetaBundle } from './utils/akademikMetaFirestore';
+import {
+  KKTP_INKLUSI_UPDATED_EVENT,
+  normalizeInclusionKktpMap,
+} from './utils/kktpInklusiStorage';
 import { DEFAULT_SCHOOL_PROFILE, DEFAULT_TEACHERS, DEFAULT_STUDENTS, DEFAULT_SUBJECTS, DEFAULT_KALDIK_HOLIDAYS } from './data/defaultData';
 import { getGradeNumberFromClass } from './data/classCurriculumData';
 
@@ -488,6 +492,7 @@ export default function App() {
       IMMUTABLE_LOCAL_KEYS.FINAL_GRADE_LOCK,
       IMMUTABLE_LOCAL_KEYS.INKLUSI_CP_TP,
       IMMUTABLE_LOCAL_KEYS.KKTP_SETTINGS,
+      IMMUTABLE_LOCAL_KEYS.KKTP_INKLUSI_SETTINGS,
       IMMUTABLE_LOCAL_KEYS.BUKU_INDUK,
       STORAGE_KEYS.TKA_QUESTIONS,
       STORAGE_KEYS.CBT_EXAMS,
@@ -876,7 +881,7 @@ export default function App() {
       const unsubTeachers = subscribeToTeachersCollection(async (firestoreTeachers) => {
         await idbHydrationPromise;
         if (!isMounted) return;
-        if (isDeletingRef.current || hasPendingLocalChangesRef.current) return;
+        if (isDeletingRef.current) return;
 
         teachersCollectionLoadedRef.current = true;
         markLargeCollectionHydratedFromCloud(STORAGE_KEYS.TEACHERS);
@@ -907,25 +912,38 @@ export default function App() {
       });
 
       // Realtime listener dokumen bundled permanen CP & TP (Reguler) -> schools/{npsn}/bundled/cp_tp
-      const unsubCpTpBundle = subscribeToBundledDoc<{ subjectsByClass?: Record<string, Subject[]> }>({
+      const unsubCpTpBundle = subscribeToBundledDoc<{
+        subjectsByClass?: Record<string, Subject[]>;
+        cpClearedAt?: number;
+      }>({
         bundleId: IMMUTABLE_BUNDLE_IDS.CP_TP,
         npsn: getStoredProfile().npsn,
         onData: (bundleData) => {
           if (!isMounted) return;
           const incomingByClass = bundleData?.subjectsByClass;
-          if (incomingByClass && typeof incomingByClass === 'object' && !isEmptyCorePayload(incomingByClass)) {
+          const cpClearedAt = Number(bundleData?.cpClearedAt || 0);
+          if (
+            incomingByClass &&
+            typeof incomingByClass === 'object' &&
+            (!isEmptyCorePayload(incomingByClass) || cpClearedAt > 0)
+          ) {
             runWithoutStorageSync(() => {
               const syncedByClass = syncSubjectsByClassPerGrade(incomingByClass);
               safeSetLocalStorage(STORAGE_KEYS.SUBJECTS_BY_CLASS, JSON.stringify(syncedByClass));
               setSubjects(getStoredSubjectsForClass(activeClassRef.current));
             });
+            window.dispatchEvent(new Event('sekolahku-cloud-sync-updated'));
           }
         },
       });
 
+      // Realtime listener dokumen bundled akademik_meta (catatan wali, ekskul, jumlah asesmen, tkaCpTp)
+      const unsubAkademikMeta = subscribeToAkademikMetaBundle(getStoredProfile().npsn);
+
       // Realtime listener dokumen bundled permanen KKTP -> schools/{npsn}/bundled/kktp_settings
       const unsubKktpBundle = subscribeToBundledDoc<{
         byClassAndSubject?: Record<string, { kelas?: string; subjectId?: string; kktp?: number }>;
+        inklusiByClassAndSubject?: Record<string, { kelas?: string; subjectId?: string; subjectName?: string; kktp?: number; updatedAt?: string; updatedBy?: string }>;
       }>({
         bundleId: IMMUTABLE_BUNDLE_IDS.KKTP_SETTINGS,
         npsn: getStoredProfile().npsn,
@@ -958,6 +976,17 @@ export default function App() {
               }
             });
           }
+
+          const rawInklusiKktp = bundleData?.inklusiByClassAndSubject;
+          if (rawInklusiKktp && typeof rawInklusiKktp === 'object' && !isEmptyCorePayload(rawInklusiKktp)) {
+            const normalizedInklusi = normalizeInclusionKktpMap(rawInklusiKktp);
+            if (!isEmptyCorePayload(normalizedInklusi)) {
+              runWithoutStorageSync(() => {
+                writeImmutableLocalJson(IMMUTABLE_LOCAL_KEYS.KKTP_INKLUSI_SETTINGS, normalizedInklusi);
+                window.dispatchEvent(new CustomEvent(KKTP_INKLUSI_UPDATED_EVENT));
+              });
+            }
+          }
         },
       });
 
@@ -968,6 +997,7 @@ export default function App() {
         unsubUsers();
         unsubKaldik();
         unsubCpTpBundle();
+        unsubAkademikMeta();
         unsubKktpBundle();
       };
     };

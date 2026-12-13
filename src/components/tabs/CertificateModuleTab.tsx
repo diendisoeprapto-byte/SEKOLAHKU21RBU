@@ -11,7 +11,17 @@ import {
   getStoredCustomCertBg,
   setStoredCustomCertBg,
 } from '../../utils/sertifikatExport';
-import { getEffectiveSubjectGrade } from '../../utils/finalGradeFirestore';
+import {
+  getEffectiveSubjectGrade,
+  loadAllFinalGradesForClassFromCloud,
+  subscribeToFinalGradeBundle,
+} from '../../utils/finalGradeFirestore';
+import {
+  loadAllAssessmentsForClassFromCloud,
+  subscribeToClassAssessmentsBundle,
+} from '../../utils/assessmentFirestore';
+import { calculateClassStudentRankings } from '../../utils/rankingHelper';
+import { getStoredSubjectsForClass } from '../../utils/storage';
 
 interface Props {
   profile: SchoolProfile;
@@ -74,22 +84,58 @@ export const CertificateModuleTab: React.FC<Props> = ({
     [students, selectedStudentId, filteredStudents]
   );
 
+  const [gradeSyncTick, setGradeSyncTick] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    const bump = () => {
+      if (active) setGradeSyncTick((t) => t + 1);
+    };
+
+    void Promise.all([
+      loadAllFinalGradesForClassFromCloud(activeYear, activeSemester, activeClass, profile.npsn),
+      loadAllAssessmentsForClassFromCloud(activeYear, activeSemester, activeClass, profile.npsn),
+    ]).then(bump);
+
+    const unsubGrades = subscribeToFinalGradeBundle({
+      academicYear: activeYear,
+      semester: activeSemester,
+      className: activeClass,
+      npsn: profile.npsn,
+      onUpdate: bump,
+    });
+    const unsubAssessments = subscribeToClassAssessmentsBundle({
+      academicYear: activeYear,
+      semester: activeSemester,
+      className: activeClass,
+      npsn: profile.npsn,
+      onUpdate: bump,
+    });
+    window.addEventListener('sekolahku-cloud-sync-updated', bump);
+    return () => {
+      active = false;
+      unsubGrades();
+      unsubAssessments();
+      window.removeEventListener('sekolahku-cloud-sync-updated', bump);
+    };
+  }, [activeYear, activeSemester, activeClass, profile.npsn]);
+
   const studentRataRata = useMemo(() => {
-    if (!currentStudent) return 88.5;
-    try {
-      const rawGrades = localStorage.getItem(`sekolahku_grades_${activeYear}_${activeSemester}_${currentStudent.id}`);
-      if (rawGrades) {
-        const parsed = JSON.parse(rawGrades);
-        const vals = Object.values(parsed).map((v: any) => Number(v?.nilaiAkhir || v || 0)).filter((n) => n > 0);
-        if (vals.length > 0) {
-          return vals.reduce((a, b) => a + b, 0) / vals.length;
-        }
-      }
-    } catch {
-      // ignore
+    if (!currentStudent) return 0;
+    const subjectsForClass = getStoredSubjectsForClass(activeClass);
+    const rankings = calculateClassStudentRankings(
+      students,
+      subjectsForClass,
+      activeClass,
+      activeYear,
+      activeSemester
+    );
+    const row = rankings.studentRows.find((r) => r.student.id === currentStudent.id);
+    if (row && row.average > 0) {
+      return Number(row.average);
     }
-    return 89.2;
-  }, [currentStudent, activeYear, activeSemester]);
+    return 0;
+  }, [currentStudent, students, activeClass, activeYear, activeSemester, gradeSyncTick]);
 
   const handleUploadBg = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];

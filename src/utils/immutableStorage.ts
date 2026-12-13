@@ -44,6 +44,7 @@ export const IMMUTABLE_LOCAL_KEYS = {
   KOKURIKULER_PREFIX: 'serbu21_data_kokurikuler_',
   INKLUSI_CP_TP: 'serbu21_data_inklusi_cp_tp',
   KKTP_SETTINGS: 'serbu21_data_kktp_settings',
+  KKTP_INKLUSI_SETTINGS: 'serbu21_data_kktp_inklusi_settings',
   BUKU_INDUK: 'serbu21_data_buku_induk',
   MEDIA_AJAR_PREFIX: 'serbu21_data_media_ajar_',
   PERPUSTAKAAN_PREFIX: 'serbu21_data_perpustakaan_',
@@ -56,6 +57,7 @@ export const IMMUTABLE_BUNDLE_IDS = {
   ATTENDANCE: 'attendance',
   CP_TP: 'cp_tp',
   KKTP_SETTINGS: 'kktp_settings',
+  AKADEMIK_META: 'akademik_meta',
   BUKU_INDUK: 'buku_induk',
   MEDIA_AJAR: 'media_ajar',
   PERPUSTAKAAN: 'perpustakaan',
@@ -72,6 +74,10 @@ export function sanitizeBundleSegment(raw: string): string {
 
 export function getImmutableGradesBundleId(className: string, semester: string): string {
   return `grades_${sanitizeBundleSegment(className)}_${sanitizeBundleSegment(semester)}`;
+}
+
+export function getImmutableAssessmentsBundleId(className: string, semester: string): string {
+  return `assess_${sanitizeBundleSegment(className)}_${sanitizeBundleSegment(semester)}`;
 }
 
 export function getImmutableKokurikulerBundleId(className: string, semester: string): string {
@@ -426,8 +432,8 @@ export function subscribeToBundledDoc<T = Record<string, any>>(params: {
     return onSnapshot(
       doc(db, 'schools', tenant, 'bundled', params.bundleId),
       (snap) => {
-        if (isDeletingRef.current || hasPendingLocalChangesRef.current) {
-          // Abaikan snapshot server sementara selama aksi hapus lokal atau perubahan lokal berlangsung
+        if (isDeletingRef.current) {
+          // Abaikan snapshot server sementara selama aksi hapus lokal berlangsung
           return;
         }
         if (snap.exists()) {
