@@ -179,6 +179,8 @@ export const KurikulumTabs: React.FC<Props> = ({
   // States untuk modal konfirmasi kosongkan CP & TP
   const [clearingMode, setClearingMode] = useState<'reguler' | 'inklusi' | 'all' | null>(null);
   const [isClearing, setIsClearing] = useState(false);
+  const [editingInklusiItem, setEditingInklusiItem] = useState<InklusiCpTpItem | null>(null);
+  const [isSavingInklusiEdit, setIsSavingInklusiEdit] = useState(false);
 
   useEffect(() => {
     const syncInklusiKktp = () => setInklusiKktpMap(getStoredInclusionKktpMap());
@@ -955,6 +957,42 @@ export const KurikulumTabs: React.FC<Props> = ({
     }
   };
 
+  const handleSaveInklusiEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingInklusiItem || isReadOnly) return;
+    if (!editingInklusiItem.deskripsi_tp.trim()) {
+      showToast('Deskripsi TP Adaptif wajib diisi!', 'error');
+      return;
+    }
+    setIsSavingInklusiEdit(true);
+    try {
+      await saveInklusiCpTpItem(
+        {
+          id: editingInklusiItem.id,
+          jenis_inklusi: editingInklusiItem.jenis_inklusi,
+          mata_pelajaran: editingInklusiItem.mata_pelajaran,
+          kelas_fase: editingInklusiItem.kelas_fase,
+          semester: editingInklusiItem.semester,
+          kode_cp: editingInklusiItem.kode_cp.trim() || 'CP-INK',
+          deskripsi_cp: editingInklusiItem.deskripsi_cp.trim() || editingInklusiItem.deskripsi_tp.trim(),
+          kode_tp: editingInklusiItem.kode_tp.trim() || 'TP-INK',
+          deskripsi_tp: editingInklusiItem.deskripsi_tp.trim(),
+          ambang_kktp: editingInklusiItem.ambang_kktp || 60,
+          nisn_siswa: (editingInklusiItem.nisn_siswa || '').trim(),
+          updatedBy: activeUser?.name || 'Guru',
+        },
+        profile?.npsn
+      );
+      setInklusiItems(getLocalInklusiCpTpItems());
+      setEditingInklusiItem(null);
+      showToast('Perubahan CP & TP Inklusi/PDBK berhasil disimpan!', 'success');
+    } catch (err: any) {
+      showToast(`Gagal menyimpan perubahan: ${err?.message || ''}`, 'error');
+    } finally {
+      setIsSavingInklusiEdit(false);
+    }
+  };
+
   const handleExecuteClearCpTp = async () => {
     if (isReadOnly || !clearingMode) return;
     setIsClearing(true);
@@ -1292,14 +1330,24 @@ export const KurikulumTabs: React.FC<Props> = ({
                       <td className="p-3 text-center font-mono font-black text-emerald-700">{it.ambang_kktp}</td>
                       {!isReadOnly && (
                         <td className="p-3 text-right">
-                          <button
-                            type="button"
-                            onClick={() => void deleteInklusiCpTpItem(it.id, profile?.npsn)}
-                            className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer"
-                            title="Hapus item inklusi"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                          <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setEditingInklusiItem({ ...it })}
+                              className="p-1.5 rounded-lg text-indigo-600 hover:bg-indigo-50 border border-transparent hover:border-indigo-200 cursor-pointer transition"
+                              title="Edit butir CP & TP Inklusi"
+                            >
+                              <Edit2 className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void deleteInklusiCpTpItem(it.id, profile?.npsn)}
+                              className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 border border-transparent hover:border-rose-200 cursor-pointer transition"
+                              title="Hapus item inklusi"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
                         </td>
                       )}
                     </tr>
@@ -3255,6 +3303,215 @@ export const KurikulumTabs: React.FC<Props> = ({
                 {isClearing ? 'Menghapus Permanen...' : 'Ya, Kosongkan Sekarang'}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Edit CP & TP Inklusi / PDBK */}
+      {editingInklusiItem && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-200">
+          <div className="bg-white rounded-3xl max-w-2xl w-full p-6 shadow-2xl border border-indigo-200 space-y-4 max-h-[90vh] overflow-y-auto animate-in zoom-in-95">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-2xl bg-indigo-100 text-indigo-700 flex items-center justify-center font-black shrink-0">
+                  <Edit2 className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-display font-black text-base text-slate-900">
+                    Edit CP &amp; TP Inklusi / PDBK
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Perbarui rumusan CP &amp; TP adaptif, ambang KKTP, dan penugasan PPI siswa inklusi.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingInklusiItem(null)}
+                className="p-2 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={(e) => void handleSaveInklusiEdit(e)} className="space-y-4 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-black text-slate-700 mb-1">Jenis Inklusi / PDBK</label>
+                  <select
+                    value={editingInklusiItem.jenis_inklusi}
+                    onChange={(e) =>
+                      setEditingInklusiItem({ ...editingInklusiItem, jenis_inklusi: e.target.value })
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-bold text-slate-800 outline-none focus:border-indigo-500"
+                  >
+                    <option value="Semua Jenis Inklusi / PDBK">Semua Jenis Inklusi / PDBK</option>
+                    {KEBUTUHAN_KHUSUS_OPTIONS.filter((o) => !o.includes('Tidak Ada')).map((opt) => (
+                      <option key={opt} value={opt}>
+                        {opt}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-black text-slate-700 mb-1">Mata Pelajaran</label>
+                  <select
+                    value={editingInklusiItem.mata_pelajaran}
+                    onChange={(e) =>
+                      setEditingInklusiItem({ ...editingInklusiItem, mata_pelajaran: e.target.value })
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-bold text-slate-800 outline-none focus:border-indigo-500"
+                  >
+                    {currentClassSubjects.map((s) => (
+                      <option key={s.id} value={s.name}>
+                        {s.name}
+                      </option>
+                    ))}
+                    {!currentClassSubjects.some((s) => s.name === editingInklusiItem.mata_pelajaran) && (
+                      <option value={editingInklusiItem.mata_pelajaran}>
+                        {editingInklusiItem.mata_pelajaran}
+                      </option>
+                    )}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-black text-slate-700 mb-1">Jenjang Kelas / Fase</label>
+                  <input
+                    type="text"
+                    value={editingInklusiItem.kelas_fase}
+                    onChange={(e) =>
+                      setEditingInklusiItem({ ...editingInklusiItem, kelas_fase: e.target.value })
+                    }
+                    placeholder="Contoh: Fase C / Kelas 6"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 font-bold text-slate-800 outline-none focus:border-indigo-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-black text-slate-700 mb-1">Semester</label>
+                  <select
+                    value={editingInklusiItem.semester}
+                    onChange={(e) =>
+                      setEditingInklusiItem({ ...editingInklusiItem, semester: e.target.value })
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-bold text-slate-800 outline-none focus:border-indigo-500"
+                  >
+                    <option value="Semester 1">Semester 1</option>
+                    <option value="Semester 2">Semester 2</option>
+                    <option value="Semua Semester">Semua Semester</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-black text-slate-700 mb-1">Kode CP</label>
+                  <input
+                    type="text"
+                    value={editingInklusiItem.kode_cp}
+                    onChange={(e) =>
+                      setEditingInklusiItem({ ...editingInklusiItem, kode_cp: e.target.value })
+                    }
+                    placeholder="CP-INK-01"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono font-bold text-slate-800 outline-none focus:border-indigo-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-black text-slate-700 mb-1">Kode TP</label>
+                  <input
+                    type="text"
+                    value={editingInklusiItem.kode_tp}
+                    onChange={(e) =>
+                      setEditingInklusiItem({ ...editingInklusiItem, kode_tp: e.target.value })
+                    }
+                    placeholder="TP-INK-01"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono font-bold text-slate-800 outline-none focus:border-indigo-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-black text-slate-700 mb-1">Ambang KKTP (40 - 95)</label>
+                  <input
+                    type="number"
+                    min={40}
+                    max={95}
+                    value={editingInklusiItem.ambang_kktp}
+                    onChange={(e) =>
+                      setEditingInklusiItem({
+                        ...editingInklusiItem,
+                        ambang_kktp: Number(e.target.value) || 60,
+                      })
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono font-black text-center text-slate-800 outline-none focus:border-indigo-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-black text-slate-700 mb-1">
+                    NISN Siswa (Khusus PPI Individual - Opsional)
+                  </label>
+                  <input
+                    type="text"
+                    value={editingInklusiItem.nisn_siswa || ''}
+                    onChange={(e) =>
+                      setEditingInklusiItem({ ...editingInklusiItem, nisn_siswa: e.target.value })
+                    }
+                    placeholder="Kosongkan jika berlaku umum"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono text-slate-800 outline-none focus:border-indigo-500"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-black text-slate-700 mb-1">
+                  Deskripsi Capaian Pembelajaran (CP) Adaptif
+                </label>
+                <textarea
+                  rows={2}
+                  value={editingInklusiItem.deskripsi_cp || ''}
+                  onChange={(e) =>
+                    setEditingInklusiItem({ ...editingInklusiItem, deskripsi_cp: e.target.value })
+                  }
+                  placeholder="Ringkasan capaian pembelajaran adaptif..."
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs text-slate-800 outline-none focus:border-indigo-500"
+                />
+              </div>
+
+              <div>
+                <label className="block font-black text-slate-700 mb-1">
+                  Deskripsi Tujuan Pembelajaran (TP) Adaptif / PPI <span className="text-rose-500">*</span>
+                </label>
+                <textarea
+                  rows={3}
+                  required
+                  value={editingInklusiItem.deskripsi_tp}
+                  onChange={(e) =>
+                    setEditingInklusiItem({ ...editingInklusiItem, deskripsi_tp: e.target.value })
+                  }
+                  placeholder="Tuliskan tujuan pembelajaran adaptif..."
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 font-medium text-xs text-slate-900 outline-none focus:border-indigo-500"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setEditingInklusiItem(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-300 text-slate-700 font-bold hover:bg-slate-50 cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingInklusiEdit}
+                  className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-display font-black flex items-center gap-1.5 shadow-sm cursor-pointer transition"
+                >
+                  <Save className="w-4 h-4" />
+                  <span>{isSavingInklusiEdit ? 'Menyimpan...' : 'Simpan Perubahan'}</span>
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

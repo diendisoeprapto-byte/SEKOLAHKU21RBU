@@ -918,6 +918,9 @@ export async function pushAllDataToCloud(
  * Menarik data terbaru dari cloud Firestore untuk disinkronkan ke perangkat ini
  */
 export async function pullAllDataFromCloud(): Promise<CloudSyncPayload | null> {
+  if (isFirestoreQuotaPaused() || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+    return null;
+  }
   try {
     const docRef = tenantDoc(PRIMARY_DOC_PATH, PRIMARY_DOC_ID);
     let snapshot = await getDoc(docRef);
@@ -931,7 +934,15 @@ export async function pullAllDataFromCloud(): Promise<CloudSyncPayload | null> {
     }
     return null;
   } catch (error) {
-    console.error('Gagal menarik data dari cloud:', error);
+    if (isQuotaExhaustedError(error)) {
+      markFirestoreQuotaPaused(error);
+    }
+    const msg = String((error as any)?.message || error).toLowerCase();
+    if (msg.includes('offline') || msg.includes('the client is offline')) {
+      notifyCloudSyncState('offline');
+      return null;
+    }
+    console.warn('Gagal menarik data dari cloud:', error);
     return null;
   }
 }

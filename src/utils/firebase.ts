@@ -466,14 +466,21 @@ function installFirestoreSdkQuotaObserver(): void {
         (joined.includes('resource-exhausted') ||
           joined.includes('Quota limit exceeded') ||
           joined.includes('Free daily write units') ||
+          joined.includes('Free daily read units') ||
           joined.includes('Using maximum backoff delay'));
 
       if (isFirestoreSdkQuotaLog) {
-        const alreadyPaused = isFirestoreNetworkDisabled || inMemoryQuotaPausedUntil > Date.now();
         markFirestoreQuotaPaused('resource-exhausted');
-        if (alreadyPaused) {
-          return;
-        }
+        return;
+      }
+
+      const isOfflineLog =
+        joined.includes('Failed to get document because the client is offline') ||
+        (joined.includes('@firebase/firestore') && joined.includes('client is offline'));
+
+      if (isOfflineLog) {
+        notifyCloudSyncState('offline');
+        return;
       }
     } catch {
       // Never block error logging

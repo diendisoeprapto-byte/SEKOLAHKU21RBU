@@ -847,7 +847,15 @@ export function subscribeToAttendanceCollection(
         }
       },
       (error) => {
-        console.error('Error listener onSnapshot bundled attendance:', error);
+        if (isQuotaExhaustedError(error)) {
+          markFirestoreQuotaPaused(error);
+        }
+        const msg = String((error as any)?.message || error).toLowerCase();
+        if (msg.includes('offline') || msg.includes('client is offline')) {
+          notifyCloudSyncState('offline');
+        } else {
+          console.warn('Listener onSnapshot bundled attendance info:', error);
+        }
         if (onError) onError(error);
       }
     );
