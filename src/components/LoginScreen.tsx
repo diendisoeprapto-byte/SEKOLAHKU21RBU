@@ -817,7 +817,11 @@ export const LoginScreen: React.FC<Props> = ({
                 {APP_VERSION_FOOTER_TEXT}
               </span>
             </button>
-            <PWAInstallButton variant="login" />
+            <PWAInstallButton
+              variant="login"
+              defaultIncludeSchoolData={false}
+              onNotify={showToast}
+            />
           </div>
 
           <footer className="text-[11px] font-semibold text-slate-500 tracking-wide space-y-0.5">

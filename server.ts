@@ -1,20 +1,170 @@
 import 'dotenv/config';
 import express from 'express';
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { createServer as createViteServer } from 'vite';
+import JSZip from 'jszip';
+import { build as viteBuild, createServer as createViteServer } from 'vite';
 import {
   processSarahRequest,
   processSarahStreamRequest,
 } from './netlify/functions/sarah-ai.js';
+import {
+  OFFLINE_LINUX_SH,
+  OFFLINE_MAC_COMMAND,
+  OFFLINE_README_TXT,
+  OFFLINE_SERVER_PS1,
+  OFFLINE_WIN_RUN_BAT,
+  OFFLINE_WIN_SHORTCUT_BAT,
+} from './src/utils/offlineInstallerTemplates.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+let activeOfflineBuildPromise: Promise<void> | null = null;
+
+async function getLatestMtimeMs(targetPath: string): Promise<number> {
+  try {
+    const stat = await fs.promises.stat(targetPath);
+    let maxMtime = stat.mtimeMs;
+    if (stat.isDirectory()) {
+      const entries = await fs.promises.readdir(targetPath, { withFileTypes: true });
+      for (const entry of entries) {
+        if (entry.name === 'node_modules' || entry.name === 'dist' || entry.name === '.git') continue;
+        const childMax = await getLatestMtimeMs(path.join(targetPath, entry.name));
+        if (childMax > maxMtime) maxMtime = childMax;
+      }
+    }
+    return maxMtime;
+  } catch {
+    return 0;
+  }
+}
+
+async function ensureOfflineDistBuilt(isProd: boolean): Promise<string> {
+  const distDir = path.resolve(__dirname, 'dist');
+  const distIndexPath = path.join(distDir, 'index.html');
+  let needsBuild = !fs.existsSync(distIndexPath);
+
+  if (!needsBuild && !isProd) {
+    const distStat = await fs.promises.stat(distIndexPath).catch(() => null);
+    if (!distStat) {
+      needsBuild = true;
+    } else {
+      const [srcMtime, indexMtime, viteMtime] = await Promise.all([
+        getLatestMtimeMs(path.resolve(__dirname, 'src')),
+        getLatestMtimeMs(path.resolve(__dirname, 'index.html')),
+        getLatestMtimeMs(path.resolve(__dirname, 'vite.config.ts')),
+      ]);
+      const latestInputMtime = Math.max(srcMtime, indexMtime, viteMtime);
+      if (latestInputMtime > distStat.mtimeMs) {
+        needsBuild = true;
+      }
+    }
+  }
+
+  if (needsBuild) {
+    if (!activeOfflineBuildPromise) {
+      activeOfflineBuildPromise = (async () => {
+        console.log('[SERBU 21 Offline] Membangun dist/ terbaru untuk paket installer offline...');
+        await viteBuild({ root: __dirname, logLevel: 'warn' });
+      })().finally(() => {
+        activeOfflineBuildPromise = null;
+      });
+    }
+    await activeOfflineBuildPromise;
+  }
+
+  if (!fs.existsSync(distIndexPath)) {
+    throw new Error('Direktori build aplikasi offline (dist/index.html) tidak tersedia.');
+  }
+
+  return distDir;
+}
+
+function shouldSkipOfflineDistEntry(relPosixPath: string): boolean {
+  const normalized = relPosixPath.replace(/\\/g, '/').replace(/^\/+/, '');
+  if (!normalized) return false;
+  return (
+    normalized === 'assets/aistudio' ||
+    normalized.startsWith('assets/aistudio/') ||
+    normalized.endsWith('.map')
+  );
+}
+
+async function addDistDirectoryToZip(
+  dirPath: string,
+  zipFolder: JSZip,
+  relBase = ''
+): Promise<void> {
+  const entries = await fs.promises.readdir(dirPath, { withFileTypes: true });
+  for (const entry of entries) {
+    const relPosix = relBase ? `${relBase}/${entry.name}` : entry.name;
+    if (shouldSkipOfflineDistEntry(relPosix)) continue;
+    const fullPath = path.join(dirPath, entry.name);
+    if (entry.isDirectory()) {
+      await addDistDirectoryToZip(fullPath, zipFolder.folder(entry.name)!, relPosix);
+    } else if (entry.isFile()) {
+      const data = await fs.promises.readFile(fullPath);
+      zipFolder.file(entry.name, data);
+    }
+  }
+}
 
 async function startServer() {
   const app = express();
   const PORT = Number(process.env.PORT) || 3000;
   const isProd = process.env.NODE_ENV === 'production';
+
+  const handleOfflineInstallerDownload = async (req: express.Request, res: express.Response) => {
+    try {
+      const distDir = await ensureOfflineDistBuilt(isProd);
+      const zip = new JSZip();
+      const root = zip.folder('SERBU-21-Offline')!;
+      const appFolder = root.folder('app')!;
+
+      await addDistDirectoryToZip(distDir, appFolder);
+
+      root.file('server-offline.ps1', OFFLINE_SERVER_PS1);
+      root.file('JALANKAN-SERBU-21.bat', OFFLINE_WIN_RUN_BAT);
+      root.file('PASANG-SHORTCUT-DESKTOP.bat', OFFLINE_WIN_SHORTCUT_BAT);
+      root.file('JALANKAN-SERBU-21.command', OFFLINE_MAC_COMMAND, { unixPermissions: '755' });
+      root.file('jalankan-serbu21.sh', OFFLINE_LINUX_SH, { unixPermissions: '755' });
+      root.file('PANDUAN-INSTALASI-OFFLINE.txt', OFFLINE_README_TXT);
+
+      const includeSchoolData = req.body?.includeSchoolData !== false;
+      const backupJson = typeof req.body?.backupJson === 'string' ? req.body.backupJson : '';
+      if (includeSchoolData && backupJson.trim().length > 2) {
+        root.folder('data')!.file('cadangan-serbu21.json', backupJson);
+      }
+
+      const zipBuffer = await zip.generateAsync({
+        type: 'nodebuffer',
+        compression: 'DEFLATE',
+        compressionOptions: { level: 6 },
+      });
+
+      res.status(200);
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', 'attachment; filename="SERBU-21-Offline-Installer.zip"');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(zipBuffer);
+    } catch (error: any) {
+      console.error('[offline-installer Express route error]:', error?.message || error);
+      if (!res.headersSent) {
+        res.status(500).json({
+          error: error?.message || 'Gagal membuat paket installer offline SERBU 21.',
+        });
+      }
+    }
+  };
+
+  app.post(
+    '/api/offline-installer/download',
+    express.json({ limit: '50mb' }),
+    handleOfflineInstallerDownload
+  );
+  app.get('/api/offline-installer/download', handleOfflineInstallerDownload);
 
   app.use(express.json({ limit: '8mb' }));
 

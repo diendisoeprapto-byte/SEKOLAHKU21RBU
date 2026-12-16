@@ -10,6 +10,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "build:gas": "node scripts/build-gas.cjs",
+    "build:offline": "tsx scripts/build-offline-installer.ts",
     "lint": "tsc --noEmit",
     "validate:students": "tsx scripts/validate-student-classes.ts"
   },

@@ -26,6 +26,8 @@ import {
   Sun,
   Moon,
   CalendarDays,
+  Usb,
+  HardDriveDownload,
 } from 'lucide-react';
 import { ActiveUser, ExamDeletionLogEntry, SchoolProfile, Student, Teacher, canUseDarkLightMode, hasAdminMenuAccess } from '../../types';
 import { LOGO_JAYA_RAYA_DEFAULT, LOGO_KEMENDIKBUD_DEFAULT } from '../../data/defaultData';
@@ -70,6 +72,7 @@ import { SchoolFullBackupCard } from '../SchoolFullBackupCard';
 import { DapodikImportModal } from '../modals/DapodikImportModal';
 import { FaceMatchThresholdPanel } from '../FaceMatchThresholdPanel';
 import { AttendanceSchedulePanel } from '../AttendanceSchedulePanel';
+import { downloadOfflineInstallerPackage } from '../../utils/offlineInstallerClient';
 
 interface Props {
   profile: SchoolProfile;
@@ -126,6 +129,9 @@ export const BackupTab: React.FC<Props> = ({
   const [lastRestoreSummary, setLastRestoreSummary] = React.useState<string>('');
   const [confirmResetAdminPass, setConfirmResetAdminPass] = React.useState(false);
   const [isDapodikModalOpen, setIsDapodikModalOpen] = React.useState(false);
+  const [includeDataInOfflineInstaller, setIncludeDataInOfflineInstaller] = React.useState(true);
+  const [isBuildingOfflineInstaller, setIsBuildingOfflineInstaller] = React.useState(false);
+  const [offlineInstallerStatus, setOfflineInstallerStatus] = React.useState('');
 
   // Pengaturan Tanggal Pembagian Rapor (Khusus Admin & User Endi Soeprapto)
   const canEditRaporTanggal = Boolean(
@@ -1009,6 +1015,94 @@ export const BackupTab: React.FC<Props> = ({
                 <span>{isPulling ? 'Memulihkan...' : 'Pulihkan dari Cloud Realtime'}</span>
               </button>
             </div>
+          </div>
+        </div>
+
+        {/* Paket Installer Offline SERBU 21 untuk Komputer Lain (Flashdisk / Tanpa Internet) */}
+        <div className="p-6 rounded-3xl bg-gradient-to-br from-sky-50 via-white to-indigo-50/70 border-2 border-sky-200 space-y-4 shadow-xs">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <div className="w-11 h-11 rounded-2xl bg-sky-600 text-white flex items-center justify-center shrink-0 shadow-sm">
+                <Usb className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[10px] font-black uppercase bg-sky-100 text-sky-800 px-2.5 py-0.5 rounded-full">
+                    Portable Offline Installer (.ZIP)
+                  </span>
+                  <span className="text-[10px] font-bold bg-emerald-100 text-emerald-800 px-2.5 py-0.5 rounded-full">
+                    Windows / macOS / Linux • Tanpa Node &amp; Tanpa Internet
+                  </span>
+                </div>
+                <h3 className="font-display font-black text-base text-slate-900">
+                  Paket Installer SERBU 21 Offline (Untuk Komputer Lain / Flashdisk)
+                </h3>
+                <p className="text-xs text-slate-600 leading-relaxed max-w-3xl">
+                  Buat paket arsip <strong>.ZIP</strong> siap salin ke Flashdisk untuk memasang dan menjalankan SERBU 21 di komputer tata usaha, laptop guru, atau ruang ujian CBT secara offline. Lengkap dengan launcher 1-klik, pembuat shortcut Desktop Windows, dan panduan instalasi.
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              disabled={isBuildingOfflineInstaller}
+              onClick={async () => {
+                if (isBuildingOfflineInstaller) return;
+                setIsBuildingOfflineInstaller(true);
+                setOfflineInstallerStatus('Menyiapkan paket offline SERBU 21...');
+                try {
+                  const res = await downloadOfflineInstallerPackage({
+                    includeSchoolData: includeDataInOfflineInstaller,
+                    onStatus: (msg) => setOfflineInstallerStatus(msg),
+                  });
+                  setOfflineInstallerStatus('');
+                  showToast(
+                    res.mode === 'full_server_bundle'
+                      ? `Paket installer offline lengkap (${res.fileName}, ${(res.sizeBytes / (1024 * 1024)).toFixed(2)} MB) berhasil diunduh!`
+                      : `Paket launcher & data (${res.fileName}) berhasil diunduh.`,
+                    'success'
+                  );
+                } catch (err: any) {
+                  setOfflineInstallerStatus('');
+                  showToast(err?.message || 'Gagal membuat paket installer offline.', 'error');
+                } finally {
+                  setIsBuildingOfflineInstaller(false);
+                }
+              }}
+              className="px-5 py-3 rounded-2xl bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white font-display font-black text-xs flex items-center gap-2 transition cursor-pointer shadow-md shadow-sky-600/20 shrink-0"
+            >
+              {isBuildingOfflineInstaller ? (
+                <RefreshCw className="w-4 h-4 animate-spin" />
+              ) : (
+                <HardDriveDownload className="w-4 h-4" />
+              )}
+              <span>
+                {isBuildingOfflineInstaller
+                  ? 'Membuat Paket Offline...'
+                  : 'Unduh Paket Installer Offline (.ZIP)'}
+              </span>
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-sky-200/70">
+            <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={includeDataInOfflineInstaller}
+                onChange={(e) => setIncludeDataInOfflineInstaller(e.target.checked)}
+                className="w-4 h-4 accent-sky-600 rounded cursor-pointer"
+              />
+              <span>
+                Sertakan snapshot cadangan data sekolah (<code className="font-mono text-sky-700">data/cadangan-serbu21.json</code>)
+              </span>
+            </label>
+            {offlineInstallerStatus ? (
+              <span className="text-xs font-bold text-sky-700 animate-pulse">{offlineInstallerStatus}</span>
+            ) : (
+              <span className="text-[11px] text-slate-500">
+                Di komputer baru: ekstrak ZIP → klik 2x <strong className="font-mono text-slate-700">PASANG-SHORTCUT-DESKTOP.bat</strong> → jalankan <strong className="font-mono text-slate-700">JALANKAN-SERBU-21.bat</strong>
+              </span>
+            )}
           </div>
         </div>
 

@@ -452,7 +452,7 @@ export const Header: React.FC<Props> = ({
                     </span>
                   </span>
                 )}
-                <PWAInstallButton variant="header" />
+                <PWAInstallButton variant="header" onNotify={onSyncNotification} />
                 <button
                   type="button"
                   onClick={() => setIsLocationModalOpen(true)}
@@ -659,6 +659,7 @@ export const Header: React.FC<Props> = ({
                     {!isStudentTakingExam && (
                       <PWAInstallButton
                         variant="dropdown"
+                        onNotify={onSyncNotification}
                         onActionComplete={() => setIsUserMenuOpen(false)}
                       />
                     )}
