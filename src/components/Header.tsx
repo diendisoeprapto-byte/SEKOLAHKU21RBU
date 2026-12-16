@@ -31,6 +31,7 @@ interface Props {
   onOpenThemeStudio?: () => void;
   onToggleThemeMode?: () => void;
   onOpenChangelog?: () => void;
+  onSyncNotification?: (msg: string, type?: 'success' | 'error') => void;
 }
 
 export const Header: React.FC<Props> = ({
@@ -50,6 +51,7 @@ export const Header: React.FC<Props> = ({
   onOpenThemeStudio,
   onToggleThemeMode,
   onOpenChangelog,
+  onSyncNotification,
 }) => {
   const [isLocationModalOpen, setIsLocationModalOpen] = useState(false);
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
@@ -76,7 +78,35 @@ export const Header: React.FC<Props> = ({
     if (isManualSyncing || isReadOnlyRole(activeUser.role)) return;
     setIsManualSyncing(true);
     try {
-      await forceSyncPendingQueueNow();
+      const res = await forceSyncPendingQueueNow();
+      if (res.errors.length > 0) {
+        onSyncNotification?.(
+          `Gagal sinkronisasi ke Firestore: ${res.errors[0].display}`,
+          'error'
+        );
+      } else if (res.quotaBlocked) {
+        onSyncNotification?.(
+          '[resource-exhausted] Kuota tulis harian Firebase Firestore sedang penuh. Antrean lokal tetap aman.',
+          'error'
+        );
+      } else if (res.remaining > 0) {
+        onSyncNotification?.(
+          `Sebagian tersinkron (${res.synced} terkirim), masih tersisa ${res.remaining} perubahan lokal.`,
+          'error'
+        );
+      } else {
+        onSyncNotification?.(
+          res.synced > 0
+            ? `Berhasil mengirim ${res.synced} perubahan lokal langsung ke Firebase Firestore!`
+            : 'Semua data sudah tersinkronisasi dengan Cloud Firestore.',
+          'success'
+        );
+      }
+    } catch (err: any) {
+      onSyncNotification?.(
+        `Gagal mengirim sinkronisasi: ${err?.code ? `[${err.code}] ` : ''}${err?.message || String(err)}`,
+        'error'
+      );
     } finally {
       setIsManualSyncing(false);
     }

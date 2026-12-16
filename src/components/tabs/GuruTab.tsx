@@ -32,7 +32,7 @@ import {
 import { MAX_TEACHERS, saveTeachersToFirestoreBatch, deleteTeacherPermanently } from '../../utils/teacherFirestore';
 import { saveStudentsToFirestoreBatch } from '../../utils/studentFirestore';
 import { CLASSES_LIST, getStoredAdminPassword, getStoredStudents } from '../../utils/storage';
-import { db, isFirestoreQuotaPaused, isQuotaExhaustedError, markFirestoreQuotaPaused, notifyCloudSyncState } from '../../utils/firebase';
+import { db, formatFirebaseTechnicalError, isFirestoreQuotaPaused, isQuotaExhaustedError, markFirestoreQuotaPaused, notifyCloudSyncState } from '../../utils/firebase';
 import {
   extractImageFilesFromClipboard,
   extractImageFilesFromDataTransfer,
@@ -300,7 +300,7 @@ export const GuruTab: React.FC<Props> = ({
         };
       });
       writeImmutableLocalJson(IMMUTABLE_LOCAL_KEYS.USERS, usersById);
-      await safeWriteBundledDoc({
+      const usersBundleRes = await safeWriteBundledDoc({
         bundleId: IMMUTABLE_BUNDLE_IDS.USERS,
         npsn: profile?.npsn,
         guardNonEmptyTarget: usersById,
@@ -310,6 +310,9 @@ export const GuruTab: React.FC<Props> = ({
         },
         merge: true,
       });
+      if (!usersBundleRes.ok && usersBundleRes.error) {
+        throw new Error(usersBundleRes.error);
+      }
 
       notifyCloudSyncState('connected');
       showToast(
@@ -319,7 +322,7 @@ export const GuruTab: React.FC<Props> = ({
     } catch (err: any) {
       if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
       notifyCloudSyncState('offline');
-      showToast(`Gagal sinkronisasi akun ke Cloud: ${err?.message || 'Periksa koneksi internet'}`, 'error');
+      showToast(`Gagal sinkronisasi akun ke Cloud Firestore: ${formatFirebaseTechnicalError(err).display}`, 'error');
     } finally {
       setIsSyncingAccounts(false);
     }

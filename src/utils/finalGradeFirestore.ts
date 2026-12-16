@@ -17,8 +17,12 @@ import {
   enqueueOutboxWrite,
   notifyCloudSyncState,
   isFirestoreQuotaPaused,
+  isPermissionDeniedError,
   isQuotaExhaustedError,
   markFirestoreQuotaPaused,
+  sanitizeForFirestore,
+  formatFirebaseTechnicalError,
+  withFirestoreWriteTimeout,
 } from './firebase';
 import { getActiveSchoolNpsn } from './examAnswerKeyFirestore';
 import { Subject } from '../types';
@@ -26,8 +30,9 @@ import { getStoredAssessments, getAssessmentCount, runWithoutStorageSync } from 
 import {
   IMMUTABLE_LOCAL_KEYS,
   isEmptyCorePayload,
+  makeSafeDocKey,
   readLocalRawWithMigration,
-  stripUndefinedDeep,
+  sanitizeBundleSegment,
 } from './immutableStorage';
 
 export interface FinalGradeItem {
@@ -58,15 +63,14 @@ const FINAL_GRADE_LOCK_LOCAL_KEY = IMMUTABLE_LOCAL_KEYS.FINAL_GRADE_LOCK;
 const LEGACY_FINAL_GRADES_KEYS = ['sekolahku_final_grades_v1'];
 const LEGACY_FINAL_GRADE_LOCK_KEYS = ['sekolahku_final_grade_lock_v1'];
 
-const sanitizeFieldSegment = (raw: string): string =>
-  String(raw || '')
-    .trim()
-    .replace(/[^a-zA-Z0-9_-]+/g, '_')
-    .replace(/^_+|_+$/g, '') || 'default';
+const sanitizeFieldSegment = (raw: string): string => sanitizeBundleSegment(raw);
 
 const makeClearedSubjectKey = (subjectId: string, academicYear: string): string =>
   `${sanitizeFieldSegment(subjectId)}__${sanitizeFieldSegment(academicYear)}`;
 
+/**
+ * Kunci dokumen per siswa (internal map key & localStorage index).
+ */
 export const getFinalGradeDocId = (
   academicYear: string,
   semester: string,
@@ -82,6 +86,19 @@ export const getFinalGradeDocId = (
   return `${safeYear}_${safeSem}_${safeClass}_${safeSub}_${safeStu}`;
 };
 
+/**
+ * Kunci dokumen Firestore Nilai Rapor terpisah per `[tahun_ajaran]_[semester]_[kelas]_[mapel]`.
+ * Menjaga ukuran tiap dokumen tetap ringan (< 1 MiB) dan bebas tabrakan lintas mapel/kelas.
+ */
+export const getFinalGradeSubjectDocId = (
+  academicYear: string,
+  semester: string,
+  className: string,
+  subjectId: string
+): string => {
+  return makeSafeDocKey(`${academicYear}_${semester}_${className}_${subjectId}`, 180);
+};
+
 export const getFinalGradeBundleDocId = (
   className: string,
   semester: string
@@ -94,6 +111,14 @@ export const getFinalGradeBundleDocId = (
 export const getFinalGradeLockDocId = (npsn?: string): string => {
   return `final_grade_lock_${getActiveSchoolNpsn(npsn)}`;
 };
+
+function createTechnicalError(err: unknown, fallbackCode = 'firestore-error'): Error & { code?: string } {
+  const tech = formatFirebaseTechnicalError(err);
+  const code = tech.code || fallbackCode;
+  const e = new Error(tech.display) as Error & { code?: string };
+  e.code = code;
+  return e;
+}
 
 /**
  * Muat opsional master dokumen bundled/cp_tp dari Firestore bila tersedia.
@@ -224,60 +249,124 @@ function extractBundledGradesIntoMap(
   return changed;
 }
 
-function buildBundledNestedPayload(items: FinalGradeItem[]): Record<string, any> {
-  const first = items[0];
-  const bundleDocId = getFinalGradeBundleDocId(first.className, first.semester);
-  const gradesTree: Record<string, Record<string, FinalGradeItem>> = {};
-  const clearTombstones: Record<string, any> = {};
+/**
+ * Mengekstrak dokumen `schools/{npsn}/final_grades/{docId}` baik format dokumen per-mapel (`itemsByStudentId`)
+ * maupun dokumen lama per-siswa (`studentId` di root).
+ */
+function extractSplitFinalGradeDocIntoMap(
+  rawDoc: any,
+  docIdFromFirestore: string,
+  filter: {
+    academicYear: string;
+    semester: string;
+    className: string;
+    subjectId?: string;
+  },
+  target: Record<string, FinalGradeItem>,
+  localAll: Record<string, FinalGradeItem>
+): boolean {
+  if (!rawDoc || typeof rawDoc !== 'object') return false;
+  let changed = false;
 
-  items.forEach((item) => {
-    const subKey = sanitizeFieldSegment(item.subjectId);
-    const yearKey = sanitizeFieldSegment(item.academicYear);
-    const stuKey = sanitizeFieldSegment(item.studentId);
-    const entryKey = `${yearKey}__${stuKey}`;
-    if (!gradesTree[subKey]) gradesTree[subKey] = {};
-    gradesTree[subKey][entryKey] = {
-      ...item,
-      updatedAt: item.updatedAt || new Date().toISOString(),
-    };
-    clearTombstones[makeClearedSubjectKey(item.subjectId, item.academicYear)] = deleteField();
-  });
+  // Format baru: dokumen per `[tahun_ajaran]_[semester]_[kelas]_[mapel]`
+  if (rawDoc.itemsByStudentId && typeof rawDoc.itemsByStudentId === 'object') {
+    const docYear = String(rawDoc.academicYear || '');
+    const docSem = String(rawDoc.semester || '');
+    const docClass = String(rawDoc.className || '');
+    const docSub = String(rawDoc.subjectId || '');
+    const clearedTs = Number(rawDoc.clearedAt || 0);
 
-  return {
-    id: bundleDocId,
-    className: first.className,
-    semester: first.semester,
-    updatedAt: new Date().toISOString(),
-    serverTime: serverTimestamp(),
-    grades: gradesTree,
-    clearedSubjects: clearTombstones,
-  };
-}
+    if (
+      docYear === filter.academicYear &&
+      docSem === filter.semester &&
+      docClass === filter.className &&
+      (!filter.subjectId || docSub === filter.subjectId)
+    ) {
+      if (clearedTs > 0) {
+        Object.keys(target).forEach((k) => {
+          const cur = target[k];
+          if (
+            cur &&
+            cur.academicYear === docYear &&
+            cur.semester === docSem &&
+            cur.className === docClass &&
+            cur.subjectId === docSub &&
+            (Date.parse(String(cur.updatedAt || '')) || 0) <= clearedTs
+          ) {
+            delete target[k];
+            changed = true;
+          }
+        });
+        Object.keys(localAll).forEach((k) => {
+          const cur = localAll[k];
+          if (
+            cur &&
+            cur.academicYear === docYear &&
+            cur.semester === docSem &&
+            cur.className === docClass &&
+            cur.subjectId === docSub &&
+            (Date.parse(String(cur.updatedAt || '')) || 0) <= clearedTs
+          ) {
+            delete localAll[k];
+            changed = true;
+          }
+        });
+      }
 
-function buildOutboxSafeBundledPayload(items: FinalGradeItem[]): Record<string, any> {
-  const first = items[0];
-  const bundleDocId = getFinalGradeBundleDocId(first.className, first.semester);
-  const gradesTree: Record<string, Record<string, FinalGradeItem>> = {};
+      Object.values(rawDoc.itemsByStudentId).forEach((rawItem: any) => {
+        if (!rawItem || typeof rawItem !== 'object' || !rawItem.studentId) return;
+        const item = rawItem as FinalGradeItem;
+        const itemTs = Date.parse(String(item.updatedAt || '')) || 0;
+        if (clearedTs > 0 && itemTs <= clearedTs) return;
+        const itemId =
+          item.id ||
+          getFinalGradeDocId(
+            item.academicYear || docYear,
+            item.semester || docSem,
+            item.className || docClass,
+            item.subjectId || docSub,
+            item.studentId
+          );
+        const existing = target[itemId];
+        if (!existing || String(item.updatedAt || '') >= String(existing.updatedAt || '')) {
+          target[itemId] = { ...item, id: itemId };
+          localAll[itemId] = { ...item, id: itemId };
+          changed = true;
+        }
+      });
+    }
+    return changed;
+  }
 
-  items.forEach((item) => {
-    const subKey = sanitizeFieldSegment(item.subjectId);
-    const yearKey = sanitizeFieldSegment(item.academicYear);
-    const stuKey = sanitizeFieldSegment(item.studentId);
-    const entryKey = `${yearKey}__${stuKey}`;
-    if (!gradesTree[subKey]) gradesTree[subKey] = {};
-    gradesTree[subKey][entryKey] = {
-      ...item,
-      updatedAt: item.updatedAt || new Date().toISOString(),
-    };
-  });
+  // Format lama: dokumen per siswa langsung di `final_grades/{studentGradeId}`
+  if (rawDoc.studentId) {
+    const item = rawDoc as FinalGradeItem;
+    if (
+      item.academicYear === filter.academicYear &&
+      item.semester === filter.semester &&
+      item.className === filter.className &&
+      (!filter.subjectId || item.subjectId === filter.subjectId)
+    ) {
+      const itemId =
+        item.id ||
+        docIdFromFirestore ||
+        getFinalGradeDocId(
+          item.academicYear,
+          item.semester,
+          item.className,
+          item.subjectId,
+          item.studentId
+        );
+      const existing = target[itemId];
+      if (!existing || String(item.updatedAt || '') >= String(existing.updatedAt || '')) {
+        target[itemId] = { ...item, id: itemId };
+        localAll[itemId] = { ...item, id: itemId };
+        changed = true;
+      }
+    }
+  }
 
-  return {
-    id: bundleDocId,
-    className: first.className,
-    semester: first.semester,
-    updatedAt: new Date().toISOString(),
-    grades: gradesTree,
-  };
+  return changed;
 }
 
 export async function loadFinalGradesFromCloud(
@@ -315,52 +404,57 @@ export async function loadFinalGradesFromCloud(
   }
 
   try {
-    // 1. Hemat kuota: baca 1 dokumen bundled/grades_{kelas}_{semester} saja
-    const bundleDocId = getFinalGradeBundleDocId(className, semester);
-    const snapBundle = await getDoc(doc(db, 'schools', tenant, 'bundled', bundleDocId));
     let changed = false;
-
-    if (snapBundle.exists()) {
-      changed = extractBundledGradesIntoMap(
-        snapBundle.data(),
+    // 1. Prioritaskan dokumen terpecah per [tahun_ajaran]_[semester]_[kelas]_[mapel]
+    const subjectDocId = getFinalGradeSubjectDocId(academicYear, semester, className, subjectId);
+    const snapSplit = await getDoc(doc(db, 'schools', tenant, 'final_grades', subjectDocId));
+    if (snapSplit.exists()) {
+      changed = extractSplitFinalGradeDocIntoMap(
+        snapSplit.data(),
+        snapSplit.id,
         { academicYear, semester, className, subjectId },
         result,
         localAll
       );
-    } else {
-      // 2. Migrasi terarah (1 query terbatas per kelas) hanya jika dokumen bundle belum pernah ada
-      const legacyQ = query(
-        collection(db, 'schools', tenant, 'final_grades'),
-        where('className', '==', className),
-        limit(400)
-      );
-      const legacySnap = await getDocs(legacyQ);
-      const toMigrate: FinalGradeItem[] = [];
-      legacySnap.forEach((d) => {
-        const data = d.data() as FinalGradeItem;
+    }
+
+    // 2. Fallback baca dokumen bundled lama atau koleksi final_grades jika belum termigrasi
+    if (!snapSplit.exists() || Object.keys(result).length === 0) {
+      const bundleDocId = getFinalGradeBundleDocId(className, semester);
+      const snapBundle = await getDoc(doc(db, 'schools', tenant, 'bundled', bundleDocId)).catch(() => null);
+      if (snapBundle && snapBundle.exists()) {
         if (
-          data &&
-          data.academicYear === academicYear &&
-          data.semester === semester &&
-          data.className === className
+          extractBundledGradesIntoMap(
+            snapBundle.data(),
+            { academicYear, semester, className, subjectId },
+            result,
+            localAll
+          )
         ) {
-          toMigrate.push({ ...data, id: d.id });
-          if (data.subjectId === subjectId) {
-            const existing = result[d.id];
-            if (!existing || String(data.updatedAt || '') >= String(existing.updatedAt || '')) {
-              result[d.id] = { ...data, id: d.id };
-              localAll[d.id] = { ...data, id: d.id };
-              changed = true;
-            }
-          }
+          changed = true;
         }
-      });
-      if (toMigrate.length > 0 && !isFirestoreQuotaPaused()) {
-        void setDoc(
-          doc(db, 'schools', tenant, 'bundled', bundleDocId),
-          stripUndefinedDeep(buildOutboxSafeBundledPayload(toMigrate)),
-          { merge: true }
-        ).catch(() => {});
+      }
+
+      if (Object.keys(result).length === 0) {
+        const legacyQ = query(
+          collection(db, 'schools', tenant, 'final_grades'),
+          where('className', '==', className),
+          limit(400)
+        );
+        const legacySnap = await getDocs(legacyQ);
+        legacySnap.forEach((d) => {
+          if (
+            extractSplitFinalGradeDocIntoMap(
+              d.data(),
+              d.id,
+              { academicYear, semester, className, subjectId },
+              result,
+              localAll
+            )
+          ) {
+            changed = true;
+          }
+        });
       }
     }
 
@@ -413,50 +507,41 @@ export async function loadAllFinalGradesForClassFromCloud(
   }
 
   try {
-    // 1. Hemat kuota: baca 1 dokumen bundled/grades_{kelas}_{semester} saja
-    const bundleDocId = getFinalGradeBundleDocId(className, semester);
-    const snapBundle = await getDoc(doc(db, 'schools', tenant, 'bundled', bundleDocId));
     let changed = false;
+    // 1. Baca semua dokumen terpisah di koleksi final_grades untuk kelas ini
+    const splitQ = query(
+      collection(db, 'schools', tenant, 'final_grades'),
+      where('className', '==', className),
+      limit(250)
+    );
+    const splitSnap = await getDocs(splitQ);
+    splitSnap.forEach((d) => {
+      if (
+        extractSplitFinalGradeDocIntoMap(
+          d.data(),
+          d.id,
+          { academicYear, semester, className },
+          result,
+          localAll
+        )
+      ) {
+        changed = true;
+      }
+    });
 
-    if (snapBundle.exists()) {
-      changed = extractBundledGradesIntoMap(
-        snapBundle.data(),
-        { academicYear, semester, className },
-        result,
-        localAll
-      );
-    } else {
-      // 2. Migrasi terarah (1 query terbatas per kelas) hanya jika dokumen bundle belum ada
-      const legacyQ = query(
-        collection(db, 'schools', tenant, 'final_grades'),
-        where('className', '==', className),
-        limit(400)
-      );
-      const legacySnap = await getDocs(legacyQ);
-      const toMigrate: FinalGradeItem[] = [];
-      legacySnap.forEach((d) => {
-        const data = d.data() as FinalGradeItem;
-        if (
-          data &&
-          data.academicYear === academicYear &&
-          data.semester === semester &&
-          data.className === className
-        ) {
-          toMigrate.push({ ...data, id: d.id });
-          const existing = result[d.id];
-          if (!existing || String(data.updatedAt || '') >= String(existing.updatedAt || '')) {
-            result[d.id] = { ...data, id: d.id };
-            localAll[d.id] = { ...data, id: d.id };
-            changed = true;
-          }
-        }
-      });
-      if (toMigrate.length > 0 && !isFirestoreQuotaPaused()) {
-        void setDoc(
-          doc(db, 'schools', tenant, 'bundled', bundleDocId),
-          stripUndefinedDeep(buildOutboxSafeBundledPayload(toMigrate)),
-          { merge: true }
-        ).catch(() => {});
+    // 2. Gabungkan data dari dokumen bundled lama bila ada mapel yang belum tersimpan ke dokumen terpisah
+    const bundleDocId = getFinalGradeBundleDocId(className, semester);
+    const snapBundle = await getDoc(doc(db, 'schools', tenant, 'bundled', bundleDocId)).catch(() => null);
+    if (snapBundle && snapBundle.exists()) {
+      if (
+        extractBundledGradesIntoMap(
+          snapBundle.data(),
+          { academicYear, semester, className },
+          result,
+          localAll
+        )
+      ) {
+        changed = true;
       }
     }
 
@@ -484,8 +569,10 @@ export async function saveFinalGradeItem(
 }
 
 /**
- * Menyimpan daftar nilai akhir rapor sekaligus ke dokumen bundled
- * `schools/{npsn}/bundled/grades_{kelas}_{semester}` (1 write per batch, hemat kuota).
+ * Menyimpan nilai akhir rapor langsung ke dokumen terpisah di Firestore
+ * `schools/{npsn}/final_grades/[tahun_ajaran]_[semester]_[kelas]_[mapel]`.
+ * Seluruh field `undefined` disanitasi menjadi `null` dan kegagalan menulis
+ * dilempar beserta `[err.code] err.message` asli agar tampil jelas di UI.
  */
 export async function saveFinalGradesBatchWithNestedMerge(
   items: FinalGradeItem[],
@@ -497,8 +584,9 @@ export async function saveFinalGradesBatchWithNestedMerge(
   }
   guardReadOnlyFirestore('Simpan Nilai Akhir Rapor');
   const tenant = getActiveSchoolNpsn(npsn);
+  const nowIso = new Date().toISOString();
 
-  // 1. Update localStorage cache atomik
+  // 1. Update localStorage cache secara aman (tidak memblokir simpan Firestore jika kuota lokal penuh)
   try {
     const rawLocal = readLocalRawWithMigration(FINAL_GRADES_LOCAL_KEY, LEGACY_FINAL_GRADES_KEYS);
     const parsed = rawLocal ? JSON.parse(rawLocal) : {};
@@ -510,7 +598,7 @@ export async function saveFinalGradesBatchWithNestedMerge(
         item.subjectId,
         item.studentId
       );
-      parsed[docId] = stripUndefinedDeep({ ...item, id: docId });
+      parsed[docId] = sanitizeForFirestore({ ...item, id: docId, updatedAt: item.updatedAt || nowIso });
     });
     runWithoutStorageSync(() => {
       localStorage.setItem(FINAL_GRADES_LOCAL_KEY, JSON.stringify(parsed));
@@ -519,71 +607,107 @@ export async function saveFinalGradesBatchWithNestedMerge(
       window.dispatchEvent(new Event('sekolahku-cloud-sync-updated'));
     }
   } catch (e) {
-    console.warn('Gagal simpan lokal final grade:', e);
+    console.warn('Peringatan cache lokal final grade:', e);
   }
 
-  // 2. Kelompokkan per dokumen bundle (kelas + semester) untuk Nested Field Merge anti-tabrakan
-  const byBundleId: Record<string, FinalGradeItem[]> = {};
-  items.forEach((item) => {
-    const bId = getFinalGradeBundleDocId(item.className, item.semester);
-    if (!byBundleId[bId]) byBundleId[bId] = [];
-    byBundleId[bId].push(stripUndefinedDeep(item));
+  // 2. Kelompokkan per dokumen spesifik `[tahun_ajaran]_[semester]_[kelas]_[mapel]`
+  const bySubjectDocId: Record<string, FinalGradeItem[]> = {};
+  items.forEach((rawItem) => {
+    const cleanItem = sanitizeForFirestore({
+      ...rawItem,
+      id:
+        rawItem.id ||
+        getFinalGradeDocId(
+          rawItem.academicYear,
+          rawItem.semester,
+          rawItem.className,
+          rawItem.subjectId,
+          rawItem.studentId
+        ),
+      updatedAt: rawItem.updatedAt || nowIso,
+    });
+    const subjectDocId = getFinalGradeSubjectDocId(
+      cleanItem.academicYear,
+      cleanItem.semester,
+      cleanItem.className,
+      cleanItem.subjectId
+    );
+    if (!bySubjectDocId[subjectDocId]) bySubjectDocId[subjectDocId] = [];
+    bySubjectDocId[subjectDocId].push(cleanItem);
   });
 
-  const enqueueAllToOutbox = () => {
-    Object.entries(byBundleId).forEach(([bundleDocId, groupItems]) => {
-      const outboxBundle = stripUndefinedDeep(buildOutboxSafeBundledPayload(groupItems));
-      enqueueOutboxWrite(['schools', tenant, 'bundled', bundleDocId], 'set', outboxBundle, true);
+  const buildSplitOutboxPayload = (subjectDocId: string, groupItems: FinalGradeItem[]) => {
+    const first = groupItems[0];
+    const itemsByStudentId: Record<string, FinalGradeItem> = {};
+    groupItems.forEach((it) => {
+      itemsByStudentId[sanitizeFieldSegment(it.studentId)] = it;
+    });
+    return sanitizeForFirestore({
+      id: subjectDocId,
+      npsn: tenant,
+      academicYear: first.academicYear,
+      semester: first.semester,
+      className: first.className,
+      subjectId: first.subjectId,
+      itemsByStudentId,
+      updatedAt: nowIso,
     });
   };
 
-  if (isFirestoreQuotaPaused()) {
-    enqueueAllToOutbox();
+  const enqueueAllSplitOutbox = () => {
+    Object.entries(bySubjectDocId).forEach(([subjectDocId, groupItems]) => {
+      const payload = buildSplitOutboxPayload(subjectDocId, groupItems);
+      enqueueOutboxWrite(['schools', tenant, 'final_grades', subjectDocId], 'set', payload, true);
+    });
+  };
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    enqueueAllSplitOutbox();
     notifyCloudSyncState('offline');
-    return;
+    throw createTechnicalError({
+      code: 'offline',
+      message: 'Perangkat sedang offline. Perubahan nilai disimpan ke antrean lokal dan gagal dikirim ke Cloud.',
+    });
   }
 
-  const writeTasks: Array<Promise<void>> = [];
-  Object.entries(byBundleId).forEach(([bundleDocId, groupItems]) => {
-    const bundlePayload = stripUndefinedDeep(buildBundledNestedPayload(groupItems));
-    writeTasks.push(
-      setDoc(
-        doc(db, 'schools', tenant, 'bundled', bundleDocId),
-        bundlePayload,
-        { merge: true }
-      )
-    );
-  });
+  if (isFirestoreQuotaPaused()) {
+    enqueueAllSplitOutbox();
+    notifyCloudSyncState('offline');
+    throw createTechnicalError({
+      code: 'resource-exhausted',
+      message: 'Kuota tulis harian Firebase Firestore sedang terjeda sementara. Tekan "Kirim Sekarang" untuk mencoba ulang.',
+    });
+  }
 
   notifyCloudSyncState('syncing');
   try {
-    let firstWriteError: unknown = null;
-    const ok = await Promise.race([
-      Promise.all(writeTasks)
-        .then(() => true)
-        .catch((writeErr) => {
-          firstWriteError = writeErr;
-          return false;
-        }),
-      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 6000)),
-    ]);
+    const writeTasks = Object.entries(bySubjectDocId).map(([subjectDocId, groupItems]) => {
+      const basePayload = buildSplitOutboxPayload(subjectDocId, groupItems);
+      const docPayload = sanitizeForFirestore({
+        ...basePayload,
+        clearedAt: deleteField(),
+        serverTime: serverTimestamp(),
+      });
+      return withFirestoreWriteTimeout(
+        setDoc(doc(db, 'schools', tenant, 'final_grades', subjectDocId), docPayload, { merge: true }),
+        `final_grades/${subjectDocId}`,
+        8000
+      );
+    });
 
-    if (ok) {
-      notifyCloudSyncState('connected');
-    } else {
-      if (isQuotaExhaustedError(firstWriteError)) {
-        markFirestoreQuotaPaused(firstWriteError);
-      }
-      notifyCloudSyncState('offline');
-      enqueueAllToOutbox();
-    }
+    await Promise.all(writeTasks);
+    notifyCloudSyncState('connected');
   } catch (err) {
+    const tech = formatFirebaseTechnicalError(err);
     if (isQuotaExhaustedError(err)) {
       markFirestoreQuotaPaused(err);
+      enqueueAllSplitOutbox();
+    } else if (!isPermissionDeniedError(err) && tech.code !== 'invalid-argument') {
+      enqueueAllSplitOutbox();
     }
     notifyCloudSyncState('offline');
-    enqueueAllToOutbox();
-    console.warn('Simpan final grade ke cloud tertunda:', err);
+    console.error('[Firestore Error final_grades]', tech.display, err);
+    throw createTechnicalError(err);
   }
 }
 
@@ -626,62 +750,75 @@ export async function clearFinalGradesForSubjectClass(
     // ignore
   }
 
-  const bundleDocId = getFinalGradeBundleDocId(className, semester);
-  const subKey = sanitizeFieldSegment(subjectId);
-  const yearKey = sanitizeFieldSegment(academicYear);
-  const clearedKey = makeClearedSubjectKey(subjectId, academicYear);
+  const subjectDocId = getFinalGradeSubjectDocId(academicYear, semester, className, subjectId);
   const clearedAt = Date.now();
+  const clearDocPayload = sanitizeForFirestore({
+    id: subjectDocId,
+    npsn: tenant,
+    academicYear,
+    semester,
+    className,
+    subjectId,
+    itemsByStudentId: {},
+    clearedAt,
+    updatedAt: new Date(clearedAt).toISOString(),
+  });
 
-  if (isFirestoreQuotaPaused()) {
-    enqueueOutboxWrite(
-      ['schools', tenant, 'bundled', bundleDocId],
-      'set',
-      {
-        clearedSubjects: { [clearedKey]: clearedAt },
-        updatedAt: new Date().toISOString(),
-      },
-      true
-    );
-    return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    enqueueOutboxWrite(['schools', tenant, 'final_grades', subjectDocId], 'set', clearDocPayload, true);
+    throw createTechnicalError({ code: 'offline', message: 'Perangkat sedang offline saat mereset nilai di Firestore.' });
   }
 
+  if (isFirestoreQuotaPaused()) {
+    enqueueOutboxWrite(['schools', tenant, 'final_grades', subjectDocId], 'set', clearDocPayload, true);
+    throw createTechnicalError({ code: 'resource-exhausted', message: 'Kuota harian Firestore sedang terjeda sementara.' });
+  }
+
+  notifyCloudSyncState('syncing');
   try {
-    const bundleRef = doc(db, 'schools', tenant, 'bundled', bundleDocId);
-    const snapBundle = await getDoc(bundleRef).catch(() => null);
+    await withFirestoreWriteTimeout(
+      setDoc(
+        doc(db, 'schools', tenant, 'final_grades', subjectDocId),
+        sanitizeForFirestore({
+          ...clearDocPayload,
+          serverTime: serverTimestamp(),
+        }),
+        { merge: true }
+      ),
+      `clear final_grades/${subjectDocId}`,
+      8000
+    );
+
+    // Best-effort bersih tombstone di dokumen bundled lama jika masih ada
+    const bundleDocId = getFinalGradeBundleDocId(className, semester);
+    const subKey = sanitizeFieldSegment(subjectId);
+    const yearKey = sanitizeFieldSegment(academicYear);
+    const clearedKey = makeClearedSubjectKey(subjectId, academicYear);
     const deleteMap: Record<string, any> = {};
-    const yearPrefix = `${yearKey}__`;
-
-    if (snapBundle && snapBundle.exists()) {
-      const bucket = snapBundle.data()?.grades?.[subKey];
-      if (bucket && typeof bucket === 'object') {
-        Object.keys(bucket).forEach((entryKey) => {
-          const entry = bucket[entryKey];
-          if (entryKey.startsWith(yearPrefix) || entry?.academicYear === academicYear) {
-            deleteMap[entryKey] = deleteField();
-          }
-        });
-      }
-    }
-
     removedStudentIds.forEach((stuId) => {
-      deleteMap[`${yearPrefix}${sanitizeFieldSegment(stuId)}`] = deleteField();
+      deleteMap[`${yearKey}__${sanitizeFieldSegment(stuId)}`] = deleteField();
     });
-
-    await setDoc(
-      bundleRef,
-      {
-        updatedAt: new Date().toISOString(),
+    void setDoc(
+      doc(db, 'schools', tenant, 'bundled', bundleDocId),
+      sanitizeForFirestore({
+        updatedAt: new Date(clearedAt).toISOString(),
         serverTime: serverTimestamp(),
         clearedSubjects: { [clearedKey]: clearedAt },
         ...(Object.keys(deleteMap).length > 0 ? { grades: { [subKey]: deleteMap } } : {}),
-      },
+      }),
       { merge: true }
-    );
+    ).catch(() => {});
+
+    notifyCloudSyncState('connected');
   } catch (err) {
     if (isQuotaExhaustedError(err)) {
       markFirestoreQuotaPaused(err);
+      enqueueOutboxWrite(['schools', tenant, 'final_grades', subjectDocId], 'set', clearDocPayload, true);
+    } else if (!isPermissionDeniedError(err)) {
+      enqueueOutboxWrite(['schools', tenant, 'final_grades', subjectDocId], 'set', clearDocPayload, true);
     }
-    console.warn('Gagal menghapus nilai akhir rapor di cloud:', err);
+    notifyCloudSyncState('offline');
+    throw createTechnicalError(err);
   }
 }
 
@@ -724,11 +861,11 @@ export async function saveFinalGradeLockStatus(
 ): Promise<void> {
   guardReadOnlyFirestore('Kunci/Buka Kunci Nilai Akhir');
   const tenant = getActiveSchoolNpsn(npsn);
-  const payload: FinalGradeLockDoc = {
-    isLocked,
-    updatedBy,
+  const payload: FinalGradeLockDoc = sanitizeForFirestore({
+    isLocked: Boolean(isLocked),
+    updatedBy: updatedBy || 'Guru',
     updatedAt: new Date().toISOString(),
-  };
+  });
 
   try {
     localStorage.setItem(FINAL_GRADE_LOCK_LOCAL_KEY, JSON.stringify(payload));
@@ -736,26 +873,37 @@ export async function saveFinalGradeLockStatus(
     // ignore
   }
 
+  const lockDocId = getFinalGradeLockDocId(tenant);
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    enqueueOutboxWrite(['schools', tenant, 'settings', lockDocId], 'set', payload, true);
+    throw createTechnicalError({ code: 'offline', message: 'Perangkat offline. Status kunci nilai gagal dikirim ke Cloud.' });
+  }
   if (isFirestoreQuotaPaused()) {
-    enqueueOutboxWrite(['schools', tenant, 'settings', getFinalGradeLockDocId(tenant)], 'set', payload, true);
-    return;
+    enqueueOutboxWrite(['schools', tenant, 'settings', lockDocId], 'set', payload, true);
+    throw createTechnicalError({ code: 'resource-exhausted', message: 'Kuota harian Firestore sedang terjeda sementara.' });
   }
 
   try {
-    await setDoc(
-      doc(db, 'schools', tenant, 'settings', getFinalGradeLockDocId(tenant)),
-      {
-        ...payload,
-        serverTime: serverTimestamp(),
-      },
-      { merge: true }
+    await withFirestoreWriteTimeout(
+      setDoc(
+        doc(db, 'schools', tenant, 'settings', lockDocId),
+        sanitizeForFirestore({
+          ...payload,
+          serverTime: serverTimestamp(),
+        }),
+        { merge: true }
+      ),
+      `settings/${lockDocId}`,
+      8000
     );
   } catch (err) {
     if (isQuotaExhaustedError(err)) {
       markFirestoreQuotaPaused(err);
-      enqueueOutboxWrite(['schools', tenant, 'settings', getFinalGradeLockDocId(tenant)], 'set', payload, true);
+      enqueueOutboxWrite(['schools', tenant, 'settings', lockDocId], 'set', payload, true);
+    } else if (!isPermissionDeniedError(err)) {
+      enqueueOutboxWrite(['schools', tenant, 'settings', lockDocId], 'set', payload, true);
     }
-    console.warn('Gagal menyimpan status kunci nilai akhir ke cloud:', err);
+    throw createTechnicalError(err);
   }
 }
 
@@ -797,61 +945,150 @@ export function subscribeToFinalGradeBundle(params: {
   onUpdate: (items: Record<string, FinalGradeItem>) => void;
 }): () => void {
   const tenant = getActiveSchoolNpsn(params.npsn);
-  const bundleDocId = getFinalGradeBundleDocId(params.className, params.semester);
+  const readLocalFiltered = () => {
+    const result: Record<string, FinalGradeItem> = {};
+    let localAll: Record<string, FinalGradeItem> = {};
+    try {
+      const raw = readLocalRawWithMigration(FINAL_GRADES_LOCAL_KEY, LEGACY_FINAL_GRADES_KEYS);
+      if (raw) {
+        localAll = JSON.parse(raw) || {};
+        Object.entries(localAll).forEach(([id, item]: [string, any]) => {
+          if (
+            item &&
+            item.academicYear === params.academicYear &&
+            item.semester === params.semester &&
+            item.className === params.className &&
+            (!params.subjectId || item.subjectId === params.subjectId)
+          ) {
+            result[id] = item;
+          }
+        });
+      }
+    } catch {
+      localAll = {};
+    }
+    return { result, localAll };
+  };
+
+  const persistLocalAndEmit = (localAll: Record<string, FinalGradeItem>, result: Record<string, FinalGradeItem>) => {
+    try {
+      runWithoutStorageSync(() => {
+        localStorage.setItem(FINAL_GRADES_LOCAL_KEY, JSON.stringify(localAll));
+      });
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('sekolahku-cloud-sync-updated'));
+      }
+    } catch {
+      // ignore localStorage quota
+    }
+    params.onUpdate(result);
+  };
+
+  const unsubs: Array<() => void> = [];
+
   try {
-    return onSnapshot(
-      doc(db, 'schools', tenant, 'bundled', bundleDocId),
-      (snap) => {
-        if (!snap.exists()) return;
-        const result: Record<string, FinalGradeItem> = {};
-        let localAll: Record<string, FinalGradeItem> = {};
-        try {
-          const raw = readLocalRawWithMigration(FINAL_GRADES_LOCAL_KEY, LEGACY_FINAL_GRADES_KEYS);
-          if (raw) {
-            localAll = JSON.parse(raw) || {};
-            Object.entries(localAll).forEach(([id, item]: [string, any]) => {
+    if (params.subjectId) {
+      const subjectDocId = getFinalGradeSubjectDocId(
+        params.academicYear,
+        params.semester,
+        params.className,
+        params.subjectId
+      );
+      unsubs.push(
+        onSnapshot(
+          doc(db, 'schools', tenant, 'final_grades', subjectDocId),
+          (snap) => {
+            if (!snap.exists()) return;
+            const { result, localAll } = readLocalFiltered();
+            const changed = extractSplitFinalGradeDocIntoMap(
+              snap.data(),
+              snap.id,
+              {
+                academicYear: params.academicYear,
+                semester: params.semester,
+                className: params.className,
+                subjectId: params.subjectId,
+              },
+              result,
+              localAll
+            );
+            if (changed) persistLocalAndEmit(localAll, result);
+          },
+          () => {}
+        )
+      );
+    } else {
+      const splitQ = query(
+        collection(db, 'schools', tenant, 'final_grades'),
+        where('className', '==', params.className),
+        limit(250)
+      );
+      unsubs.push(
+        onSnapshot(
+          splitQ,
+          (snap) => {
+            if (snap.empty) return;
+            const { result, localAll } = readLocalFiltered();
+            let changed = false;
+            snap.forEach((d) => {
               if (
-                item &&
-                item.academicYear === params.academicYear &&
-                item.semester === params.semester &&
-                item.className === params.className &&
-                (!params.subjectId || item.subjectId === params.subjectId)
+                extractSplitFinalGradeDocIntoMap(
+                  d.data(),
+                  d.id,
+                  {
+                    academicYear: params.academicYear,
+                    semester: params.semester,
+                    className: params.className,
+                  },
+                  result,
+                  localAll
+                )
               ) {
-                result[id] = item;
+                changed = true;
               }
             });
-          }
-        } catch {
-          localAll = {};
-        }
-        const changed = extractBundledGradesIntoMap(
-          snap.data(),
-          {
-            academicYear: params.academicYear,
-            semester: params.semester,
-            className: params.className,
-            subjectId: params.subjectId,
+            if (changed) persistLocalAndEmit(localAll, result);
           },
-          result,
-          localAll
-        );
-        if (changed) {
-          try {
-            runWithoutStorageSync(() => {
-              localStorage.setItem(FINAL_GRADES_LOCAL_KEY, JSON.stringify(localAll));
-            });
-            if (typeof window !== 'undefined') {
-              window.dispatchEvent(new Event('sekolahku-cloud-sync-updated'));
-            }
-          } catch {}
-          params.onUpdate(result);
-        }
-      },
-      () => {}
+          () => {}
+        )
+      );
+    }
+
+    // Tetap dengarkan dokumen bundled lama untuk kompatibilitas migrasi satu arah
+    const bundleDocId = getFinalGradeBundleDocId(params.className, params.semester);
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'schools', tenant, 'bundled', bundleDocId),
+        (snap) => {
+          if (!snap.exists()) return;
+          const { result, localAll } = readLocalFiltered();
+          const changed = extractBundledGradesIntoMap(
+            snap.data(),
+            {
+              academicYear: params.academicYear,
+              semester: params.semester,
+              className: params.className,
+              subjectId: params.subjectId,
+            },
+            result,
+            localAll
+          );
+          if (changed) persistLocalAndEmit(localAll, result);
+        },
+        () => {}
+      )
     );
   } catch {
-    return () => {};
+    // ignore listener errors
   }
+
+  return () => {
+    unsubs.forEach((u) => {
+      try {
+        u();
+      } catch {}
+    });
+  };
 }
 
 export const getStoredFinalGradesMap = (): Record<string, FinalGradeItem> => {

@@ -14,6 +14,9 @@ import {
   Trophy,
   Lock,
   Unlock,
+  FileText,
+  Target,
+  ShieldCheck,
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import {
@@ -27,13 +30,14 @@ import {
   Cell,
   ReferenceLine,
 } from 'recharts';
-import { ActiveUser, CBTExam, CBTExamResult, SchoolProfile, Student, Teacher, isSiswaInklusi } from '../../types';
+import { ActiveUser, CBTExam, CBTExamResult, SchoolProfile, Student, Teacher, isNonTkaCbtExam, isSiswaInklusi } from '../../types';
 import { MAPEL_LIST } from '../../data/defaultData';
 import {
   CLASSES_LIST,
   getStoredStudents,
   getStoredCBTExams,
   getStoredCBTResults,
+  getStoredSubjectsForClass,
   clearCBTResultsFromStorage,
   deleteSingleCbtResultFromStorage,
   doesExamResultMatchTarget,
@@ -75,6 +79,21 @@ import {
   unlockAndRecalculateCbtResults,
   unlockCbtForManualEdit,
 } from '../../utils/examScoreUnlock';
+import {
+  InklusiCpTpItem,
+  getLocalInklusiCpTpItems,
+  subscribeToInklusiCurriculum,
+} from '../../utils/inklusiCurriculumFirestore';
+import {
+  InclusionKktpMap,
+  KKTP_INKLUSI_UPDATED_EVENT,
+  getStoredInclusionKktpMap,
+} from '../../utils/kktpInklusiStorage';
+import {
+  computeCbtTpAnalysis,
+  exportAnalisisTpToExcel,
+  exportAnalisisTpToWord,
+} from '../../utils/cbtTpAnalysis';
 
 export const PAKET_SOAL_LIST = [
   'Sumatif 1 (AS 1)',
@@ -133,7 +152,8 @@ export const AnalisisSoalTab: React.FC<Props> = ({
   const [selectedPaket, setSelectedPaket] = useState<string>('Asesmen Sumatif Akhir Semester (ASAS)');
   const [selectedClass, setSelectedClass] = useState<string>(propActiveClass || 'Kelas 6A');
   const [kkm, setKkm] = useState<number>(75);
-  const [activeTab, setActiveTab] = useState<'peringkat' | 'grafik' | 'matriks' | 'distribusi' | 'kesukaran'>('peringkat');
+  const [activeTab, setActiveTab] = useState<'peringkat' | 'grafik' | 'matriks' | 'distribusi' | 'kesukaran' | 'analisis-tp'>('peringkat');
+  const [tpScopeMode, setTpScopeMode] = useState<'paket' | 'all_semester'>('paket');
   const [activeChartTab, setActiveChartTab] = useState<'kesukaran' | 'pembeda' | 'ketuntasan'>('kesukaran');
   const [isClearModalOpen, setIsClearModalOpen] = useState<boolean>(false);
   const [selectedClearCbtMapels, setSelectedClearCbtMapels] = useState<string[]>([]);
@@ -144,9 +164,17 @@ export const AnalisisSoalTab: React.FC<Props> = ({
     initialSelectedMapels?: string[];
   } | null>(null);
   const hasScoreUnlockAuthority = canManageLockedScores(activeUser);
-  const [cbtExams, setCbtExams] = useState<CBTExam[]>(() => getStoredCBTExams());
-  const [cbtResults, setCbtResults] = useState<CBTExamResult[]>(
-    () => getStoredCBTResults().filter((r) => !isTkaResultEntry(r))
+  const [cbtExams, setCbtExams] = useState<CBTExam[]>(() =>
+    getStoredCBTExams().filter(isNonTkaCbtExam)
+  );
+  const [cbtResults, setCbtResults] = useState<CBTExamResult[]>(() =>
+    getStoredCBTResults().filter((r) => !isTkaResultEntry(r) && isNonTkaCbtExam(r))
+  );
+  const [inklusiItems, setInklusiItems] = useState<InklusiCpTpItem[]>(() =>
+    getLocalInklusiCpTpItems()
+  );
+  const [inclusionKktpMap, setInclusionKktpMap] = useState<InclusionKktpMap>(() =>
+    getStoredInclusionKktpMap()
   );
   const hasManualFilterRef = React.useRef<boolean>(false);
   const effectiveKkm = Math.min(100, Math.max(0, Number.isFinite(kkm) ? kkm : 75));
@@ -188,20 +216,31 @@ export const AnalisisSoalTab: React.FC<Props> = ({
 
   React.useEffect(() => {
     const refreshData = () => {
-      setCbtExams(getStoredCBTExams());
-      setCbtResults(getStoredCBTResults().filter((r) => !isTkaResultEntry(r)));
+      setCbtExams(getStoredCBTExams().filter(isNonTkaCbtExam));
+      setCbtResults(
+        getStoredCBTResults().filter((r) => !isTkaResultEntry(r) && isNonTkaCbtExam(r))
+      );
+      setInclusionKktpMap(getStoredInclusionKktpMap());
     };
+    const unsubInklusi = subscribeToInklusiCurriculum(
+      (list) => setInklusiItems(list),
+      () => {},
+      profile?.npsn
+    );
     window.addEventListener('sekolahku-exam-results-updated', refreshData);
     window.addEventListener('sekolahku-cbt-exams-updated', refreshData);
     window.addEventListener('sekolahku-cloud-sync-updated', refreshData);
+    window.addEventListener(KKTP_INKLUSI_UPDATED_EVENT, refreshData);
     window.addEventListener('storage', refreshData);
     return () => {
+      unsubInklusi();
       window.removeEventListener('sekolahku-exam-results-updated', refreshData);
       window.removeEventListener('sekolahku-cbt-exams-updated', refreshData);
       window.removeEventListener('sekolahku-cloud-sync-updated', refreshData);
+      window.removeEventListener(KKTP_INKLUSI_UPDATED_EVENT, refreshData);
       window.removeEventListener('storage', refreshData);
     };
-  }, []);
+  }, [profile?.npsn]);
 
   const submittedExamBuckets = useMemo(() => {
     const map = new Map<
@@ -381,7 +420,9 @@ export const AnalisisSoalTab: React.FC<Props> = ({
       });
       void Promise.allSettled(targetIds.map((item) => deleteSingleCbtResultFromFirestore(item)));
       pushAllDataToCloud({ examResultsResetMeta: getStoredExamResultsResetMeta() }, 'admin').catch(() => false);
-      setCbtResults(getStoredCBTResults().filter((r) => !isTkaResultEntry(r)));
+      setCbtResults(
+        getStoredCBTResults().filter((r) => !isTkaResultEntry(r) && isNonTkaCbtExam(r))
+      );
       setIsClearModalOpen(false);
       showToast?.(
         `Data hasil CBT "${selectedPaket}" (${mapelsToDelete.join(', ')}) berhasil dikosongkan & status performa siswa direset!`,
@@ -417,7 +458,9 @@ export const AnalisisSoalTab: React.FC<Props> = ({
       studentId: res.studentId,
       nisn: res.nisn,
     });
-    setCbtResults(remaining.filter((r) => !isTkaResultEntry(r)));
+    setCbtResults(
+      remaining.filter((r) => !isTkaResultEntry(r) && isNonTkaCbtExam(r))
+    );
     setConfirmDeleteStudentRowKey(null);
     pushAllDataToCloud({ examResultsResetMeta: getStoredExamResultsResetMeta() }, 'admin').catch(() => false);
     showToast?.(`Data nilai CBT milik "${studentName}" berhasil dihapus!`, 'success');
@@ -1045,6 +1088,86 @@ export const AnalisisSoalTab: React.FC<Props> = ({
     year: 'numeric',
   });
 
+  const effectiveSubjectsForClass = useMemo(
+    () => getStoredSubjectsForClass(selectedClass === 'all' ? (propActiveClass || 'Kelas 6A') : selectedClass),
+    [selectedClass, propActiveClass]
+  );
+
+  const tpAnalysis = useMemo(
+    () =>
+      computeCbtTpAnalysis({
+        exams: cbtExams,
+        results: cbtResults,
+        students: allStudents,
+        selectedClass,
+        selectedMapel,
+        selectedPaket: tpScopeMode === 'all_semester' ? 'all' : selectedPaket,
+        activeYear,
+        activeSemester,
+        regularKkm: effectiveKkm,
+        subjects: effectiveSubjectsForClass,
+        inklusiItems,
+        inclusionKktpMap,
+      }),
+    [
+      cbtExams,
+      cbtResults,
+      allStudents,
+      selectedClass,
+      selectedMapel,
+      selectedPaket,
+      tpScopeMode,
+      activeYear,
+      activeSemester,
+      effectiveKkm,
+      effectiveSubjectsForClass,
+      inklusiItems,
+      inclusionKktpMap,
+    ]
+  );
+
+  const handleExportTpExcel = () => {
+    if (tpAnalysis.summaryRows.length === 0) {
+      showToast?.('Belum ada data Analisis Soal per TP pada filter terpilih.', 'error');
+      return;
+    }
+    exportAnalisisTpToExcel({
+      analysis: tpAnalysis,
+      mapel: selectedMapel,
+      kelas: selectedClass,
+      paketLabel: tpScopeMode === 'all_semester' ? 'Gabungan_Semester' : selectedPaket,
+      academicYear: activeYear,
+      semester: activeSemester,
+      regularKkm: effectiveKkm,
+    });
+    showToast?.(`Ekspor Excel Analisis Soal per TP (${selectedMapel}) berhasil diunduh.`, 'success');
+  };
+
+  const handleExportTpWord = () => {
+    if (tpAnalysis.summaryRows.length === 0) {
+      showToast?.('Belum ada data Analisis Soal per TP pada filter terpilih.', 'error');
+      return;
+    }
+    exportAnalisisTpToWord({
+      analysis: tpAnalysis,
+      profile,
+      mapel: selectedMapel,
+      kelas: selectedClass,
+      paketLabel:
+        tpScopeMode === 'all_semester'
+          ? 'Gabungan CBT Non-TKA Semester Ini'
+          : selectedPaket,
+      academicYear: activeYear,
+      semester: activeSemester,
+      regularKkm: effectiveKkm,
+      teacherName: waliAnalisis?.nama || 'Guru Mata Pelajaran / Wali Kelas',
+      teacherNip: waliAnalisis?.nip || '-',
+      principalName: kepsekAnalisis.nama,
+      principalNip: kepsekAnalisis.nip || '-',
+    });
+    showToast?.(`Ekspor Word (.doc) Analisis Soal per TP (${selectedMapel}) berhasil diunduh.`, 'success');
+  };
+
   const handleExportExcel = () => {
     const wsData = [
       ['ANALISIS BUTIR SOAL & TINGKAT KESUKARAN CBT'],
@@ -1588,12 +1711,13 @@ export const AnalisisSoalTab: React.FC<Props> = ({
           </div>
         </div>
 
-        {/* 5 Horizontal Compact Analysis Tabs */}
+        {/* 6 Horizontal Compact Analysis Tabs */}
         <div className="no-print border-b border-slate-200 overflow-x-auto">
           <div className="flex items-center gap-1.5 min-w-max pb-2">
             {(
               [
                 { id: 'peringkat', label: 'Peringkat & Tie-Breaker HOTS', badge: studentAnalysisRows.length },
+                { id: 'analisis-tp', label: 'Analisis Ketercapaian per TP', badge: tpAnalysis.summaryRows.length },
                 { id: 'grafik', label: 'Grafik Performa & Ketuntasan' },
                 { id: 'matriks', label: 'Matriks Analisis Butir Soal', badge: questionCount },
                 { id: 'distribusi', label: 'Distribusi Nilai Perolehan' },
@@ -2401,6 +2525,313 @@ export const AnalisisSoalTab: React.FC<Props> = ({
           </div>
         )}
 
+        {/* TAB 6: ANALISIS KETERCAPAIAN PER TP (KHUSUS CBT NON-TKA) */}
+        {activeTab === 'analisis-tp' && (
+          <div className="space-y-5">
+            {/* Toolbar & Isolasi Non-TKA */}
+            <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="font-display font-black text-sm text-slate-900 flex items-center gap-2">
+                    <Target className="w-4 h-4 text-emerald-600" />
+                    <span>Analisis Soal per Tujuan Pembelajaran (TP)</span>
+                  </h3>
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-emerald-100 text-emerald-900 border border-emerald-300 text-[10px] font-black">
+                    <ShieldCheck className="w-3 h-3" /> CBT Non-TKA · Terisolasi dari Modul TKA
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-600">
+                  Menghitung ketercapaian masing-masing TP (Reguler &amp; Adaptif Inklusi) berdasarkan skor perolehan butir soal pada{' '}
+                  <strong>{selectedMapel}</strong> ({selectedClass === 'all' ? 'Semua Kelas' : selectedClass}) · TA {activeYear} ({activeSemester}).
+                </p>
+              </div>
+
+              <div className="no-print flex flex-wrap items-center gap-2">
+                <div className="inline-flex rounded-xl bg-white border border-slate-200 p-1 text-[11px] font-bold">
+                  <button
+                    type="button"
+                    onClick={() => setTpScopeMode('paket')}
+                    className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
+                      tpScopeMode === 'paket'
+                        ? 'bg-emerald-600 text-white font-black'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Paket Terpilih
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTpScopeMode('all_semester')}
+                    className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
+                      tpScopeMode === 'all_semester'
+                        ? 'bg-emerald-600 text-white font-black'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Semua CBT Semester Ini
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleExportTpExcel}
+                  className="px-3 py-2 rounded-xl bg-white hover:bg-emerald-50 text-emerald-800 border border-emerald-300 font-display font-black text-xs inline-flex items-center gap-1.5 cursor-pointer transition"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>Ekspor Excel</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportTpWord}
+                  className="px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-display font-black text-xs inline-flex items-center gap-1.5 cursor-pointer transition"
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  <span>Ekspor Word (.DOC)</span>
+                </button>
+              </div>
+            </div>
+
+            {tpAnalysis.summaryRows.length === 0 ? (
+              <div className="p-8 rounded-2xl border border-dashed border-slate-300 bg-slate-50/70 text-center space-y-2">
+                <p className="font-display font-black text-sm text-slate-800">
+                  Belum ada data butir soal CBT Non-TKA yang dapat dianalisis per TP untuk filter ini.
+                </p>
+                <p className="text-xs text-slate-500 max-w-xl mx-auto">
+                  Pastikan paket ujian CBT Non-TKA (Sumatif Harian / ASTS / ASAS) untuk{' '}
+                  <strong>{selectedMapel}</strong> sudah memiliki butir soal yang dipetakan ke TP atau pilih cakupan{' '}
+                  <strong>Semua CBT Semester Ini</strong>.
+                </p>
+              </div>
+            ) : (
+              <>
+                {tpAnalysis.unmappedQuestionCount > 0 && (
+                  <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      Terdapat <strong>{tpAnalysis.unmappedQuestionCount}</strong> dari{' '}
+                      <strong>{tpAnalysis.totalEvaluatedQuestions}</strong> butir soal yang belum memiliki pemetaan TP spesifik (dikelompokkan sementara ke{' '}
+                      <code>TP_UMUM</code>). Lengkapi dropdown <em>Tujuan Pembelajaran (TP)</em> pada Bank Soal CBT agar otomatis masuk ke Rapor.
+                    </span>
+                  </div>
+                )}
+
+                {/* a. Tabel Ringkasan Ketercapaian per TP */}
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h4 className="font-display font-black text-xs sm:text-sm text-slate-800 uppercase tracking-wide">
+                      A. Tabel Ringkasan Daya Serap per Tujuan Pembelajaran (TP)
+                    </h4>
+                    <span className="text-[11px] font-bold text-slate-500 tabular-nums">
+                      {tpAnalysis.includedExams.length} Paket CBT · {tpAnalysis.summaryRows.length} TP · {tpAnalysis.matrixRows.length} Peserta
+                    </span>
+                  </div>
+
+                  <div className="max-h-[55vh] overflow-auto border border-slate-200 rounded-2xl shadow-xs">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead className="sticky top-0 z-10 bg-slate-100 text-slate-800 uppercase font-black border-b border-slate-200">
+                        <tr>
+                          <th className="p-3 w-10 text-center">No</th>
+                          <th className="p-3 w-36">Kode TP</th>
+                          <th className="p-3 min-w-[260px]">Deskripsi Tujuan Pembelajaran (TP)</th>
+                          <th className="p-3 min-w-[140px]">Nomor Soal Terkait</th>
+                          <th className="p-3 text-center w-24">Jml Butir</th>
+                          <th className="p-3 text-center w-28">Rata-rata (%)</th>
+                          <th className="p-3 text-center w-24">Tuntas</th>
+                          <th className="p-3 text-center w-28">Belum Tuntas</th>
+                          <th className="p-3 text-center w-36">Status Daya Serap</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 bg-white">
+                        {tpAnalysis.summaryRows.map((row, idx) => (
+                          <tr key={row.kode_tp} className="hover:bg-slate-50/80 transition">
+                            <td className="p-3 text-center font-mono font-bold text-slate-500 tabular-nums">
+                              {idx + 1}
+                            </td>
+                            <td className="p-3">
+                              <div className="font-mono font-black text-slate-900">{row.kode_tp}</div>
+                              <span
+                                className={`inline-block mt-1 px-1.5 py-0.5 rounded text-[10px] font-black ${
+                                  row.tp_source === 'inklusi'
+                                    ? 'bg-purple-100 text-purple-900 border border-purple-200'
+                                    : row.tp_source === 'campuran'
+                                    ? 'bg-teal-100 text-teal-900 border border-teal-200'
+                                    : 'bg-indigo-50 text-indigo-800 border border-indigo-200'
+                                }`}
+                              >
+                                {row.tp_source === 'inklusi'
+                                  ? 'Adaptif Inklusi'
+                                  : row.tp_source === 'campuran'
+                                  ? 'Reguler + Inklusi'
+                                  : 'TP Reguler'}
+                              </span>
+                            </td>
+                            <td className="p-3 text-slate-700 leading-relaxed font-medium">
+                              {row.deskripsi_tp}
+                            </td>
+                            <td className="p-3 text-[11px] font-mono text-slate-700">
+                              {row.questionNumberLabels.join(', ')}
+                            </td>
+                            <td className="p-3 text-center font-mono font-black text-slate-800 tabular-nums">
+                              {row.questionCount}
+                            </td>
+                            <td className="p-3 text-center font-mono font-black tabular-nums">
+                              <span
+                                className={`px-2 py-0.5 rounded-md ${
+                                  row.avgPercent >= 75
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : row.avgPercent >= 60
+                                    ? 'bg-amber-100 text-amber-800'
+                                    : 'bg-rose-100 text-rose-800'
+                                }`}
+                              >
+                                {row.avgPercent}%
+                              </span>
+                            </td>
+                            <td className="p-3 text-center font-mono font-black text-emerald-700 tabular-nums">
+                              {row.tuntasCount}
+                            </td>
+                            <td className="p-3 text-center font-mono font-black text-rose-700 tabular-nums">
+                              {row.belumTuntasCount}
+                            </td>
+                            <td className="p-3 text-center whitespace-nowrap">
+                              <span
+                                className={`px-2.5 py-1 rounded-lg text-[10px] font-black border ${
+                                  row.statusDayaSerap === 'Tuntas/Baik'
+                                    ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                                    : row.statusDayaSerap === 'Cukup'
+                                    ? 'bg-amber-100 text-amber-900 border-amber-300'
+                                    : 'bg-rose-100 text-rose-900 border-rose-300'
+                                }`}
+                              >
+                                {row.statusDayaSerap}
+                              </span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                {/* b. Matriks Siswa x TP (Skor 0-100 per TP) */}
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h4 className="font-display font-black text-xs sm:text-sm text-slate-800 uppercase tracking-wide">
+                      B. Matriks Nilai Siswa × Tujuan Pembelajaran (Skala 0–100)
+                    </h4>
+                    <span className="text-[11px] text-slate-500">
+                      Rumus: (Total Skor Diperoleh pada Soal TP / Skor Maksimal Soal TP) × 100
+                    </span>
+                  </div>
+
+                  {tpAnalysis.matrixRows.length === 0 ? (
+                    <div className="p-6 rounded-2xl border border-slate-200 bg-slate-50 text-center text-xs text-slate-600">
+                      Belum ada murid yang menyelesaikan paket ujian CBT Non-TKA pada filter ini.
+                    </div>
+                  ) : (
+                    <div className="max-h-[60vh] overflow-auto border border-slate-200 rounded-2xl shadow-xs">
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead className="sticky top-0 z-20 bg-slate-100 text-slate-800 uppercase font-black border-b border-slate-200">
+                          <tr>
+                            <th className="p-3 w-10 text-center">No</th>
+                            <th className="p-3 min-w-[200px] sticky left-0 z-30 bg-slate-100 border-r border-slate-200">
+                              Nama Peserta Didik
+                            </th>
+                            <th className="p-3 text-center whitespace-nowrap">Kelas</th>
+                            <th className="p-3 text-center whitespace-nowrap">Status / KKTP</th>
+                            {tpAnalysis.tpColumns.map((col) => (
+                              <th
+                                key={col.kode_tp}
+                                title={col.deskripsi_tp}
+                                className="p-3 text-center min-w-[92px] font-mono whitespace-nowrap"
+                              >
+                                <div>{col.kode_tp}</div>
+                                <div className="text-[9px] font-sans font-semibold text-slate-500 normal-case truncate max-w-[96px]">
+                                  {col.tp_source === 'inklusi' ? 'Inklusi' : 'Reguler'}
+                                </div>
+                              </th>
+                            ))}
+                            <th className="p-3 text-center bg-indigo-50 text-indigo-950 whitespace-nowrap">
+                              Rata-rata TP
+                            </th>
+                            <th className="p-3 text-center bg-emerald-50 text-emerald-950 whitespace-nowrap">
+                              TP Tuntas
+                            </th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 bg-white">
+                          {tpAnalysis.matrixRows.map((mRow, idx) => (
+                            <tr
+                              key={mRow.student.id}
+                              className={`hover:bg-slate-50 transition ${
+                                mRow.isInklusi ? 'bg-amber-50/30' : ''
+                              }`}
+                            >
+                              <td className="p-3 text-center font-mono font-bold text-slate-500 tabular-nums">
+                                {idx + 1}
+                              </td>
+                              <td className="p-3 font-display font-black text-slate-900 sticky left-0 z-10 bg-white border-r border-slate-100">
+                                <div>{mRow.student.nama}</div>
+                                <div className="text-[10px] font-mono font-normal text-slate-400">
+                                  NISN: {mRow.student.nisn || '-'}
+                                </div>
+                              </td>
+                              <td className="p-3 text-center font-semibold text-slate-700 whitespace-nowrap">
+                                {mRow.student.kelas || '-'}
+                              </td>
+                              <td className="p-3 text-center whitespace-nowrap">
+                                <span
+                                  className={`px-2 py-0.5 rounded-md text-[10px] font-black border ${
+                                    mRow.isInklusi
+                                      ? 'bg-amber-100 text-amber-900 border-amber-300'
+                                      : 'bg-slate-100 text-slate-700 border-slate-200'
+                                  }`}
+                                >
+                                  {mRow.isInklusi ? 'PDBK' : 'Reguler'} · {mRow.ambangKktp}
+                                </span>
+                              </td>
+                              {tpAnalysis.tpColumns.map((col) => {
+                                const val = mRow.scoresByTpKode[col.kode_tp];
+                                const isPass =
+                                  val !== null && val !== undefined && val >= mRow.ambangKktp;
+                                return (
+                                  <td
+                                    key={`${mRow.student.id}_${col.kode_tp}`}
+                                    className="p-3 text-center font-mono font-black tabular-nums"
+                                  >
+                                    {val !== null && val !== undefined ? (
+                                      <span
+                                        className={`inline-block min-w-[42px] px-2 py-0.5 rounded-md text-xs ${
+                                          isPass
+                                            ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                                            : 'bg-rose-50 text-rose-800 border border-rose-200'
+                                        }`}
+                                      >
+                                        {val}
+                                      </span>
+                                    ) : (
+                                      <span className="text-slate-300">—</span>
+                                    )}
+                                  </td>
+                                );
+                              })}
+                              <td className="p-3 text-center font-mono font-black text-indigo-950 bg-indigo-50/40 tabular-nums">
+                                {mRow.avgScore !== null ? mRow.avgScore : '—'}
+                              </td>
+                              <td className="p-3 text-center font-mono font-black text-emerald-800 bg-emerald-50/40 tabular-nums">
+                                {mRow.tuntasCount}/{mRow.evaluatedTpCount}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
         {/* Blok Pengesahan Resmi Kepala Sekolah & Wali Kelas (Khusus Cetak / PDF) */}
         <div className="hidden print-only print-avoid-break pt-6 mt-4 border-t border-slate-300 text-xs text-slate-900">
           <div className="grid grid-cols-2 gap-8 text-center">
@@ -2658,7 +3089,11 @@ export const AnalisisSoalTab: React.FC<Props> = ({
                   exams: cbtExams,
                   unlockedBy: actor,
                 });
-                setCbtResults(res.updatedAllNonTkaResults);
+                setCbtResults(
+                  res.updatedAllNonTkaResults.filter(
+                    (r) => !isTkaResultEntry(r) && isNonTkaCbtExam(r)
+                  )
+                );
                 showToast?.(
                   res.skippedNoAnswersCount > 0
                     ? `${res.recalculatedCount} nilai CBT${mapelNote} & Matriks Analisis berhasil dihitung ulang sesuai kunci terbaru (${res.skippedNoAnswersCount} data manual tanpa jawaban dilewati).`
@@ -2670,7 +3105,9 @@ export const AnalisisSoalTab: React.FC<Props> = ({
                   targets,
                   unlockedBy: actor,
                 });
-                setCbtResults(remaining);
+                setCbtResults(
+                  remaining.filter((r) => !isTkaResultEntry(r) && isNonTkaCbtExam(r))
+                );
                 showToast?.(
                   `${targets.length} data nilai CBT${mapelNote} dihapus. Nilai mapel lain tetap aman & siswa dapat mengerjakan ulang mapel tersebut.`,
                   'success'
@@ -2680,7 +3117,9 @@ export const AnalisisSoalTab: React.FC<Props> = ({
                   targets,
                   unlockedBy: actor,
                 });
-                setCbtResults(updated);
+                setCbtResults(
+                  updated.filter((r) => !isTkaResultEntry(r) && isNonTkaCbtExam(r))
+                );
                 showToast?.(
                   `Kunci nilai CBT${mapelNote} untuk ${targets.length} data berhasil dibuka. Silakan edit nilai melalui menu Rekap CBT.`,
                   'success'

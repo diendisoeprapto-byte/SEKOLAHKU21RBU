@@ -707,6 +707,12 @@ service cloud.firestore {
         allow list: if isValidTenantId(npsn);
       }
 
+      // Pengaturan CP & TP Reguler terpisah per [jenjang_kelas]_[kode_mapel]
+      match /cp_tp_reguler/{docId} {
+        allow list: if isValidTenantId(npsn);
+        allow get, create, update, delete: if isValidTenantId(npsn) && isValidDocKey(docId, 200);
+      }
+
       // Koleksi Terpusat Multi-Tenant (schools/{npsn}/...)
       // PENTING: `allow list` dipisah agar tidak mengevaluasi variabel docId saat query koleksi (onSnapshot/getDocs)
       function isValidDocKey(id, maxLen) {
@@ -756,6 +762,10 @@ service cloud.firestore {
       match /assessments/{assessmentId} {
         allow list: if isValidTenantId(npsn);
         allow get, create, update, delete: if isValidTenantId(npsn) && isValidDocKey(assessmentId, 240);
+      }
+      match /penilaian_sumatif_tp/{docId} {
+        allow list: if isValidTenantId(npsn);
+        allow get, create, update, delete: if isValidTenantId(npsn) && isValidDocKey(docId, 200);
       }
       match /kokurikuler/{docId} {
         allow list: if isValidTenantId(npsn);

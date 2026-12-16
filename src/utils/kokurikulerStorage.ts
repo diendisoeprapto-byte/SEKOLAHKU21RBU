@@ -302,10 +302,11 @@ export async function saveKokurikulerConfig(
       notifyCloudSyncState('connected');
     } else {
       notifyCloudSyncState('offline');
+      throw new Error(res.error || '[firestore-error] Gagal menyimpan pengaturan Kokurikuler ke Firestore.');
     }
   } catch (err) {
     notifyCloudSyncState('offline');
-    console.warn('Simpan kokurikuler tersimpan lokal (cloud sync tertunda):', err);
+    throw err;
   }
 
   return normalized;

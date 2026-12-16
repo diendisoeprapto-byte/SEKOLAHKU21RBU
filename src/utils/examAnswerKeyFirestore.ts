@@ -10,7 +10,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { CBTExam, CBTQuestion, Student, TKAQuestion } from '../types';
-import { db, guardReadOnlyFirestore, isFirestoreQuotaPaused, isQuotaExhaustedError, markFirestoreQuotaPaused } from './firebase';
+import { db, guardReadOnlyFirestore, isFirestoreQuotaPaused, isQuotaExhaustedError, markFirestoreQuotaPaused, sanitizeForFirestore } from './firebase';
 import { getStoredProfile, isKelas6Class } from './storage';
 import { resolveBenarSalahItems, resolveMenjodohkanData } from './questionFormat';
 
@@ -63,22 +63,7 @@ const withAnswerKeyTimeout = async <T,>(
 };
 
 function stripUndefinedDeep<T>(value: T): T {
-  if (Array.isArray(value)) {
-    return value.map((item) => stripUndefinedDeep(item)) as unknown as T;
-  }
-  if (typeof value === 'number') {
-    return (Number.isFinite(value) ? value : 0) as unknown as T;
-  }
-  if (value && typeof value === 'object') {
-    const out: Record<string, any> = {};
-    Object.entries(value as Record<string, any>).forEach(([k, v]) => {
-      if (v !== undefined) {
-        out[k] = stripUndefinedDeep(v);
-      }
-    });
-    return out as T;
-  }
-  return value;
+  return sanitizeForFirestore(value);
 }
 
 export function cleanTenantId(raw?: string | null, fallback: string = '20100673'): string {
@@ -488,6 +473,10 @@ export async function saveSeparatedCbtExamToTenant(
     const baseExamPayload = stripUndefinedDeep({
       id: examId,
       category: 'cbt' as const,
+      jenis_ujian: sanitizedExam.jenis_ujian || 'Sumatif Harian',
+      kategori_modul: sanitizedExam.kategori_modul || 'CBT_REGULER',
+      tahunPelajaran: sanitizedExam.tahunPelajaran || '',
+      semester: sanitizedExam.semester || '',
       judul: sanitizedExam.judul || `Ujian CBT ${sanitizedExam.mapel || ''}`.trim() || examId,
       mapel: sanitizedExam.mapel || 'Umum',
       kelas: sanitizedExam.kelas || 'Semua Kelas',

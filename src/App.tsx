@@ -118,6 +118,7 @@ import {
 import {
   autoSyncPendingData,
   forceSyncPendingQueueNow,
+  formatFirebaseTechnicalError,
   getPendingSyncCount,
   isCurrentSessionReadOnly,
   isFirestoreQuotaPaused,
@@ -125,6 +126,10 @@ import {
   testConnection,
   isDataLoadedRef,
 } from './utils/firebase';
+import {
+  saveBatchCpTpRegulerToCloud,
+  subscribeToCpTpRegulerCollection,
+} from './utils/cpTpRegulerFirestore';
 import {
   applyBackupMapToLocalStorage,
   pullAllDataFromCloud,
@@ -962,6 +967,18 @@ export default function App() {
         },
       });
 
+      // Realtime listener koleksi terpisah CP & TP Reguler -> schools/{npsn}/cp_tp_reguler/[jenjang]_[kode_mapel]
+      const unsubCpTpReguler = subscribeToCpTpRegulerCollection(
+        getStoredProfile().npsn,
+        (syncedByClass) => {
+          if (!isMounted || !syncedByClass) return;
+          runWithoutStorageSync(() => {
+            setSubjects(getStoredSubjectsForClass(activeClassRef.current));
+          });
+          window.dispatchEvent(new Event('sekolahku-cloud-sync-updated'));
+        }
+      );
+
       // Realtime listener dokumen bundled akademik_meta (catatan wali, ekskul, jumlah asesmen, tkaCpTp)
       const unsubAkademikMeta = subscribeToAkademikMetaBundle(getStoredProfile().npsn);
 
@@ -1022,6 +1039,7 @@ export default function App() {
         unsubUsers();
         unsubKaldik();
         unsubCpTpBundle();
+        unsubCpTpReguler();
         unsubAkademikMeta();
         unsubKktpBundle();
       };
@@ -1604,11 +1622,11 @@ export default function App() {
   const [toasts, setToasts] = useState<Array<{ id: number; text: string; type: 'success' | 'error' }>>([]);
 
   const showToast = (text: string, type: 'success' | 'error' = 'success') => {
-    const id = Date.now();
+    const id = Date.now() + Math.floor(Math.random() * 1000);
     setToasts((prev) => [...prev, { id, text, type }]);
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 3500);
+    }, type === 'error' ? 8000 : 3500);
   };
 
   // Cek pembaruan versi aplikasi & bersihkan cache usang
@@ -2136,6 +2154,7 @@ export default function App() {
             }
             onToggleThemeMode={canUseDarkLightMode(activeUser) ? handleToggleDynamicThemeMode : undefined}
             onOpenChangelog={() => setIsChangelogModalOpen(true)}
+            onSyncNotification={showToast}
           />
 
           <div className="max-w-[1600px] w-full mx-auto flex-1 flex flex-col lg:flex-row gap-6 p-4 sm:p-6">
@@ -2418,16 +2437,6 @@ export default function App() {
                           if (getGradeNumberFromClass(cls) === getGradeNumberFromClass(activeClass)) {
                             setSubjects(getStoredSubjectsForClass(activeClass));
                           }
-                          const allByClass = getStoredSubjectsByClass();
-                          void safeWriteBundledDoc({
-                            bundleId: IMMUTABLE_BUNDLE_IDS.CP_TP,
-                            payload: {
-                              subjectsByClass: allByClass,
-                              updatedBy: activeUser?.name || 'admin',
-                            },
-                            guardNonEmptyTarget: allByClass,
-                            npsn: profile.npsn,
-                          });
                         }
                   }
                   activeClass={activeClass}
@@ -2528,14 +2537,16 @@ export default function App() {
                       setSubjects(getStoredSubjectsForClass(activeClass));
                     }
                     const allByClass = getStoredSubjectsByClass();
-                    void safeWriteBundledDoc({
-                      bundleId: IMMUTABLE_BUNDLE_IDS.CP_TP,
-                      payload: {
-                        subjectsByClass: allByClass,
-                        updatedBy: activeUser?.name || 'admin',
-                      },
-                      guardNonEmptyTarget: allByClass,
+                    saveBatchCpTpRegulerToCloud({
+                      subjectsByClass: allByClass,
+                      affectedGrades: [getGradeNumberFromClass(cls)],
+                      updatedBy: activeUser?.name || 'admin',
                       npsn: profile.npsn,
+                    }).catch((err) => {
+                      showToast(
+                        `Gagal menyinkronkan CP & TP ke Firestore: ${formatFirebaseTechnicalError(err).display}`,
+                        'error'
+                      );
                     });
                   }}
                   showToast={showToast}

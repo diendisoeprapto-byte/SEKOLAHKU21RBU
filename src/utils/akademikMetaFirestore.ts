@@ -1,14 +1,17 @@
 import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
 import {
   db,
-  guardReadOnlyFirestore,
   enqueueOutboxWrite,
+  formatFirebaseTechnicalError,
+  guardReadOnlyFirestore,
   isCurrentSessionReadOnly,
   isFirestoreQuotaPaused,
+  isPermissionDeniedError,
   isQuotaExhaustedError,
   markFirestoreQuotaPaused,
   notifyCloudSyncState,
   resolveTenantNpsn,
+  sanitizeForFirestore,
 } from './firebase';
 import {
   IMMUTABLE_BUNDLE_IDS,
@@ -115,19 +118,22 @@ export async function saveReportNotesForTermToCloud(
   try {
     await setDoc(
       doc(db, 'schools', npsn, 'bundled', IMMUTABLE_BUNDLE_IDS.AKADEMIK_META),
-      { ...payload, serverTime: serverTimestamp() },
+      sanitizeForFirestore({ ...payload, serverTime: serverTimestamp() }),
       { merge: true }
     );
     notifyCloudSyncState('connected');
     return true;
   } catch (err) {
     if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
-    enqueueOutboxWrite(
-      ['schools', npsn, 'bundled', IMMUTABLE_BUNDLE_IDS.AKADEMIK_META],
-      'set',
-      payload,
-      true
-    );
+    if (!isPermissionDeniedError(err)) {
+      enqueueOutboxWrite(
+        ['schools', npsn, 'bundled', IMMUTABLE_BUNDLE_IDS.AKADEMIK_META],
+        'set',
+        payload,
+        true
+      );
+    }
+    console.warn('Simpan report notes cloud error:', formatFirebaseTechnicalError(err).display);
     return false;
   }
 }
@@ -143,9 +149,9 @@ export async function savePenilaianEkskulForTermToCloud(
   const npsn = resolveTenantNpsn(npsnInput);
   const termSeg = makeTermSegment(year, semester);
   const nowTs = Date.now();
-  const cleanData = stripUndefinedDeep(data || {});
+  const cleanData = sanitizeForFirestore(data || {});
 
-  const payload = {
+  const payload = sanitizeForFirestore({
     bundleId: IMMUTABLE_BUNDLE_IDS.AKADEMIK_META,
     npsn,
     penilaianEkskulByTerm: {
@@ -157,7 +163,7 @@ export async function savePenilaianEkskulForTermToCloud(
       },
     },
     updatedAt: nowTs,
-  };
+  });
 
   if (isFirestoreQuotaPaused()) {
     enqueueOutboxWrite(
@@ -173,19 +179,22 @@ export async function savePenilaianEkskulForTermToCloud(
   try {
     await setDoc(
       doc(db, 'schools', npsn, 'bundled', IMMUTABLE_BUNDLE_IDS.AKADEMIK_META),
-      { ...payload, serverTime: serverTimestamp() },
+      sanitizeForFirestore({ ...payload, serverTime: serverTimestamp() }),
       { merge: true }
     );
     notifyCloudSyncState('connected');
     return true;
   } catch (err) {
     if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
-    enqueueOutboxWrite(
-      ['schools', npsn, 'bundled', IMMUTABLE_BUNDLE_IDS.AKADEMIK_META],
-      'set',
-      payload,
-      true
-    );
+    if (!isPermissionDeniedError(err)) {
+      enqueueOutboxWrite(
+        ['schools', npsn, 'bundled', IMMUTABLE_BUNDLE_IDS.AKADEMIK_META],
+        'set',
+        payload,
+        true
+      );
+    }
+    console.warn('Simpan penilaian ekskul cloud error:', formatFirebaseTechnicalError(err).display);
     return false;
   }
 }
@@ -198,15 +207,15 @@ export async function saveEkskulListToCloud(
   guardReadOnlyFirestore('Simpan Daftar Ekstrakurikuler');
   const npsn = resolveTenantNpsn(npsnInput);
   const nowTs = Date.now();
-  const cleanList = stripUndefinedDeep(ekskulList || []);
+  const cleanList = sanitizeForFirestore(ekskulList || []);
 
-  const payload = {
+  const payload = sanitizeForFirestore({
     bundleId: IMMUTABLE_BUNDLE_IDS.AKADEMIK_META,
     npsn,
     ekskulList: cleanList,
     ekskulListUpdatedAt: nowTs,
     updatedAt: nowTs,
-  };
+  });
 
   if (isFirestoreQuotaPaused()) {
     enqueueOutboxWrite(
@@ -216,26 +225,31 @@ export async function saveEkskulListToCloud(
       true
     );
     notifyCloudSyncState('offline');
-    return false;
+    throw new Error('[resource-exhausted] Kuota tulis harian Firestore sedang terjeda sementara.');
   }
 
   try {
     await setDoc(
       doc(db, 'schools', npsn, 'bundled', IMMUTABLE_BUNDLE_IDS.AKADEMIK_META),
-      { ...payload, serverTime: serverTimestamp() },
+      sanitizeForFirestore({ ...payload, serverTime: serverTimestamp() }),
       { merge: true }
     );
     notifyCloudSyncState('connected');
     return true;
   } catch (err) {
     if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
-    enqueueOutboxWrite(
-      ['schools', npsn, 'bundled', IMMUTABLE_BUNDLE_IDS.AKADEMIK_META],
-      'set',
-      payload,
-      true
-    );
-    return false;
+    if (!isPermissionDeniedError(err)) {
+      enqueueOutboxWrite(
+        ['schools', npsn, 'bundled', IMMUTABLE_BUNDLE_IDS.AKADEMIK_META],
+        'set',
+        payload,
+        true
+      );
+    }
+    const tech = formatFirebaseTechnicalError(err);
+    const e = new Error(tech.display) as Error & { code?: string };
+    e.code = tech.code;
+    throw e;
   }
 }
 
@@ -247,14 +261,14 @@ export async function saveAssessmentCountsMapToCloud(
   if (isCurrentSessionReadOnly() || !assessKey) return false;
   const npsn = resolveTenantNpsn(npsnInput);
   const nowTs = Date.now();
-  const payload = {
+  const payload = sanitizeForFirestore({
     bundleId: IMMUTABLE_BUNDLE_IDS.AKADEMIK_META,
     npsn,
     assessmentCounts: {
       [assessKey]: Math.max(1, Number(count) || 4),
     },
     updatedAt: nowTs,
-  };
+  });
 
   if (isFirestoreQuotaPaused()) {
     enqueueOutboxWrite(
@@ -269,7 +283,7 @@ export async function saveAssessmentCountsMapToCloud(
   try {
     await setDoc(
       doc(db, 'schools', npsn, 'bundled', IMMUTABLE_BUNDLE_IDS.AKADEMIK_META),
-      { ...payload, serverTime: serverTimestamp() },
+      sanitizeForFirestore({ ...payload, serverTime: serverTimestamp() }),
       { merge: true }
     );
     return true;
@@ -287,13 +301,13 @@ export async function saveTkaCpTpToCloud(
   guardReadOnlyFirestore('Simpan CP & TP TKA');
   const npsn = resolveTenantNpsn(npsnInput);
   const nowTs = Date.now();
-  const payload = {
+  const payload = sanitizeForFirestore({
     bundleId: IMMUTABLE_BUNDLE_IDS.AKADEMIK_META,
     npsn,
-    tkaCpTp: stripUndefinedDeep(cpList || []),
+    tkaCpTp: sanitizeForFirestore(cpList || []),
     tkaCpTpUpdatedAt: nowTs,
     updatedAt: nowTs,
-  };
+  });
 
   if (isFirestoreQuotaPaused()) {
     enqueueOutboxWrite(
@@ -308,7 +322,7 @@ export async function saveTkaCpTpToCloud(
   try {
     await setDoc(
       doc(db, 'schools', npsn, 'bundled', IMMUTABLE_BUNDLE_IDS.AKADEMIK_META),
-      { ...payload, serverTime: serverTimestamp() },
+      sanitizeForFirestore({ ...payload, serverTime: serverTimestamp() }),
       { merge: true }
     );
     return true;

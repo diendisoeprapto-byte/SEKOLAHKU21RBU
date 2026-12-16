@@ -34,7 +34,7 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { db, guardReadOnlyFirestore, isFirestoreQuotaPaused, isQuotaExhaustedError, markFirestoreQuotaPaused } from '../../utils/firebase';
+import { db, formatFirebaseTechnicalError, guardReadOnlyFirestore, isFirestoreQuotaPaused, isQuotaExhaustedError, markFirestoreQuotaPaused, sanitizeForFirestore } from '../../utils/firebase';
 import { ActiveUser, SchoolProfile, Student, Subject, isReadOnlyRole } from '../../types';
 import { formatTanggalIndo } from '../../utils/dateUtils';
 import {
@@ -921,7 +921,7 @@ export const ManajemenASAJTab: React.FC<Props> = ({
     try {
       await setDoc(
         doc(db, 'settings_asaj', 'config'),
-        { ...kosp, updatedAt: new Date().toISOString() },
+        sanitizeForFirestore({ ...kosp, updatedAt: new Date().toISOString() }),
         { merge: true }
       );
       setNilaiMap((prev) => {
@@ -935,7 +935,7 @@ export const ManajemenASAJTab: React.FC<Props> = ({
     } catch (err) {
       if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
       console.error('Gagal menyimpan KOSP ASAJ:', err);
-      showToast('Gagal menyimpan pengaturan KOSP ke Cloud Firestore.', 'error');
+      showToast(`Gagal menyimpan pengaturan KOSP ke Firestore: ${formatFirebaseTechnicalError(err).display}`, 'error');
     } finally {
       setIsSavingKosp(false);
     }

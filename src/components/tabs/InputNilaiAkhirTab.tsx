@@ -14,10 +14,18 @@ import {
   CheckCircle2,
   ChevronDown,
 } from 'lucide-react';
-import { Student, SchoolProfile, Subject, ActiveUser, hasAdminMenuAccess, isReadOnlyRole } from '../../types';
+import {
+  Student,
+  SchoolProfile,
+  Subject,
+  ActiveUser,
+  hasAdminMenuAccess,
+  isReadOnlyRole,
+  isNonTkaCbtExam,
+} from '../../types';
 import { getDefaultSubjectsForGrade, getGradeNumberFromClass } from '../../data/classCurriculumData';
 import { isEndiSoepraptoUser } from '../../utils/sarahAttachments';
-import { guardReadOnlyFirestore } from '../../utils/firebase';
+import { formatFirebaseTechnicalError, guardReadOnlyFirestore } from '../../utils/firebase';
 import {
   areSubjectsEquivalent,
   deduplicateAndNormalizeSubjectList,
@@ -48,8 +56,11 @@ import {
   ACADEMIC_YEARS,
   CLASSES_LIST,
   getStoredAssessments,
+  getStoredCBTExams,
+  getStoredCBTResults,
   getStoredSubjectsForClass,
   getSiblingClassesForGrade,
+  isTkaResultEntry,
 } from '../../utils/storage';
 import { APP_VERSION } from '../../utils/appVersion';
 import {
@@ -71,6 +82,16 @@ import {
   isReligionSubject,
   matchesStudentReligion,
 } from '../../utils/religionUtils';
+import { pullTpScoresFromSemesterCbt } from '../../utils/cbtTpAnalysis';
+import {
+  SumatifTpStudentRecord,
+  clearSumatifTpFromCloud,
+  computeAverageOfTpScores,
+  formatSumatifTpAutoDescription,
+  loadSumatifTpFromCloud,
+  saveSumatifTpToCloud,
+  subscribeToSumatifTpDoc,
+} from '../../utils/sumatifTpFirestore';
 
 interface Props {
   profile: SchoolProfile;
@@ -141,6 +162,14 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
   );
 
   const [gradesMap, setGradesMap] = useState<Record<string, FinalGradeItem>>({});
+  const [tpScoresByStudentId, setTpScoresByStudentId] = useState<
+    Record<string, Record<string, number | ''>>
+  >({});
+  const [sourceExamIdsByStudentId, setSourceExamIdsByStudentId] = useState<
+    Record<string, string[]>
+  >({});
+  const [lastCbtPullBanner, setLastCbtPullBanner] = useState<string>('');
+  const hasUnsavedTpEditRef = useRef<boolean>(false);
   const [lockDoc, setLockDoc] = useState<FinalGradeLockDoc>({ isLocked: false, updatedBy: '', updatedAt: '' });
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [isSaving, setIsSaving] = useState<boolean>(false);
@@ -205,9 +234,15 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
 
   const isFormDisabled = isReadOnlyUser || (lockDoc.isLocked && !canLockUnlock);
 
-  // Load final grades & lock status + realtime bundle listeners
+  const subjectStorageKey = selectedSubject?.code || selectedSubjectId;
+
+  // Load final grades, sumatif TP split doc & lock status + realtime bundle listeners
   useEffect(() => {
     let active = true;
+    hasUnsavedTpEditRef.current = false;
+    setTpScoresByStudentId({});
+    setSourceExamIdsByStudentId({});
+    setLastCbtPullBanner('');
     setIsLoading(true);
     void Promise.all([
       loadFinalGradesFromCloud(
@@ -223,11 +258,27 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
         selectedClass,
         profile.npsn
       ),
-    ]).then(([map]) => {
-      if (active) {
-        setGradesMap(map);
-        setIsLoading(false);
+      loadSumatifTpFromCloud(
+        selectedYear,
+        selectedSemester,
+        selectedClass,
+        subjectStorageKey,
+        profile.npsn
+      ),
+    ]).then(([map, , sumatifTpDoc]) => {
+      if (!active) return;
+      setGradesMap(map);
+      if (sumatifTpDoc?.itemsByStudentId && !hasUnsavedTpEditRef.current) {
+        const nextTp: Record<string, Record<string, number | ''>> = {};
+        const nextSrc: Record<string, string[]> = {};
+        Object.entries(sumatifTpDoc.itemsByStudentId).forEach(([stId, rec]) => {
+          nextTp[stId] = rec.tpScores || {};
+          nextSrc[stId] = rec.sourceExamIds || [];
+        });
+        setTpScoresByStudentId(nextTp);
+        setSourceExamIdsByStudentId(nextSrc);
       }
+      setIsLoading(false);
     });
 
     void loadFinalGradeLockStatus(profile.npsn).then((docData) => {
@@ -250,6 +301,25 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
       },
     });
 
+    const unsubSumatifTp = subscribeToSumatifTpDoc({
+      academicYear: selectedYear,
+      semester: selectedSemester,
+      className: selectedClass,
+      subjectCodeOrId: subjectStorageKey,
+      npsn: profile.npsn,
+      onUpdate: (liveDoc) => {
+        if (!active || !liveDoc?.itemsByStudentId || hasUnsavedTpEditRef.current) return;
+        const nextTp: Record<string, Record<string, number | ''>> = {};
+        const nextSrc: Record<string, string[]> = {};
+        Object.entries(liveDoc.itemsByStudentId).forEach(([stId, rec]) => {
+          nextTp[stId] = rec.tpScores || {};
+          nextSrc[stId] = rec.sourceExamIds || [];
+        });
+        setTpScoresByStudentId(nextTp);
+        setSourceExamIdsByStudentId(nextSrc);
+      },
+    });
+
     const unsubAssessments = subscribeToClassAssessmentsBundle({
       academicYear: selectedYear,
       semester: selectedSemester,
@@ -265,9 +335,10 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
       active = false;
       unsubLock();
       unsubGrades();
+      unsubSumatifTp();
       unsubAssessments();
     };
-  }, [selectedYear, selectedSemester, selectedClass, selectedSubjectId, profile.npsn]);
+  }, [selectedYear, selectedSemester, selectedClass, selectedSubjectId, subjectStorageKey, profile.npsn]);
 
   // Resolve master TP Reguler dari state kurikulum + opsional bundled/cp_tp Firestore
   const effectiveSelectedSubject = useMemo(() => {
@@ -395,13 +466,41 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
 
   const tpList = getTpList();
 
+  const activeTpCount = useMemo(
+    () => Math.max(tpList.length, ...studentRows.map((r) => r.adaptive.tps.length), 1),
+    [tpList.length, studentRows]
+  );
+
+  const dynamicTpKeys = useMemo(
+    () => Array.from({ length: activeTpCount }, (_, i) => `TP_${i + 1}`),
+    [activeTpCount]
+  );
+
   const generateAutoDescription = (
     tpBest: number[],
     tpWorst: number[],
     studentTpList: string[] = tpList,
     student?: Student | null,
-    deskripsiManual?: string
+    deskripsiManual?: string,
+    studentTpScores?: Record<string, number | ''>,
+    ambangKktp: number = 75
   ): string => {
+    if (deskripsiManual && deskripsiManual.trim()) {
+      return deskripsiManual.trim();
+    }
+    const hasNumericTpScores =
+      studentTpScores &&
+      Object.values(studentTpScores).some(
+        (v) => v !== '' && v !== null && v !== undefined && Number.isFinite(Number(v))
+      );
+    if (hasNumericTpScores && studentTpScores) {
+      return formatSumatifTpAutoDescription({
+        student,
+        tpScores: studentTpScores,
+        tpDescriptions: studentTpList,
+        ambangKktp,
+      }).deskripsi;
+    }
     return formatAutoRaporDescription({
       student,
       tpTerbaik: tpBest,
@@ -471,6 +570,158 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
         },
       };
     });
+  };
+
+  const handleTpScoreChange = (studentId: string, tpKey: string, rawVal: string) => {
+    if (isFormDisabled) {
+      showToast(
+        isReadOnlyUser
+          ? 'Mode Lihat Saja tidak diizinkan mengubah nilai.'
+          : 'Form Input Nilai Akhir terkunci oleh Administrator / Tata Usaha.',
+        'error'
+      );
+      return;
+    }
+
+    hasUnsavedTpEditRef.current = true;
+    const sanitizedVal: number | '' =
+      rawVal.trim() === ''
+        ? ''
+        : Math.max(0, Math.min(100, Math.round(Number(rawVal))));
+
+    const nextStudentTp: Record<string, number | ''> = {
+      ...(tpScoresByStudentId[studentId] || {}),
+      [tpKey]: sanitizedVal,
+    };
+
+    setTpScoresByStudentId((prev) => ({
+      ...prev,
+      [studentId]: nextStudentTp,
+    }));
+
+    const row = studentRows.find((r) => r.student.id === studentId);
+    if (!row) return;
+
+    const avg = computeAverageOfTpScores(nextStudentTp, row.adaptive.tps.length);
+    const autoDesc = formatSumatifTpAutoDescription({
+      student: row.student,
+      tpScores: nextStudentTp,
+      tpDescriptions: row.adaptive.tps,
+      ambangKktp: row.adaptive.ambangKktp,
+    });
+
+    setRowEdits((prev) => {
+      const current = prev[studentId] || {
+        nilaiAkhir: '',
+        tpTerbaik: [],
+        tpKurang: [],
+        deskripsiManual: '',
+      };
+      return {
+        ...prev,
+        [studentId]: {
+          ...current,
+          nilaiAkhir: avg !== '' ? avg : current.nilaiAkhir,
+          tpTerbaik: autoDesc.tpTerbaik.length > 0 ? autoDesc.tpTerbaik : current.tpTerbaik,
+          tpKurang: autoDesc.tpKurang,
+        },
+      };
+    });
+  };
+
+  const handlePullTpFromSemesterCbt = () => {
+    if (isFormDisabled) {
+      showToast(
+        isReadOnlyUser
+          ? 'Mode Lihat Saja tidak diizinkan menarik nilai CBT.'
+          : 'Form Input Nilai Akhir terkunci oleh Administrator / Tata Usaha.',
+        'error'
+      );
+      return;
+    }
+    if (!effectiveSelectedSubject) {
+      showToast('Pilih Mata Pelajaran aktif terlebih dahulu.', 'error');
+      return;
+    }
+
+    const nonTkaExams = getStoredCBTExams().filter(isNonTkaCbtExam);
+    const nonTkaResults = getStoredCBTResults().filter(
+      (r) => !isTkaResultEntry(r) && isNonTkaCbtExam(r)
+    );
+
+    const pullRes = pullTpScoresFromSemesterCbt({
+      academicYear: selectedYear,
+      semester: selectedSemester,
+      className: selectedClass,
+      subject: effectiveSelectedSubject,
+      students: filteredStudents,
+      exams: nonTkaExams,
+      results: nonTkaResults,
+      inklusiItems: effectiveInklusiItems,
+      inclusionKktpMap,
+    });
+
+    if (pullRes.matchedStudentCount === 0) {
+      showToast(
+        `Belum ditemukan hasil CBT Non-TKA yang terpetakan ke TP untuk ${effectiveSelectedSubject.name} di ${selectedClass} (${selectedSemester} ${selectedYear}). Pastikan butir soal CBT sudah memilih Tujuan Pembelajaran (TP).`,
+        'error'
+      );
+      return;
+    }
+
+    hasUnsavedTpEditRef.current = true;
+    const nextTpByStudent: Record<string, Record<string, number | ''>> = {
+      ...tpScoresByStudentId,
+    };
+    const nextEdits = { ...rowEdits };
+
+    studentRows.forEach((row) => {
+      const pulledSlots = pullRes.tpScoresByStudentId[row.student.id];
+      if (!pulledSlots) return;
+
+      const mergedStudentTp: Record<string, number | ''> = {
+        ...(nextTpByStudent[row.student.id] || {}),
+        ...pulledSlots,
+      };
+      nextTpByStudent[row.student.id] = mergedStudentTp;
+
+      const avg = computeAverageOfTpScores(mergedStudentTp, row.adaptive.tps.length);
+      const autoDesc = formatSumatifTpAutoDescription({
+        student: row.student,
+        tpScores: mergedStudentTp,
+        tpDescriptions: row.adaptive.tps,
+        ambangKktp: row.adaptive.ambangKktp,
+      });
+
+      const currentEdit = nextEdits[row.student.id] || {
+        nilaiAkhir: '',
+        tpTerbaik: [],
+        tpKurang: [],
+        deskripsiManual: '',
+      };
+
+      nextEdits[row.student.id] = {
+        ...currentEdit,
+        nilaiAkhir: avg !== '' ? avg : currentEdit.nilaiAkhir,
+        tpTerbaik: autoDesc.tpTerbaik,
+        tpKurang: autoDesc.tpKurang,
+      };
+    });
+
+    setTpScoresByStudentId(nextTpByStudent);
+    setSourceExamIdsByStudentId((prev) => ({
+      ...prev,
+      ...pullRes.matchedExamIdsByStudentId,
+    }));
+    setRowEdits(nextEdits);
+    const examListLabel = pullRes.sourceExamLabels.join(', ');
+    setLastCbtPullBanner(
+      `Berhasil menarik nilai TP dari ${pullRes.matchedExamCount} paket CBT Non-TKA semester ini (${examListLabel}) untuk ${pullRes.matchedStudentCount} siswa. Klik "Simpan Semua Nilai Akhir" untuk menyimpan ke Cloud Firestore.`
+    );
+    showToast(
+      `Nilai TP dari CBT semester ini (${examListLabel}) berhasil ditarik untuk ${pullRes.matchedStudentCount} siswa!`,
+      'success'
+    );
   };
 
   const handleAutoSuggestAllTp = () => {
@@ -726,7 +977,7 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
       setIsImportModalOpen(false);
       setImportFile(null);
     } catch (err: any) {
-      showToast(`Gagal membaca berkas Excel: ${err?.message || ''}`, 'error');
+      showToast(`Gagal mengimpor/menyimpan nilai akhir: ${formatFirebaseTechnicalError(err).display}`, 'error');
     } finally {
       setIsImporting(false);
     }
@@ -748,6 +999,7 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
     try {
       const itemsToSave: FinalGradeItem[] = [];
       const nextMap: Record<string, FinalGradeItem> = { ...gradesMap };
+      const sumatifItemsByStudentId: Record<string, SumatifTpStudentRecord> = {};
 
       const updatedStudentsForInduk: Student[] = [];
       studentRows.forEach((r) => {
@@ -757,8 +1009,14 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
           tpKurang: [],
           deskripsiManual: '',
         };
+        const studentTpScores = tpScoresByStudentId[r.student.id] || {};
+        const hasNumericTp = Object.values(studentTpScores).some(
+          (v) => v !== '' && v !== null && v !== undefined && Number.isFinite(Number(v))
+        );
+
         if (
           edit.nilaiAkhir === '' &&
+          !hasNumericTp &&
           edit.tpTerbaik.length === 0 &&
           edit.tpKurang.length === 0 &&
           !edit.deskripsiManual?.trim()
@@ -766,13 +1024,37 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
           return;
         }
 
+        const computedFinalFromTp = hasNumericTp
+          ? computeAverageOfTpScores(studentTpScores, r.adaptive.tps.length)
+          : '';
+        const finalScoreToSave =
+          edit.nilaiAkhir !== '' ? edit.nilaiAkhir : computedFinalFromTp;
+
         const desc = generateAutoDescription(
           edit.tpTerbaik,
           edit.tpKurang,
           r.adaptive.tps,
           r.student,
-          edit.deskripsiManual
+          edit.deskripsiManual,
+          studentTpScores,
+          r.adaptive.ambangKktp
         );
+
+        sumatifItemsByStudentId[r.student.id] = {
+          studentId: r.student.id,
+          studentName: r.student.nama,
+          nisn: r.student.nisn || '',
+          tpScores: studentTpScores,
+          nilaiAkhir: finalScoreToSave,
+          tpTerbaik: edit.tpTerbaik,
+          tpKurang: edit.tpKurang,
+          deskripsiRapor: desc,
+          isInklusi: r.adaptive.isInklusi,
+          ambangKktp: r.adaptive.ambangKktp,
+          sourceExamIds: sourceExamIdsByStudentId[r.student.id] || [],
+          updatedAt: new Date().toISOString(),
+        };
+
         const item: FinalGradeItem = {
           id: r.docKey,
           studentId: r.student.id,
@@ -780,7 +1062,7 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
           subjectId: selectedSubjectId,
           academicYear: selectedYear,
           semester: selectedSemester,
-          nilaiAkhir: edit.nilaiAkhir,
+          nilaiAkhir: finalScoreToSave,
           tpTerbaik: edit.tpTerbaik,
           tpKurang: edit.tpKurang,
           deskripsiOtomatis: desc,
@@ -797,7 +1079,28 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
         updatedStudentsForInduk.push(r.student);
       });
 
+      // 1. Simpan dokumen terpisah Penilaian Sumatif per TP per [tahun_ajaran]_[semester]_[rombel]_[kode_mapel]
+      await saveSumatifTpToCloud(
+        {
+          academicYear: selectedYear,
+          semester: selectedSemester,
+          className: selectedClass,
+          subjectId: selectedSubjectId,
+          subjectCode: selectedSubject?.code || selectedSubjectId,
+          subjectName: selectedSubject?.name || selectedSubjectId,
+          activeTpLabels: tpList.map((desc, idx) => ({
+            kode: `TP_${idx + 1}`,
+            deskripsi: desc,
+          })),
+          itemsByStudentId: sumatifItemsByStudentId,
+          updatedBy: activeUser.name || 'Guru',
+        },
+        profile.npsn
+      );
+
+      // 2. Sinkronkan ke koleksi final_grades untuk e-Rapor & Leger
       await saveFinalGradesBatchWithNestedMerge(itemsToSave, profile.npsn);
+      hasUnsavedTpEditRef.current = false;
       setGradesMap(nextMap);
 
       // Rekam otomatis ke Buku Induk siswa dalam try/catch tanpa menimpa semester terdahulu
@@ -819,11 +1122,11 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
       }
 
       showToast(
-        'Semua Nilai Akhir Rapor berhasil disimpan (Nested Field Merge), disinkronkan ke e-Rapor, Leger & Buku Induk!',
+        'Nilai Sumatif per TP & Nilai Akhir Rapor berhasil disimpan langsung ke Firestore, disinkronkan ke e-Rapor, Leger & Buku Induk!',
         'success'
       );
     } catch (err: any) {
-      showToast(`Gagal menyimpan nilai akhir: ${err?.message || 'Kesalahan sistem'}`, 'error');
+      showToast(`Gagal menyimpan nilai akhir ke Firestore: ${formatFirebaseTechnicalError(err).display}`, 'error');
     } finally {
       setIsSaving(false);
     }
@@ -848,14 +1151,27 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
     setIsResetConfirmOpen(false);
     setIsSaving(true);
     try {
-      await clearFinalGradesForSubjectClass(
-        selectedYear,
-        selectedSemester,
-        selectedClass,
-        selectedSubjectId,
-        profile.npsn
-      );
+      await Promise.all([
+        clearFinalGradesForSubjectClass(
+          selectedYear,
+          selectedSemester,
+          selectedClass,
+          selectedSubjectId,
+          profile.npsn
+        ),
+        clearSumatifTpFromCloud(
+          selectedYear,
+          selectedSemester,
+          selectedClass,
+          subjectStorageKey,
+          profile.npsn
+        ),
+      ]);
+      hasUnsavedTpEditRef.current = false;
       setGradesMap({});
+      setTpScoresByStudentId({});
+      setSourceExamIdsByStudentId({});
+      setLastCbtPullBanner('');
       const resetEdits: Record<
         string,
         { nilaiAkhir: number | ''; tpTerbaik: number[]; tpKurang: number[]; deskripsiManual?: string }
@@ -869,9 +1185,9 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
         };
       });
       setRowEdits(resetEdits);
-      showToast('Nilai akhir berhasil dikosongkan. Kembali ke perhitungan reguler.', 'success');
+      showToast('Nilai Sumatif per TP & nilai akhir berhasil dikosongkan. Kembali ke perhitungan reguler.', 'success');
     } catch (err: any) {
-      showToast(`Gagal mengosongkan nilai: ${err?.message || ''}`, 'error');
+      showToast(`Gagal mengosongkan nilai di Firestore: ${formatFirebaseTechnicalError(err).display}`, 'error');
     } finally {
       setIsSaving(false);
     }
@@ -884,9 +1200,13 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
     }
     guardReadOnlyFirestore('Kunci/Buka Kunci Nilai Akhir');
     const nextLocked = !lockDoc.isLocked;
-    await saveFinalGradeLockStatus(nextLocked, activeUser.name, profile.npsn);
-    setLockDoc({ isLocked: nextLocked, updatedBy: activeUser.name, updatedAt: new Date().toISOString() });
-    showToast(nextLocked ? 'Form Input Nilai Akhir BERHASIL DIKUNCI.' : 'Form Input Nilai Akhir DIBUKA KEMBALI.', 'success');
+    try {
+      await saveFinalGradeLockStatus(nextLocked, activeUser.name, profile.npsn);
+      setLockDoc({ isLocked: nextLocked, updatedBy: activeUser.name, updatedAt: new Date().toISOString() });
+      showToast(nextLocked ? 'Form Input Nilai Akhir BERHASIL DIKUNCI.' : 'Form Input Nilai Akhir DIBUKA KEMBALI.', 'success');
+    } catch (err: any) {
+      showToast(`Gagal mengubah kunci nilai akhir: ${formatFirebaseTechnicalError(err).display}`, 'error');
+    }
   };
 
   return (
@@ -951,6 +1271,16 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
                 >
                   <Upload className="w-4 h-4 text-emerald-600" />
                   <span>Impor Excel Nilai</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isFormDisabled}
+                  onClick={handlePullTpFromSemesterCbt}
+                  title="Tarik otomatis nilai masing-masing TP dari hasil ujian CBT Non-TKA semester aktif (dirata-rata jika lebih dari 1 ujian)"
+                  className="px-3.5 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-display font-black text-xs flex items-center gap-1.5 shadow-xs transition cursor-pointer disabled:opacity-50"
+                >
+                  <span>🔄 Tarik Nilai TP dari Hasil CBT Semester Ini</span>
                 </button>
 
                 <button
@@ -1133,17 +1463,36 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
 
       {/* Student Input Table */}
       <div className="bg-white rounded-3xl shadow-md border border-slate-100 overflow-hidden">
-        <div className="p-5 border-b border-slate-100 flex items-center justify-between gap-3">
-          <h3 className="font-display font-black text-base text-slate-800">
-            Daftar Peserta Didik ({filteredStudents.length} Siswa) • {selectedClass}
-          </h3>
+        <div className="p-5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="font-display font-black text-base text-slate-800">
+              Penilaian Sumatif per TP &amp; Nilai Akhir ({filteredStudents.length} Siswa) • {selectedClass}
+            </h3>
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              Isi kolom <strong>TP 1–TP {activeTpCount}</strong> secara manual (remedial) atau tarik otomatis dari hasil CBT Non-TKA semester ini. Rata-rata &amp; deskripsi Rapor Merdeka dihitung otomatis.
+            </p>
+          </div>
           <span className="text-xs font-bold text-slate-500">
-            Mapel: {selectedSubject?.name}
+            Mapel: {selectedSubject?.name} ({selectedYear} • {selectedSemester})
           </span>
         </div>
 
+        {lastCbtPullBanner && (
+          <div className="mx-5 mt-4 p-3 rounded-2xl bg-teal-50 border border-teal-200 text-xs text-teal-900 font-semibold flex items-center justify-between gap-2">
+            <span>{lastCbtPullBanner}</span>
+            <button
+              type="button"
+              onClick={() => setLastCbtPullBanner('')}
+              className="p-1 rounded-lg hover:bg-teal-100 text-teal-700 cursor-pointer shrink-0"
+              aria-label="Tutup banner info"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
         {isLoading ? (
-          <div className="p-12 text-center text-slate-500 text-sm font-bold">Memuat data nilai akhir...</div>
+          <div className="p-12 text-center text-slate-500 text-sm font-bold">Memuat data nilai akhir &amp; nilai per TP...</div>
         ) : studentRows.length === 0 ? (
           <div className="p-12 text-center text-slate-500 text-sm font-bold">
             {isReligionSubject(selectedSubject)
@@ -1156,7 +1505,19 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-slate-700 font-display font-black">
                   <th className="p-3.5 text-center w-12">No</th>
-                  <th className="p-3.5 min-w-[180px]">Nama Siswa &amp; NISN</th>
+                  <th className="p-3.5 min-w-[190px]">Nama Siswa &amp; NISN</th>
+                  {dynamicTpKeys.map((tpKey, tpIdx) => (
+                    <th
+                      key={tpKey}
+                      title={tpList[tpIdx] || `Tujuan Pembelajaran ${tpIdx + 1}`}
+                      className="p-2.5 text-center min-w-[78px] bg-teal-50/70 text-teal-900 border-x border-slate-200/60"
+                    >
+                      <div className="font-mono font-black">{tpKey}</div>
+                      <div className="text-[9.5px] font-normal text-slate-500 truncate max-w-[82px]">
+                        {tpList[tpIdx] ? tpList[tpIdx].slice(0, 18) : `TP ${tpIdx + 1}`}
+                      </div>
+                    </th>
+                  ))}
                   <th className="p-3.5 text-center w-36">Nilai Akhir (0–100)</th>
                   <th className="p-3.5 min-w-[200px]">Ceklis TP Terbaik (Pilih TP)</th>
                   <th className="p-3.5 min-w-[200px]">Ceklis TP Kurang (Pilih TP)</th>
@@ -1171,6 +1532,7 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
                     tpKurang: [],
                     deskripsiManual: '',
                   };
+                  const studentTpScores = tpScoresByStudentId[row.student.id] || {};
                   const rowTps = row.adaptive.tps;
                   const studentNickname = getStudentNickname(row.student);
                   const previewDesc = generateAutoDescription(
@@ -1178,7 +1540,9 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
                     edit.tpKurang,
                     rowTps,
                     row.student,
-                    edit.deskripsiManual
+                    edit.deskripsiManual,
+                    studentTpScores,
+                    row.adaptive.ambangKktp
                   );
                   const numericScore = edit.nilaiAkhir === '' ? null : Number(edit.nilaiAkhir);
                   const kktpResult =
@@ -1225,6 +1589,54 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
                           </div>
                         )}
                       </td>
+                      {dynamicTpKeys.map((tpKey, tpIdx) => {
+                        const tpDescForStudent = rowTps[tpIdx];
+                        const isValidSlot = tpIdx < rowTps.length;
+                        const rawCell = studentTpScores[tpKey];
+                        const hasCellNum =
+                          rawCell !== '' &&
+                          rawCell !== undefined &&
+                          rawCell !== null &&
+                          Number.isFinite(Number(rawCell));
+                        const isCellPass = hasCellNum && Number(rawCell) >= row.adaptive.ambangKktp;
+                        return (
+                          <td
+                            key={`${row.student.id}_${tpKey}`}
+                            className="p-2 text-center bg-teal-50/20 border-x border-slate-100"
+                          >
+                            {isValidSlot ? (
+                              <div className="space-y-0.5">
+                                <input
+                                  type="number"
+                                  min="0"
+                                  max="100"
+                                  disabled={isFormDisabled}
+                                  value={rawCell ?? ''}
+                                  onChange={(e) =>
+                                    handleTpScoreChange(row.student.id, tpKey, e.target.value)
+                                  }
+                                  title={`${row.adaptive.isInklusi ? `TP-Ad ${tpIdx + 1}` : tpKey}: ${tpDescForStudent || ''}`}
+                                  placeholder="-"
+                                  className={`w-16 text-center px-1.5 py-1.5 rounded-lg border font-mono font-black text-xs tabular-nums outline-none disabled:bg-slate-100 ${
+                                    hasCellNum
+                                      ? isCellPass
+                                        ? 'border-emerald-300 bg-emerald-50/60 text-emerald-900 focus:border-emerald-600'
+                                        : 'border-rose-300 bg-rose-50/60 text-rose-900 focus:border-rose-600'
+                                      : 'border-slate-300 bg-white text-slate-800 focus:border-teal-600'
+                                  }`}
+                                />
+                                {row.adaptive.isInklusi && (
+                                  <div className="text-[9px] font-bold text-amber-800">
+                                    TP-Ad {tpIdx + 1}
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-slate-300 font-mono text-[11px]">—</span>
+                            )}
+                          </td>
+                        );
+                      })}
                       <td className="p-3.5 text-center">
                         <input
                           type="number"
@@ -1234,7 +1646,7 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
                           value={edit.nilaiAkhir}
                           onChange={(e) => handleFieldChange(row.student.id, 'nilaiAkhir', e.target.value)}
                           placeholder="Kosong"
-                          className="w-24 text-center px-3 py-2 rounded-xl border-2 border-slate-300 focus:border-indigo-600 font-display font-black text-sm text-slate-900 outline-none disabled:bg-slate-100"
+                          className="w-24 text-center px-3 py-2 rounded-xl border-2 border-slate-300 focus:border-indigo-600 font-display font-black text-sm text-slate-900 outline-none disabled:bg-slate-100 tabular-nums"
                         />
                         {kktpResult && (
                           <div className={`mt-1 text-[10px] font-black ${kktpResult.bracket.isTuntas ? 'text-emerald-700' : 'text-rose-700'}`}>

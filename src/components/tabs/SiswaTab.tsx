@@ -25,7 +25,7 @@ import {
   MessageCircle,
 } from 'lucide-react';
 import { collection, doc, getDocs, writeBatch } from 'firebase/firestore';
-import { db, guardReadOnlyFirestore, isFirestoreQuotaPaused, isQuotaExhaustedError, markFirestoreQuotaPaused } from '../../utils/firebase';
+import { db, formatFirebaseTechnicalError, guardReadOnlyFirestore, isFirestoreQuotaPaused, isQuotaExhaustedError, markFirestoreQuotaPaused, sanitizeForFirestore } from '../../utils/firebase';
 import { Student, SchoolProfile, ReligionType, KEBUTUHAN_KHUSUS_OPTIONS, isSiswaInklusi } from '../../types';
 import { VerifikasiInklusiTab } from './VerifikasiInklusiTab';
 import { MAPEL_LIST } from '../../data/defaultData';
@@ -546,7 +546,7 @@ export const SiswaTab: React.FC<Props> = ({
         'success'
       );
     } catch (err: any) {
-      showToast(`Gagal menyimpan perbaikan otomatis: ${err?.message || 'Kendala koneksi'}`, 'error');
+      showToast(`Gagal menyimpan perbaikan otomatis: ${formatFirebaseTechnicalError(err).display}`, 'error');
     } finally {
       setIsAutoFixingClasses(false);
     }
@@ -863,7 +863,7 @@ export const SiswaTab: React.FC<Props> = ({
             updatedAt: nowIso,
           };
 
-          batch.set(doc(db, 'alumni', docId), payload, { merge: true });
+          batch.set(doc(db, 'alumni', docId), sanitizeForFirestore(payload), { merge: true });
         });
 
         await batch.commit();
@@ -887,7 +887,7 @@ export const SiswaTab: React.FC<Props> = ({
     } catch (err) {
       if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
       console.error('Gagal meluluskan siswa Kelas 6:', err);
-      showToast('Gagal memproses kelulusan siswa Kelas 6 ke Firebase Firestore.', 'error');
+      showToast(`Gagal memproses kelulusan ke Firestore: ${formatFirebaseTechnicalError(err).display}`, 'error');
     } finally {
       setIsGraduating(false);
     }
@@ -946,7 +946,7 @@ export const SiswaTab: React.FC<Props> = ({
       );
     } catch (err: any) {
       console.error('Gagal mengimpor siswa ke Firestore:', err);
-      showToast(`Gagal menyimpan data ke database: ${err?.message || 'Kendala koneksi'}`, 'error');
+      showToast(`Gagal menyimpan data siswa ke Firestore: ${formatFirebaseTechnicalError(err).display}`, 'error');
     } finally {
       setIsImporting(false);
       setImportStatusMessage('');
@@ -1068,7 +1068,7 @@ export const SiswaTab: React.FC<Props> = ({
       setNewLearningStatus('reguler');
       setNewKebutuhanKhusus('Tidak Ada (Reguler)');
     } catch (err: any) {
-      showToast(`Gagal menyimpan ke database: ${err?.message || 'Kendala jaringan'}`, 'error');
+      showToast(`Gagal menyimpan siswa ke Firestore: ${formatFirebaseTechnicalError(err).display}`, 'error');
     }
   };
 
@@ -1108,7 +1108,7 @@ export const SiswaTab: React.FC<Props> = ({
       showToast(`Data peserta didik ${normalizedStudent.nama} berhasil diperbarui di database!`, 'success');
       setEditingStudent(null);
     } catch (err: any) {
-      showToast(`Gagal memperbarui data siswa: ${err?.message || 'Kendala jaringan'}`, 'error');
+      showToast(`Gagal memperbarui data siswa di Firestore: ${formatFirebaseTechnicalError(err).display}`, 'error');
     }
   };
 
@@ -1126,7 +1126,7 @@ export const SiswaTab: React.FC<Props> = ({
       setDeletingStudent(null);
     } catch (err: any) {
       console.error('Gagal menghapus siswa:', err);
-      showToast(`Gagal menghapus siswa: ${err?.message || 'Kendala jaringan'}`, 'error');
+      showToast(`Gagal menghapus siswa di Firestore: ${formatFirebaseTechnicalError(err).display}`, 'error');
     } finally {
       setIsDeleting(false);
     }
@@ -1148,7 +1148,7 @@ export const SiswaTab: React.FC<Props> = ({
       setIsBulkDeleteOpen(false);
     } catch (err: any) {
       console.error('Gagal menghapus massal siswa:', err);
-      showToast(`Gagal menghapus data siswa: ${err?.message || 'Kendala jaringan'}`, 'error');
+      showToast(`Gagal menghapus massal siswa di Firestore: ${formatFirebaseTechnicalError(err).display}`, 'error');
     } finally {
       setIsDeleting(false);
     }
@@ -1165,7 +1165,7 @@ export const SiswaTab: React.FC<Props> = ({
       onSaveStudents(updated, true);
       showToast(`Berhasil memindahkan ${targetStudent.nama} ke ${targetClass}`, 'success');
     } catch (err: any) {
-      showToast(`Gagal memindahkan kelas: ${err?.message || 'Kendala jaringan'}`, 'error');
+      showToast(`Gagal memindahkan kelas di Firestore: ${formatFirebaseTechnicalError(err).display}`, 'error');
     }
   };
 
@@ -1192,7 +1192,7 @@ export const SiswaTab: React.FC<Props> = ({
         'success'
       );
     } catch (err: any) {
-      showToast(`Gagal memperbarui jenis inklusi: ${err?.message || 'Kendala jaringan'}`, 'error');
+      showToast(`Gagal memperbarui jenis inklusi di Firestore: ${formatFirebaseTechnicalError(err).display}`, 'error');
     }
   };
 
@@ -1207,7 +1207,7 @@ export const SiswaTab: React.FC<Props> = ({
       onSaveStudents(updated, true);
       showToast(`Berhasil memperbarui tahun pelajaran ${targetStudent.nama}`, 'success');
     } catch (err: any) {
-      showToast(`Gagal memperbarui tahun pelajaran: ${err?.message || 'Kendala jaringan'}`, 'error');
+      showToast(`Gagal memperbarui tahun pelajaran di Firestore: ${formatFirebaseTechnicalError(err).display}`, 'error');
     }
   };
 

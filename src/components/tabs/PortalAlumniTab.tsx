@@ -28,7 +28,7 @@ import {
   updateDoc,
   writeBatch,
 } from 'firebase/firestore';
-import { db, guardReadOnlyFirestore, isFirestoreQuotaPaused, isQuotaExhaustedError, markFirestoreQuotaPaused } from '../../utils/firebase';
+import { db, formatFirebaseTechnicalError, guardReadOnlyFirestore, isFirestoreQuotaPaused, isQuotaExhaustedError, markFirestoreQuotaPaused, sanitizeForFirestore } from '../../utils/firebase';
 import { ActiveUser, SchoolProfile, Student, hasAdminMenuAccess } from '../../types';
 import { formatTanggalIndo } from '../../utils/dateUtils';
 import { sanitizeHtmlFragment } from '../../utils/sanitize';
@@ -668,7 +668,7 @@ export const PortalAlumniTab: React.FC<Props> = ({
           updatedAt: nowIso,
         };
 
-        batch.set(doc(db, 'alumni', docId), payload, { merge: true });
+        batch.set(doc(db, 'alumni', docId), sanitizeForFirestore(payload), { merge: true });
       });
 
       await batch.commit();
@@ -677,7 +677,7 @@ export const PortalAlumniTab: React.FC<Props> = ({
     } catch (err) {
       if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
       console.error('Migration error:', err);
-      showToast('Gagal memigrasikan data lulusan.', 'error');
+      showToast(`Gagal memigrasikan data lulusan ke Firestore: ${formatFirebaseTechnicalError(err).display}`, 'error');
     }
   };
 
@@ -744,13 +744,13 @@ export const PortalAlumniTab: React.FC<Props> = ({
       return;
     }
     try {
-      await setDoc(doc(db, 'alumni', docId), payload, { merge: true });
+      await setDoc(doc(db, 'alumni', docId), sanitizeForFirestore(payload), { merge: true });
       setIsAddModalOpen(false);
       showToast(`Alumni ${payload.biodata.nama} berhasil ditambahkan ke arsip!`, 'success');
     } catch (err) {
       if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
       console.error('Add alumni error:', err);
-      showToast('Gagal menyimpan alumni baru.', 'error');
+      showToast(`Gagal menyimpan alumni baru ke Firestore: ${formatFirebaseTechnicalError(err).display}`, 'error');
     }
   };
 

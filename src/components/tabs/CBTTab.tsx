@@ -69,6 +69,8 @@ import {
   isSiswaInklusi,
   BenarSalahItem,
   MenjodohkanData,
+  inferCbtJenisUjian,
+  isNonTkaCbtExam,
 } from '../../types';
 import {
   CLASSES_LIST,
@@ -103,7 +105,7 @@ import {
 import { getGradeNumberFromClass } from '../../data/classCurriculumData';
 import { getLocalTodayStr } from '../../utils/dateUtils';
 import { formatNipLabel, formatWaliKelasLabel, resolveKepalaSekolah, resolveWaliKelas } from '../../utils/teacherSync';
-import { isCurrentSessionReadOnly } from '../../utils/firebase';
+import { isCurrentSessionReadOnly, sanitizeForFirestore } from '../../utils/firebase';
 import { pushAllDataToCloud } from '../../utils/cloudSync';
 import { saveCbtExamToFirestore, saveCbtExamsBatchToFirestore } from '../../utils/cbtFirestore';
 import {
@@ -112,6 +114,16 @@ import {
   deleteSingleCbtResultFromFirestore,
 } from '../../utils/cbtResultFirestore';
 import { saveAssessmentToFirestore } from '../../utils/assessmentFirestore';
+import {
+  InklusiCpTpItem,
+  getLocalInklusiCpTpItems,
+  subscribeToInklusiCurriculum,
+} from '../../utils/inklusiCurriculumFirestore';
+import {
+  TpCatalogOption,
+  buildMasterTpCatalog,
+  normalizeTpCode,
+} from '../../utils/cbtTpAnalysis';
 import {
   computeExamHotsStats,
   computeTieBreakerBadges,
@@ -222,7 +234,12 @@ export const CBTTab: React.FC<Props> = ({
   onUpdateSubjects,
   showToast,
 }) => {
-  const [exams, setExams] = useState<CBTExam[]>(getStoredCBTExams());
+  const [exams, setExams] = useState<CBTExam[]>(() =>
+    getStoredCBTExams().filter((ex) => isNonTkaCbtExam(ex))
+  );
+  const [inklusiItems, setInklusiItems] = useState<InklusiCpTpItem[]>(() =>
+    getLocalInklusiCpTpItems()
+  );
   const [cbtDurations, setCbtDurations] = useState<Record<string, number>>(() =>
     getStoredCBTDurations()
   );
@@ -266,7 +283,7 @@ export const CBTTab: React.FC<Props> = ({
 
   useEffect(() => {
     const syncExams = () => {
-      setExams(getStoredCBTExams());
+      setExams(getStoredCBTExams().filter((ex) => isNonTkaCbtExam(ex)));
       setCbtDurations(getStoredCBTDurations());
       setCbtActivePackages(getStoredCBTActivePackages());
     };
@@ -282,6 +299,15 @@ export const CBTTab: React.FC<Props> = ({
       window.removeEventListener('storage', syncExams);
     };
   }, []);
+
+  useEffect(() => {
+    const unsub = subscribeToInklusiCurriculum(
+      (list) => setInklusiItems(list),
+      () => {},
+      profile?.npsn
+    );
+    return () => unsub();
+  }, [profile?.npsn]);
 
   useEffect(() => {
     const unsub = subscribeToExamEvalSettings(profile?.npsn, (synced) => {
@@ -301,7 +327,7 @@ export const CBTTab: React.FC<Props> = ({
     }
   }, [requestedSubTab]);
   const [cbtResultsList, setCbtResultsList] = useState<CBTExamResult[]>(() =>
-    getStoredCBTResults().filter((r) => !isTkaResultEntry(r))
+    getStoredCBTResults().filter((r) => !isTkaResultEntry(r) && isNonTkaCbtExam(r))
   );
   const [reportPaketFilter, setReportPaketFilter] = useState<string>('all');
   const [reportMapelFilter, setReportMapelFilter] = useState<string>('all');
@@ -323,7 +349,9 @@ export const CBTTab: React.FC<Props> = ({
 
   useEffect(() => {
     const syncResults = () => {
-      setCbtResultsList(getStoredCBTResults().filter((r) => !isTkaResultEntry(r)));
+      setCbtResultsList(
+        getStoredCBTResults().filter((r) => !isTkaResultEntry(r) && isNonTkaCbtExam(r))
+      );
     };
     window.addEventListener('sekolahku-cbt-results-updated', syncResults);
     window.addEventListener('sekolahku-exam-results-updated', syncResults);
@@ -390,11 +418,12 @@ export const CBTTab: React.FC<Props> = ({
   const [isAddUHOpen, setIsAddUHOpen] = useState(false);
   const [newUHName, setNewUHName] = useState('');
 
-  // Editing question state & DOCX file ref
+  // Editing question state & DOCX/Excel file refs
   const [editingQuestionId, setEditingQuestionId] = useState<string | null>(null);
   const [confirmDeleteQId, setConfirmDeleteQId] = useState<string | null>(null);
   const [downloadMenuPos, setDownloadMenuPos] = useState<'toolbar' | 'list' | null>(null);
   const docxInputRef = useRef<HTMLInputElement>(null);
+  const excelInputRef = useRef<HTMLInputElement>(null);
 
   const handleDownloadCbtQuestions = (mode: 'word_only' | 'word_key' | 'excel') => {
     setDownloadMenuPos(null);
@@ -533,6 +562,43 @@ export const CBTTab: React.FC<Props> = ({
 
   const [selectedCpId, setSelectedCpId] = useState<string>('');
   const [selectedTpId, setSelectedTpId] = useState<string>('TP 1');
+  const [selectedTpKey, setSelectedTpKey] = useState<string>('');
+
+  // Katalog TP terpadu (Master TP Reguler + TP Adaptif Inklusi/PDBK) sesuai Kelas & Mapel aktif
+  const masterTpCatalog: TpCatalogOption[] = useMemo(
+    () =>
+      buildMasterTpCatalog({
+        className: effectiveTargetClass,
+        mapel: selectedMapel,
+        subjects: classSubjects,
+        inklusiItems,
+        semester: activeSemester,
+        academicYear: activeYear,
+      }),
+    [effectiveTargetClass, selectedMapel, classSubjects, inklusiItems, activeSemester, activeYear]
+  );
+
+  const regularTpOptions = useMemo(
+    () => masterTpCatalog.filter((opt) => opt.source === 'reguler'),
+    [masterTpCatalog]
+  );
+  const inklusiTpOptions = useMemo(
+    () => masterTpCatalog.filter((opt) => opt.source === 'inklusi'),
+    [masterTpCatalog]
+  );
+
+  const selectedTpOption = useMemo(() => {
+    if (masterTpCatalog.length === 0) return null;
+    return (
+      masterTpCatalog.find((opt) => opt.key === selectedTpKey) ||
+      masterTpCatalog.find(
+        (opt) =>
+          opt.legacyTpId === selectedTpId ||
+          opt.kode_tp === normalizeTpCode(selectedTpId)
+      ) ||
+      masterTpCatalog[0]
+    );
+  }, [masterTpCatalog, selectedTpKey, selectedTpId]);
 
   useEffect(() => {
     if (filteredCps.length > 0) {
@@ -542,6 +608,17 @@ export const CBTTab: React.FC<Props> = ({
       }
     }
   }, [filteredCps, selectedCpId]);
+
+  useEffect(() => {
+    if (masterTpCatalog.length > 0) {
+      if (!masterTpCatalog.some((opt) => opt.key === selectedTpKey)) {
+        setSelectedTpKey(masterTpCatalog[0].key);
+        setSelectedTpId(masterTpCatalog[0].legacyTpId);
+      }
+    } else {
+      setSelectedTpKey('');
+    }
+  }, [masterTpCatalog, selectedTpKey]);
 
   // Auto-connect CP and TP when mapel changes
   const handleMapelChange = (newMapel: string) => {
@@ -555,6 +632,18 @@ export const CBTTab: React.FC<Props> = ({
     if (matching.length > 0) {
       setSelectedCpId(matching[0].id);
       setSelectedTpId(matching[0].tpList[0]?.id || 'TP 1');
+    }
+    const nextCatalog = buildMasterTpCatalog({
+      className: effectiveTargetClass,
+      mapel: newMapel,
+      subjects: classSubjects,
+      inklusiItems,
+      semester: activeSemester,
+      academicYear: activeYear,
+    });
+    if (nextCatalog.length > 0) {
+      setSelectedTpKey(nextCatalog[0].key);
+      setSelectedTpId(nextCatalog[0].legacyTpId);
     }
   };
 
@@ -656,8 +745,12 @@ export const CBTTab: React.FC<Props> = ({
       durasiMenit: examDurationMinutes || 60,
       aktif: false,
       soalList: [],
+      jenis_ujian: inferCbtJenisUjian(selectedPaket),
+      kategori_modul: 'CBT_REGULER',
+      tahunPelajaran: activeYear,
+      semester: activeSemester,
     };
-  }, [exams, selectedPaket, selectedSubPaket, selectedMapel, targetKelas, examDurationMinutes]);
+  }, [exams, selectedPaket, selectedSubPaket, selectedMapel, targetKelas, examDurationMinutes, activeYear, activeSemester]);
 
   useEffect(() => {
     const found = exams.find((e) => e.id === activeExam.id);
@@ -1137,10 +1230,21 @@ export const CBTTab: React.FC<Props> = ({
       parsedKunci = kunciLain.trim();
     }
 
-    const questionData: CBTQuestion = {
+    if (!selectedTpOption) {
+      showToast('Harap pilih Tujuan Pembelajaran (TP) pada dropdown terlebih dahulu!', 'error');
+      return;
+    }
+
+    const questionData: CBTQuestion = sanitizeForFirestore({
       id: editingQuestionId || `soal_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      cpId: currentCp.id,
-      tpId: currentTp?.id || 'TP 1',
+      cpId: currentCp?.id || selectedTpOption.cpId || '',
+      tpId: selectedTpOption.legacyTpId || currentTp?.id || 'TP 1',
+      kode_tp: selectedTpOption.kode_tp,
+      deskripsi_tp: selectedTpOption.deskripsi_tp,
+      tp_source: selectedTpOption.source,
+      ...(selectedTpOption.jenis_inklusi
+        ? { jenis_inklusi: selectedTpOption.jenis_inklusi }
+        : {}),
       tipe: selectedTipeSoal,
       judulTeks: judulTeks.trim() || undefined,
       pertanyaan: pertanyaan.replace(/^\n+|\n+$/g, ''),
@@ -1159,7 +1263,7 @@ export const CBTTab: React.FC<Props> = ({
       mapel: selectedMapel,
       kelas: targetKelas,
       tingkatKesulitan: levelKesukaran === 'Sukar' ? 'Sulit' : levelKesukaran,
-    };
+    });
 
     const isEditing = Boolean(editingQuestionId);
     let updatedQuestions: CBTQuestion[];
@@ -1172,7 +1276,7 @@ export const CBTTab: React.FC<Props> = ({
       updatedQuestions = [...activeExam.soalList, questionData];
     }
 
-    const updatedExam: CBTExam = {
+    const updatedExam: CBTExam = sanitizeForFirestore({
       ...activeExam,
       judul: `${selectedPaket} - ${selectedMapel} (${selectedSubPaket})`,
       mapel: selectedMapel,
@@ -1182,7 +1286,11 @@ export const CBTTab: React.FC<Props> = ({
       durasiMenit: examDurationMinutes || activeExam.durasiMenit || 60,
       aktif: exams.some((e) => e.id === activeExam.id) ? Boolean(activeExam.aktif) : false,
       soalList: updatedQuestions,
-    };
+      jenis_ujian: inferCbtJenisUjian(selectedPaket),
+      kategori_modul: 'CBT_REGULER',
+      tahunPelajaran: activeYear,
+      semester: activeSemester,
+    });
 
     const newExams = upsertExamInList(exams, updatedExam);
     invalidateAutoRecalculateCache();
@@ -1200,7 +1308,7 @@ export const CBTTab: React.FC<Props> = ({
       showToast(`Soal berhasil diperbarui (${updatedQuestions.length}/${MAX_QUESTIONS_PER_PACKAGE} soal)!`, 'success');
     } else {
       showToast(
-        `Soal #${updatedQuestions.length}/${MAX_QUESTIONS_PER_PACKAGE} disimpan ke ${selectedPaket} • ${selectedMapel} (${selectedSubPaket})!`,
+        `Soal #${updatedQuestions.length}/${MAX_QUESTIONS_PER_PACKAGE} (${questionData.kode_tp}) disimpan ke ${selectedPaket} • ${selectedMapel}!`,
         'success'
       );
     }
@@ -1245,6 +1353,25 @@ export const CBTTab: React.FC<Props> = ({
     setOpsiGambar(q.opsiGambar || {});
     setPembahasan(q.pembahasan || '');
     setLevelKesukaran(normalizeDifficultyForForm(q));
+
+    // Sinkronkan pilihan Tujuan Pembelajaran (TP) pada form edit
+    const matchedTpOpt =
+      masterTpCatalog.find(
+        (opt) =>
+          (q.kode_tp && opt.kode_tp === normalizeTpCode(q.kode_tp)) ||
+          (q.tpId && (opt.legacyTpId === q.tpId || opt.kode_tp === normalizeTpCode(q.tpId)))
+      ) ||
+      (q.deskripsi_tp
+        ? masterTpCatalog.find(
+            (opt) => opt.deskripsi_tp.toLowerCase() === q.deskripsi_tp!.trim().toLowerCase()
+          )
+        : undefined);
+    if (matchedTpOpt) {
+      setSelectedTpKey(matchedTpOpt.key);
+      setSelectedTpId(matchedTpOpt.legacyTpId);
+    } else if (q.tpId) {
+      setSelectedTpId(q.tpId);
+    }
 
     if (q.tipe === 'pg') {
       const oA = q.opsi?.[0] || '';
@@ -1347,19 +1474,35 @@ export const CBTTab: React.FC<Props> = ({
 
       const importSalt = Math.random().toString(36).slice(2, 6);
       const importTs = Date.now();
-      const importedWithMeta = parsedQuestions.slice(0, remainingSlots).map((q, idx) => ({
-        ...q,
-        id: `soal_docx_${importTs}_${idx + 1}_${importSalt}`,
-        cpId: currentCp.id,
-        tpId: currentTp?.id || 'TP 1',
-        pembahasan: q.pembahasan || `Impor Word (.docx) • ${selectedPaket} (${selectedSubPaket})`,
-        paket: selectedPaket,
-        subPaket: selectedSubPaket,
-        mapel: selectedMapel,
-        kelas: targetKelas,
-      }));
+      const importedWithMeta = parsedQuestions.slice(0, remainingSlots).map((q, idx) => {
+        const qKodeNorm = normalizeTpCode(q.kode_tp || q.tpId);
+        const matchedOpt =
+          (qKodeNorm
+            ? masterTpCatalog.find(
+                (opt) =>
+                  opt.kode_tp === qKodeNorm ||
+                  normalizeTpCode(opt.legacyTpId) === qKodeNorm
+              )
+            : undefined) || selectedTpOption;
 
-      const updatedExam: CBTExam = {
+        return sanitizeForFirestore({
+          ...q,
+          id: `soal_docx_${importTs}_${idx + 1}_${importSalt}`,
+          cpId: currentCp?.id || matchedOpt?.cpId || '',
+          tpId: matchedOpt?.legacyTpId || currentTp?.id || 'TP 1',
+          kode_tp: matchedOpt?.kode_tp || 'TP_1',
+          deskripsi_tp: matchedOpt?.deskripsi_tp || currentTp?.judul || '',
+          tp_source: matchedOpt?.source || 'reguler',
+          ...(matchedOpt?.jenis_inklusi ? { jenis_inklusi: matchedOpt.jenis_inklusi } : {}),
+          pembahasan: q.pembahasan || `Impor Word (.docx) • ${selectedPaket} (${selectedSubPaket})`,
+          paket: selectedPaket,
+          subPaket: selectedSubPaket,
+          mapel: selectedMapel,
+          kelas: targetKelas,
+        });
+      });
+
+      const updatedExam: CBTExam = sanitizeForFirestore({
         ...activeExam,
         judul: `${selectedPaket} - ${selectedMapel} (${selectedSubPaket})`,
         mapel: selectedMapel,
@@ -1369,7 +1512,11 @@ export const CBTTab: React.FC<Props> = ({
         durasiMenit: examDurationMinutes || activeExam.durasiMenit || 60,
         aktif: exams.some((e) => e.id === activeExam.id) ? Boolean(activeExam.aktif) : false,
         soalList: [...activeExam.soalList, ...importedWithMeta],
-      };
+        jenis_ujian: inferCbtJenisUjian(selectedPaket),
+        kategori_modul: 'CBT_REGULER',
+        tahunPelajaran: activeYear,
+        semester: activeSemester,
+      });
 
       const newExams = upsertExamInList(exams, updatedExam);
       setExams(newExams);
@@ -1389,12 +1536,159 @@ export const CBTTab: React.FC<Props> = ({
         );
       } else {
         showToast(
-          `Berhasil mengimpor ${importedWithMeta.length} soal (${updatedExam.soalList.length}/${MAX_QUESTIONS_PER_PACKAGE}) ke ${selectedPaket} • ${selectedMapel} (${selectedSubPaket})!`,
+          `Berhasil mengimpor ${importedWithMeta.length} soal (${updatedExam.soalList.length}/${MAX_QUESTIONS_PER_PACKAGE}) & terpetakan ke ${selectedTpOption?.kode_tp || 'TP Aktif'}!`,
           'success'
         );
       }
     } catch (err: any) {
       showToast(`Gagal membaca berkas docx: ${err?.message || 'Format tidak sesuai'}`, 'error');
+    } finally {
+      if (e.target) e.target.value = '';
+    }
+  };
+
+  const handleImportExcelQuestions = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const remainingSlots = Math.max(0, MAX_QUESTIONS_PER_PACKAGE - activeExam.soalList.length);
+      if (remainingSlots <= 0) {
+        showToast(
+          `Paket ${selectedPaket} • ${selectedMapel} (${selectedSubPaket}) sudah penuh (${MAX_QUESTIONS_PER_PACKAGE}/${MAX_QUESTIONS_PER_PACKAGE} soal).`,
+          'error'
+        );
+        return;
+      }
+
+      const buf = await file.arrayBuffer();
+      const wb = XLSX.read(buf, { type: 'array' });
+      const firstSheet = wb.SheetNames[0];
+      if (!firstSheet) {
+        showToast('Berkas Excel kosong atau tidak memiliki sheet.', 'error');
+        return;
+      }
+      const rows = XLSX.utils.sheet_to_json<Record<string, any>>(wb.Sheets[firstSheet], { defval: '' });
+      const importSalt = Math.random().toString(36).slice(2, 6);
+      const importTs = Date.now();
+      const parsed: CBTQuestion[] = [];
+
+      rows.forEach((row, idx) => {
+        const getCol = (keys: string[]) => {
+          const rk = Object.keys(row).find((k) =>
+            keys.some((p) => k.trim().toLowerCase() === p || k.trim().toLowerCase().includes(p))
+          );
+          return rk ? String(row[rk] ?? '').trim() : '';
+        };
+
+        const pertanyaanTxt = getCol(['pertanyaan', 'soal']);
+        if (!pertanyaanTxt) return;
+
+        const rawTipe = getCol(['tipe soal', 'tipe']).toLowerCase();
+        const tipe: CBTQuestion['tipe'] =
+          rawTipe.includes('kompleks')
+            ? 'pg_kompleks'
+            : rawTipe.includes('benar')
+            ? 'benar_salah'
+            : rawTipe.includes('jodoh')
+            ? 'menjodohkan'
+            : rawTipe.includes('isian')
+            ? 'isian'
+            : rawTipe.includes('uraian')
+            ? 'uraian'
+            : 'pg';
+
+        const oA = getCol(['opsi a', 'pilihan a']);
+        const oB = getCol(['opsi b', 'pilihan b']);
+        const oC = getCol(['opsi c', 'pilihan c']);
+        const oD = getCol(['opsi d', 'pilihan d']);
+        const opsi = [oA, oB, oC, oD].filter(Boolean);
+        let kunciRaw: string | string[] = getCol(['kunci jawaban', 'kunci']) || 'A';
+        if (tipe === 'pg' && /^[A-D]$/i.test(kunciRaw) && opsi.length >= 4) {
+          const lIdx = kunciRaw.toUpperCase().charCodeAt(0) - 65;
+          kunciRaw = opsi[lIdx] || kunciRaw.toUpperCase();
+        } else if (tipe === 'pg_kompleks' && typeof kunciRaw === 'string') {
+          kunciRaw = kunciRaw.split(/[,;]+/).map((v) => v.trim()).filter(Boolean);
+        }
+
+        const rawKodeTp = getCol(['kode tp', 'kode_tp', 'tp']);
+        const rawDescTp = getCol(['deskripsi tp', 'deskripsi_tp', 'tujuan pembelajaran']);
+        const kodeNorm = normalizeTpCode(rawKodeTp);
+
+        const matchedOpt =
+          (kodeNorm
+            ? masterTpCatalog.find(
+                (opt) =>
+                  opt.kode_tp === kodeNorm ||
+                  normalizeTpCode(opt.legacyTpId) === kodeNorm
+              )
+            : undefined) ||
+          (rawDescTp
+            ? masterTpCatalog.find((opt) =>
+                opt.deskripsi_tp.toLowerCase().includes(rawDescTp.toLowerCase())
+              )
+            : undefined) ||
+          selectedTpOption;
+
+        const bobotRaw = Number(getCol(['bobot', 'poin']) || 10);
+
+        parsed.push(
+          sanitizeForFirestore({
+            id: `soal_xlsx_${importTs}_${idx + 1}_${importSalt}`,
+            cpId: currentCp?.id || matchedOpt?.cpId || '',
+            tpId: matchedOpt?.legacyTpId || currentTp?.id || 'TP 1',
+            kode_tp: matchedOpt?.kode_tp || kodeNorm || 'TP_1',
+            deskripsi_tp: matchedOpt?.deskripsi_tp || rawDescTp || currentTp?.judul || '',
+            tp_source: matchedOpt?.source || 'reguler',
+            ...(matchedOpt?.jenis_inklusi ? { jenis_inklusi: matchedOpt.jenis_inklusi } : {}),
+            tipe,
+            judulTeks: getCol(['judul teks', 'judul']) || undefined,
+            pertanyaan: pertanyaanTxt,
+            opsi: opsi.length > 0 ? opsi : undefined,
+            kunciJawaban: kunciRaw,
+            bobot: Number.isFinite(bobotRaw) && bobotRaw > 0 ? bobotRaw : 10,
+            pembahasan: getCol(['pembahasan']) || `Impor Excel (.xlsx) • ${selectedPaket}`,
+            paket: selectedPaket,
+            subPaket: selectedSubPaket,
+            mapel: selectedMapel,
+            kelas: targetKelas,
+          })
+        );
+      });
+
+      if (parsed.length === 0) {
+        showToast('Tidak ditemukan kolom "Pertanyaan" yang terisi di file Excel.', 'error');
+        return;
+      }
+
+      const toAdd = parsed.slice(0, remainingSlots);
+      const updatedExam: CBTExam = sanitizeForFirestore({
+        ...activeExam,
+        judul: `${selectedPaket} - ${selectedMapel} (${selectedSubPaket})`,
+        mapel: selectedMapel,
+        kelas: targetKelas,
+        paketName: selectedPaket,
+        subPaket: selectedSubPaket,
+        durasiMenit: examDurationMinutes || activeExam.durasiMenit || 60,
+        aktif: exams.some((e) => e.id === activeExam.id) ? Boolean(activeExam.aktif) : false,
+        soalList: [...activeExam.soalList, ...toAdd],
+        jenis_ujian: inferCbtJenisUjian(selectedPaket),
+        kategori_modul: 'CBT_REGULER',
+        tahunPelajaran: activeYear,
+        semester: activeSemester,
+      });
+
+      const newExams = upsertExamInList(exams, updatedExam);
+      setExams(newExams);
+      saveStoredCBTExams(newExams);
+      const cloudOk = await saveCbtExamToFirestore(updatedExam);
+      showToast(
+        cloudOk
+          ? `Berhasil mengimpor ${toAdd.length} soal Excel & memetakan TP (${updatedExam.soalList.length}/${MAX_QUESTIONS_PER_PACKAGE})!`
+          : `Berhasil mengimpor ${toAdd.length} soal secara lokal, tetapi gagal sinkron ke cloud.`,
+        cloudOk ? 'success' : 'error'
+      );
+    } catch (err: any) {
+      showToast(`Gagal membaca file Excel soal: ${err?.message || ''}`, 'error');
     } finally {
       if (e.target) e.target.value = '';
     }
@@ -1536,7 +1830,7 @@ export const CBTTab: React.FC<Props> = ({
       );
     }
 
-    const newCbtEntry: CBTExamResult = {
+    const newCbtEntry: CBTExamResult = sanitizeForFirestore({
       examId: activeExam.id,
       studentId: activeUser.studentData?.id || 'std_demo',
       studentName: activeUser.name,
@@ -1548,6 +1842,8 @@ export const CBTTab: React.FC<Props> = ({
       waktuSelesai: new Date().toLocaleTimeString(),
       jawabanSiswa: studentAnswers,
       category: 'cbt',
+      jenis_ujian: activeExam.jenis_ujian || inferCbtJenisUjian(selectedPaket),
+      kategori_modul: 'CBT_REGULER',
       mapel: selectedMapel,
       judul: activeExam.judul,
       paketName: selectedPaket,
@@ -1560,7 +1856,7 @@ export const CBTTab: React.FC<Props> = ({
       durasiDetik,
       statusPengerjaan: 'selesai',
       updatedAt: nowIso,
-    };
+    });
 
     const results = getStoredCBTResults();
     results.push(newCbtEntry);
@@ -1819,6 +2115,14 @@ export const CBTTab: React.FC<Props> = ({
                 onChange={handleImportDocx}
                 className="sr-only"
               />
+              <input
+                id="cbt-excel-import-input"
+                type="file"
+                ref={excelInputRef}
+                accept=".xlsx,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
+                onChange={handleImportExcelQuestions}
+                className="sr-only"
+              />
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs font-bold text-slate-700">Bank Soal Aktif:</span>
                 <span className="px-2.5 py-0.5 rounded-lg bg-rose-100 text-rose-800 font-black text-xs font-mono">
@@ -1842,7 +2146,7 @@ export const CBTTab: React.FC<Props> = ({
                   {activeExam.soalList.length} / {MAX_QUESTIONS_PER_PACKAGE} Soal
                 </span>
                 {editingQuestionId && (
-                  <span className="px-2.5 py-0.5 rounded-lg bg-amber-100 text-amber-900 border border-amber-300 font-extrabold text-[11px] animate-pulse">
+                  <span className="px-2.5 py-0.5 rounded-lg bg-amber-100 text-amber-900 border border-amber-300 font-extrabold text-[11px]">
                     ✏ Sedang Mengedit Soal
                   </span>
                 )}
@@ -1874,9 +2178,16 @@ export const CBTTab: React.FC<Props> = ({
                 <label
                   htmlFor="cbt-docx-import-input"
                   className="bg-emerald-600 hover:bg-emerald-700 text-white font-display font-extrabold px-3.5 py-2 rounded-xl text-xs flex items-center gap-1.5 shadow-xs transition cursor-pointer relative"
-                  title="Import butir soal dari dokumen Microsoft Word (.docx)"
+                  title="Import butir soal dari dokumen Microsoft Word (.docx) — otomatis terpetakan ke TP aktif"
                 >
-                  <FileUp className="w-4 h-4" /> Import Soal (.DOCX)
+                  <FileUp className="w-4 h-4" /> Import (.DOCX)
+                </label>
+                <label
+                  htmlFor="cbt-excel-import-input"
+                  className="bg-amber-500 hover:bg-amber-600 text-white font-display font-extrabold px-3.5 py-2 rounded-xl text-xs flex items-center gap-1.5 shadow-xs transition cursor-pointer relative"
+                  title="Import butir soal dari file Excel (.xlsx/.xls) lengkap dengan kolom Kode TP"
+                >
+                  <FileSpreadsheet className="w-4 h-4" /> Import (.XLSX)
                 </label>
                 <div className="relative">
                   <button
@@ -2025,28 +2336,50 @@ export const CBTTab: React.FC<Props> = ({
                   </select>
                 </div>
 
-                {/* 4. Pilih TP yang Diukur (Blue border matching Image 1) */}
+                {/* 4. Pilih Tujuan Pembelajaran (TP) - Master Reguler & Adaptif Inklusi */}
                 <div>
                   <div className="flex items-center justify-between mb-1">
-                    <label className="text-[11px] font-extrabold text-slate-700">Pilih TP yang Diukur</label>
+                    <label className="text-[11px] font-extrabold text-slate-700">
+                      Tujuan Pembelajaran (TP)
+                    </label>
                     <button
                       type="button"
                       onClick={() => setIsAddTpOpen(true)}
-                      className="text-[10px] font-bold text-sky-600 hover:underline"
+                      className="text-[10px] font-bold text-sky-600 hover:underline cursor-pointer"
                     >
-                      + TP
+                      + TP Reguler
                     </button>
                   </div>
                   <select
-                    value={selectedTpId}
-                    onChange={(e) => setSelectedTpId(e.target.value)}
-                    className="w-full px-3 py-2 rounded-2xl border-2 border-sky-500 bg-white text-xs font-extrabold text-sky-900 outline-none shadow-xs"
+                    value={selectedTpOption?.key || ''}
+                    onChange={(e) => {
+                      const nextKey = e.target.value;
+                      setSelectedTpKey(nextKey);
+                      const found = masterTpCatalog.find((opt) => opt.key === nextKey);
+                      if (found) setSelectedTpId(found.legacyTpId);
+                    }}
+                    className="w-full px-3 py-2 rounded-2xl border-2 border-sky-500 bg-white text-xs font-extrabold text-sky-950 outline-none shadow-xs cursor-pointer"
                   >
-                    {currentCp.tpList.map((tp) => (
-                      <option key={tp.id} value={tp.id}>
-                        {tp.id}
-                      </option>
-                    ))}
+                    {regularTpOptions.length > 0 && (
+                      <optgroup label="TP Reguler (Kurikulum Merdeka)">
+                        {regularTpOptions.map((opt) => (
+                          <option key={opt.key} value={opt.key}>
+                            [{opt.kode_tp}] {opt.deskripsi_tp.slice(0, 68)}
+                            {opt.deskripsi_tp.length > 68 ? '...' : ''}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    {inklusiTpOptions.length > 0 && (
+                      <optgroup label="TP Adaptif Inklusi / PDBK">
+                        {inklusiTpOptions.map((opt) => (
+                          <option key={opt.key} value={opt.key}>
+                            [{opt.kode_tp} · Inklusi] {opt.deskripsi_tp.slice(0, 60)}
+                            {opt.deskripsi_tp.length > 60 ? '...' : ''}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
                   </select>
                 </div>
 
@@ -2144,23 +2477,39 @@ export const CBTTab: React.FC<Props> = ({
                   />
                 </div>
 
-                {/* Right: Sub Kompetensi (Otomatis dari TP) */}
+                {/* Right: Sub Kompetensi (Otomatis dari TP Terpilih) */}
                 <div className="space-y-2">
-                  <div className="flex items-center justify-between text-xs">
+                  <div className="flex items-center justify-between text-xs gap-2">
                     <span className="font-display font-black text-sky-800 flex items-center gap-1.5">
-                      🎯 Sub Kompetensi (Otomatis dari Tujuan Pembelajaran / TP)
+                      🎯 Tujuan Pembelajaran (TP) Terpetakan
                     </span>
-                    <span className="text-[10px] font-black uppercase bg-sky-100 text-sky-800 px-2 py-0.5 rounded-md border border-sky-200">
-                      {selectedTpId}
-                    </span>
+                    <div className="flex items-center gap-1.5">
+                      {selectedTpOption?.source === 'inklusi' && (
+                        <span className="text-[10px] font-black uppercase bg-purple-100 text-purple-800 px-2 py-0.5 rounded-md border border-purple-200">
+                          Inklusi{selectedTpOption.jenis_inklusi ? `: ${selectedTpOption.jenis_inklusi.split('(')[0].trim()}` : ''}
+                        </span>
+                      )}
+                      <span className="text-[10px] font-black uppercase bg-sky-100 text-sky-800 px-2 py-0.5 rounded-md border border-sky-200 font-mono">
+                        {selectedTpOption?.kode_tp || selectedTpId}
+                      </span>
+                    </div>
                   </div>
-                  <div className="h-9 flex items-center px-3 rounded-2xl bg-sky-50 border border-sky-200 text-xs font-extrabold text-sky-950">
-                    Tujuan Pembelajaran ({selectedTpId})
+                  <div className="h-9 flex items-center justify-between px-3 rounded-2xl bg-sky-50 border border-sky-200 text-xs font-extrabold text-sky-950">
+                    <span>
+                      {selectedTpOption?.source === 'inklusi'
+                        ? `TP Adaptif Inklusi (${selectedTpOption.kode_tp})`
+                        : `TP Reguler (${selectedTpOption?.kode_tp || selectedTpId})`}
+                    </span>
+                    <span className="text-[10px] font-bold text-sky-700">Non-TKA Terisolasi</span>
                   </div>
                   <textarea
                     rows={3}
                     readOnly
-                    value={currentTp?.judul || 'Memahami konsep pembelajaran'}
+                    value={
+                      selectedTpOption?.deskripsi_tp ||
+                      currentTp?.judul ||
+                      'Memahami konsep pembelajaran'
+                    }
                     className="w-full p-2.5 rounded-2xl border border-slate-200 bg-white/80 text-xs text-slate-700 leading-relaxed outline-none resize-none font-medium"
                   />
                 </div>
@@ -2888,9 +3237,17 @@ export const CBTTab: React.FC<Props> = ({
                           <span className="text-[10px] font-black uppercase bg-emerald-100 text-emerald-800 px-2.5 py-1 rounded-lg">
                             {q.tipe.toUpperCase()}
                           </span>
-                          {q.tpId && (
-                            <span className="text-[10px] font-bold bg-sky-100 text-sky-800 px-2.5 py-1 rounded-lg">
-                              {q.tpId}
+                          {(q.kode_tp || q.tpId) && (
+                            <span
+                              title={q.deskripsi_tp || q.tpId}
+                              className={`text-[10px] font-bold px-2.5 py-1 rounded-lg border ${
+                                q.tp_source === 'inklusi'
+                                  ? 'bg-purple-100 text-purple-900 border-purple-200'
+                                  : 'bg-sky-100 text-sky-800 border-sky-200'
+                              }`}
+                            >
+                              {q.kode_tp || q.tpId}
+                              {q.tp_source === 'inklusi' ? ' (Inklusi)' : ''}
                             </span>
                           )}
                           {cpMatch && (
@@ -4268,8 +4625,19 @@ export const CBTTab: React.FC<Props> = ({
                   </button>
                   <button
                     type="button"
+                    onClick={() => onNavigateTab?.('analisis-soal')}
+                    className="bg-indigo-500 hover:bg-indigo-400 text-white font-display font-black px-3.5 py-2 rounded-xl text-xs flex items-center gap-1.5 shadow-sm transition cursor-pointer whitespace-nowrap shrink-0"
+                    title="Buka Analisis Butir Soal & Ketercapaian per TP (CBT Non-TKA)"
+                  >
+                    <Target className="w-4 h-4" />
+                    <span>Analisis Soal per TP</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => {
-                      setCbtResultsList(getStoredCBTResults().filter((r) => !isTkaResultEntry(r)));
+                      setCbtResultsList(
+                        getStoredCBTResults().filter((r) => !isTkaResultEntry(r) && isNonTkaCbtExam(r))
+                      );
                       showToast('Data hasil CBT diperbarui.', 'success');
                     }}
                     className="bg-white/10 hover:bg-white/20 text-white font-display font-bold px-3.5 py-2 rounded-xl text-xs border border-white/15 flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"

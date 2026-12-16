@@ -42,8 +42,10 @@ import {
   mergeAssessmentData,
   saveAssessmentCountToBundle,
   saveAssessmentToFirestore,
+  saveAssessmentToFirestoreStrict,
   subscribeToAssessmentDoc,
 } from '../../utils/assessmentFirestore';
+import { formatFirebaseTechnicalError } from '../../utils/firebase';
 import { saveAssessmentCountsMapToCloud } from '../../utils/akademikMetaFirestore';
 import {
   extractSubjectReligion,
@@ -304,7 +306,7 @@ export const PenilaianTab: React.FC<Props> = ({
   const [selectedColumnToDelete, setSelectedColumnToDelete] = useState<string>('AS1');
 
   // Handle delete all grades for this subject and class
-  const handleDeleteAllGrades = () => {
+  const handleDeleteAllGrades = async () => {
     const cleared: AssessmentData = {};
     const classStudentIds = new Set(currentClassStudents.map((s) => s.id));
     const targetMapelNorm = String(selectedSubject?.name || '').trim().toLowerCase();
@@ -325,30 +327,34 @@ export const PenilaianTab: React.FC<Props> = ({
     }
     setGrades(cleared);
     saveStoredAssessments(assessmentKey, cleared);
-    void saveAssessmentToFirestore(assessmentKey, cleared, 'guru');
-    clearCBTResultsFromStorage({
-      scope: 'all',
-      targetMapel: selectedSubject?.name,
-      studentIds: currentClassStudents.map((s) => s.id),
-    });
-    if (matchingCbtDocs.length > 0) {
-      void Promise.allSettled(
-        matchingCbtDocs.map((r) =>
-          deleteSingleCbtResultFromFirestore({
-            examId: r.examId,
-            studentId: r.studentId,
-            nisn: r.nisn,
-          })
-        )
-      );
+    try {
+      await saveAssessmentToFirestoreStrict(assessmentKey, cleared, 'guru');
+      clearCBTResultsFromStorage({
+        scope: 'all',
+        targetMapel: selectedSubject?.name,
+        studentIds: currentClassStudents.map((s) => s.id),
+      });
+      if (matchingCbtDocs.length > 0) {
+        await Promise.allSettled(
+          matchingCbtDocs.map((r) =>
+            deleteSingleCbtResultFromFirestore({
+              examId: r.examId,
+              studentId: r.studentId,
+              nisn: r.nisn,
+            })
+          )
+        );
+      }
+      pushAllDataToCloud({ examResultsResetMeta: getStoredExamResultsResetMeta() }, 'admin').catch(() => false);
+      showToast(`Seluruh nilai ${selectedSubject?.name} (${activeClass}) berhasil dihapus / dikosongkan di Firestore!`, 'success');
+      setIsDeleteModalOpen(false);
+    } catch (err) {
+      showToast(`Gagal mengosongkan nilai di Firestore: ${formatFirebaseTechnicalError(err).display}`, 'error');
     }
-    pushAllDataToCloud({ examResultsResetMeta: getStoredExamResultsResetMeta() }, 'admin').catch(() => false);
-    showToast(`Seluruh nilai ${selectedSubject?.name} (${activeClass}) berhasil dihapus / dikosongkan!`, 'success');
-    setIsDeleteModalOpen(false);
   };
 
   // Handle delete specific column
-  const handleDeleteColumnGrades = () => {
+  const handleDeleteColumnGrades = async () => {
     const updated = { ...grades };
     currentClassStudents.forEach((s) => {
       if (!updated[s.id]) updated[s.id] = { sumatif: {}, remedial: {}, asts: 0, asas: 0 };
@@ -366,13 +372,17 @@ export const PenilaianTab: React.FC<Props> = ({
     dirtyAssessmentKeyRef.current = null;
     setGrades(updated);
     saveStoredAssessments(assessmentKey, updated);
-    void saveAssessmentToFirestore(assessmentKey, updated, 'guru');
-    showToast(`Nilai kolom ${selectedColumnToDelete} berhasil dihapus untuk seluruh siswa!`, 'success');
-    setIsDeleteModalOpen(false);
+    try {
+      await saveAssessmentToFirestoreStrict(assessmentKey, updated, 'guru');
+      showToast(`Nilai kolom ${selectedColumnToDelete} berhasil dihapus & disinkronkan ke Firestore!`, 'success');
+      setIsDeleteModalOpen(false);
+    } catch (err) {
+      showToast(`Gagal menghapus kolom nilai di Firestore: ${formatFirebaseTechnicalError(err).display}`, 'error');
+    }
   };
 
   // Handle delete remedial only
-  const handleDeleteRemedialOnly = () => {
+  const handleDeleteRemedialOnly = async () => {
     const updated = { ...grades };
     currentClassStudents.forEach((s) => {
       if (updated[s.id]) {
@@ -383,13 +393,17 @@ export const PenilaianTab: React.FC<Props> = ({
     dirtyAssessmentKeyRef.current = null;
     setGrades(updated);
     saveStoredAssessments(assessmentKey, updated);
-    void saveAssessmentToFirestore(assessmentKey, updated, 'guru');
-    showToast(`Seluruh nilai remedial ${selectedSubject?.name} berhasil dikosongkan!`, 'success');
-    setIsDeleteModalOpen(false);
+    try {
+      await saveAssessmentToFirestoreStrict(assessmentKey, updated, 'guru');
+      showToast(`Seluruh nilai remedial ${selectedSubject?.name} berhasil dikosongkan di Firestore!`, 'success');
+      setIsDeleteModalOpen(false);
+    } catch (err) {
+      showToast(`Gagal menghapus nilai remedial di Firestore: ${formatFirebaseTechnicalError(err).display}`, 'error');
+    }
   };
 
   // Handle single student grade reset
-  const handleDeleteStudentGrades = (studentId: string, studentName: string) => {
+  const handleDeleteStudentGrades = async (studentId: string, studentName: string) => {
     if (confirm(`Kosongkan / hapus seluruh nilai untuk ${studentName}?`)) {
       const updated = { ...grades };
       updated[studentId] = { sumatif: {}, remedial: {}, asts: 0, asas: 0 };
@@ -397,8 +411,12 @@ export const PenilaianTab: React.FC<Props> = ({
       dirtyAssessmentKeyRef.current = null;
       setGrades(updated);
       saveStoredAssessments(assessmentKey, updated);
-      void saveAssessmentToFirestore(assessmentKey, updated, 'guru');
-      showToast(`Nilai ${studentName} berhasil dikosongkan!`, 'success');
+      try {
+        await saveAssessmentToFirestoreStrict(assessmentKey, updated, 'guru');
+        showToast(`Nilai ${studentName} berhasil dikosongkan di Firestore!`, 'success');
+      } catch (err) {
+        showToast(`Gagal mengosongkan nilai ${studentName}: ${formatFirebaseTechnicalError(err).display}`, 'error');
+      }
     }
   };
 
@@ -413,12 +431,15 @@ export const PenilaianTab: React.FC<Props> = ({
     saveStoredAssessments(assessmentKey, latestGrades);
     setIsSavingGrades(true);
     try {
-      const cloudOk = await saveAssessmentToFirestore(assessmentKey, latestGrades, 'guru');
+      await saveAssessmentToFirestoreStrict(assessmentKey, latestGrades, 'guru');
       showToast(
-        cloudOk
-          ? `Seluruh Nilai Sumatif (AS1-AS${asCount}), Remedial, ASTS & ASAS untuk ${selectedSubject?.name} tersimpan & tersinkron ke Cloud!`
-          : `Seluruh Nilai ${selectedSubject?.name} tersimpan di perangkat & masuk antrean sinkronisasi Cloud.`,
+        `Seluruh Nilai Sumatif (AS1-AS${asCount}), Remedial, ASTS & ASAS untuk ${selectedSubject?.name} berhasil disimpan ke Cloud Firestore!`,
         'success'
+      );
+    } catch (err) {
+      showToast(
+        `Gagal menyimpan nilai ke Firestore: ${formatFirebaseTechnicalError(err).display}`,
+        'error'
       );
     } finally {
       setIsSavingGrades(false);
@@ -581,7 +602,7 @@ export const PenilaianTab: React.FC<Props> = ({
     if (!file) return;
 
     const reader = new FileReader();
-    reader.onload = (evt) => {
+    reader.onload = async (evt) => {
       try {
         const bstr = evt.target?.result;
         const wb = XLSX.read(bstr, { type: 'binary' });
@@ -624,11 +645,11 @@ export const PenilaianTab: React.FC<Props> = ({
         dirtyAssessmentKeyRef.current = null;
         setGrades(updatedGrades);
         saveStoredAssessments(assessmentKey, updatedGrades);
-        void saveAssessmentToFirestore(assessmentKey, updatedGrades, 'guru');
-        showToast('Berhasil mengimpor nilai dari file Excel!', 'success');
+        await saveAssessmentToFirestoreStrict(assessmentKey, updatedGrades, 'guru');
+        showToast('Berhasil mengimpor nilai dari file Excel dan menyimpan ke Firestore!', 'success');
       } catch (err) {
         console.error('Import error:', err);
-        showToast('Gagal membaca file Excel. Pastikan format kolom sesuai.', 'error');
+        showToast(`Gagal mengimpor/menyimpan nilai Excel: ${formatFirebaseTechnicalError(err).display}`, 'error');
       }
     };
     reader.readAsBinaryString(file);

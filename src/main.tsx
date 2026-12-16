@@ -59,17 +59,36 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
 
   registerSW({
     immediate: true,
-    onRegisteredSW(_swUrl, registration) {
-      if (registration) {
-        void registration.update();
-        const checkUpdate = () => {
-          if (document.visibilityState === 'visible') {
-            void registration.update();
+    onRegisteredSW(swUrl, registration) {
+      if (!registration) return;
+      // Di mode development/preview AI Studio, hindari memicu registration.update() berulang pada /dev-sw.js
+      // agar tidak terjadi Unhandled Rejection 502 saat server dev sedang restart/cold-start.
+      if (import.meta.env.DEV) return;
+
+      let lastUpdateCheck = Date.now();
+      const safeUpdate = async () => {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+        const now = Date.now();
+        if (now - lastUpdateCheck < 60_000) return;
+        lastUpdateCheck = now;
+        try {
+          if (swUrl) {
+            const probe = await fetch(swUrl, { method: 'HEAD', cache: 'no-store' });
+            if (!probe.ok) return;
           }
-        };
-        document.addEventListener('visibilitychange', checkUpdate);
-        window.addEventListener('focus', checkUpdate);
-      }
+          await registration.update();
+        } catch {
+          // Abaikan kegagalan pembaruan SW sementara (offline / 502 / 503)
+        }
+      };
+
+      const checkUpdate = () => {
+        if (document.visibilityState === 'visible') {
+          void safeUpdate();
+        }
+      };
+      document.addEventListener('visibilitychange', checkUpdate);
+      window.addEventListener('focus', checkUpdate);
     },
     onRegisterError(error) {
       console.warn('[SERBU PWA] Service worker registration skipped/error:', error);

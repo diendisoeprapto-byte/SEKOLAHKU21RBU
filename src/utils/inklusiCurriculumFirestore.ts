@@ -1,13 +1,17 @@
 import {
   collection,
+  deleteDoc,
   deleteField,
   doc,
+  getDoc,
   getDocs,
   serverTimestamp,
   setDoc,
   query,
   limit,
+  onSnapshot,
   Unsubscribe,
+  writeBatch,
 } from 'firebase/firestore';
 import * as XLSX from 'xlsx';
 import mammoth from 'mammoth';
@@ -16,24 +20,24 @@ import { KEBUTUHAN_KHUSUS_OPTIONS, Student, Subject, isSiswaInklusi } from '../t
 import {
   db,
   enqueueOutboxWrite,
+  formatFirebaseTechnicalError,
   guardReadOnlyFirestore,
   isFirestoreQuotaPaused,
+  isPermissionDeniedError,
   isQuotaExhaustedError,
   markFirestoreQuotaPaused,
   notifyCloudSyncState,
+  sanitizeForFirestore,
+  withFirestoreWriteTimeout,
 } from './firebase';
 import { getActiveSchoolNpsn } from './examAnswerKeyFirestore';
 import {
   IMMUTABLE_BUNDLE_IDS,
   IMMUTABLE_LOCAL_KEYS,
   isEmptyCorePayload,
+  makeSafeDocKey,
   readLocalRawWithMigration,
-  safeDeleteBundledField,
-  safeMergeBundledField,
-  safeWriteBundledDoc,
   sanitizeBundleSegment,
-  stripUndefinedDeep,
-  subscribeToBundledDoc,
 } from './immutableStorage';
 import {
   DEFAULT_INKLUSI_KKTP,
@@ -67,8 +71,31 @@ export interface InklusiCpTpItem {
   updatedBy?: string;
 }
 
+export const INKLUSI_CP_TP_COLLECTION = 'kktp_cp_tp_inklusi';
 const LOCAL_INKLUSI_KEY = IMMUTABLE_LOCAL_KEYS.INKLUSI_CP_TP;
 const LEGACY_INKLUSI_KEYS = ['sekolahku_inklusi_cp_tp_v1'];
+
+/**
+ * Kunci dokumen CP & TP Inklusi terpisah per `[jenis_inklusi]_[kelas_fase]_[mata_pelajaran]`.
+ * Mematuhi `isValidTenantId(itemId)` (`^[a-zA-Z0-9_-]+$`, maks 128 karakter) dengan hash deterministik.
+ */
+export function getInklusiGroupDocId(
+  jenisInklusi: string,
+  kelasFase: string,
+  mataPelajaran: string
+): string {
+  const safeJenis = normalizeJenisInklusiLabel(jenisInklusi);
+  const safeKelas = String(kelasFase || 'Semua Kelas / Fase').trim();
+  const safeMapel = String(mataPelajaran || 'Umum').trim();
+  return makeSafeDocKey(`${safeJenis}_${safeKelas}_${safeMapel}`, 120);
+}
+
+function createInklusiTechnicalError(err: unknown): Error & { code?: string } {
+  const tech = formatFirebaseTechnicalError(err);
+  const e = new Error(tech.display) as Error & { code?: string };
+  e.code = tech.code;
+  return e;
+}
 
 function getActiveMasterSubjectsForKelasFase(kelasFase?: string): Subject[] {
   const gradeMatch = String(kelasFase || '').match(/[1-6]/);
@@ -180,74 +207,90 @@ export function subscribeToInklusiCurriculum(
     onChange(local);
   }
 
-  let checkedLegacy = false;
+  let checkedLegacyBundled = false;
 
-  const unsubBundled = subscribeToBundledDoc<Record<string, any>>({
-    bundleId: IMMUTABLE_BUNDLE_IDS.CP_TP,
-    npsn: tenant,
-    onData: (bundleData, meta) => {
-      const bucket = bundleData?.inklusiById;
-      const clearedAt = Number(bundleData?.inklusiClearedAt || 0);
+  const colRef = collection(db, 'schools', tenant, INKLUSI_CP_TP_COLLECTION);
+  const unsubSplit = onSnapshot(
+    query(colRef, limit(500)),
+    (snapshot) => {
+      if (!snapshot.empty) {
+        const byId = new Map<string, InklusiCpTpItem>();
+        snapshot.forEach((d) => {
+          const data = d.data() as Record<string, any>;
+          if (!data || typeof data !== 'object') return;
 
-      if ((!bundleData || (bucket === undefined && !clearedAt)) && !meta.fromCache && !checkedLegacy) {
-        checkedLegacy = true;
-        const colRef = collection(db, 'schools', tenant, 'kktp_cp_tp_inklusi');
-        void getDocs(query(colRef, limit(2500)))
-          .then((snapshot) => {
-            const list: InklusiCpTpItem[] = [];
-            snapshot.forEach((d) => {
-              const data = d.data() as InklusiCpTpItem;
-              if (data && data.deskripsi_tp) {
-                list.push(normalizeInklusiItem({ ...data, id: d.id }));
+          // Format dokumen terpecah per [jenis_inklusi]_[kelas_fase]_[mata_pelajaran]
+          if (data.itemsById && typeof data.itemsById === 'object') {
+            Object.entries(data.itemsById).forEach(([k, raw]: [string, any]) => {
+              if (raw && typeof raw === 'object' && raw.deskripsi_tp) {
+                const item = normalizeInklusiItem({
+                  ...(raw as InklusiCpTpItem),
+                  id: String(raw.id || k),
+                });
+                byId.set(item.id, item);
               }
             });
-            setLocalInklusiCpTpItems(list);
-            onChange(list);
-            if (list.length > 0) {
-              const inklusiById: Record<string, InklusiCpTpItem> = {};
-              list.forEach((it) => {
-                inklusiById[sanitizeBundleSegment(it.id)] = it;
-              });
-              void safeWriteBundledDoc({
-                bundleId: IMMUTABLE_BUNDLE_IDS.CP_TP,
-                npsn: tenant,
-                guardNonEmptyTarget: list,
-                payload: { inklusiById },
-                merge: true,
-              });
-            }
-          })
-          .catch((err) => {
-            console.warn('Migrasi CP/TP Inklusi:', err);
-            onError?.(err);
-          });
+            return;
+          }
+
+          // Format lama: dokumen tunggal per item
+          if (data.deskripsi_tp) {
+            const item = normalizeInklusiItem({
+              ...(data as InklusiCpTpItem),
+              id: String(data.id || d.id),
+            });
+            byId.set(item.id, item);
+          }
+        });
+
+        const list = Array.from(byId.values()).sort((a, b) =>
+          String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))
+        );
+        setLocalInklusiCpTpItems(list);
+        onChange(list);
         return;
       }
 
-      if (bucket && typeof bucket === 'object') {
-        const list: InklusiCpTpItem[] = [];
-        Object.values(bucket).forEach((raw: any) => {
-          if (raw && typeof raw === 'object' && raw.deskripsi_tp) {
-            const itemTs = Date.parse(String(raw.updatedAt || '')) || 0;
-            if (!clearedAt || itemTs >= clearedAt) {
-              list.push(normalizeInklusiItem(raw as InklusiCpTpItem));
+      // Fallback baca bundled/cp_tp.inklusiById sekali saja jika koleksi terpisah kosong
+      if (snapshot.empty && !snapshot.metadata?.fromCache && !checkedLegacyBundled) {
+        checkedLegacyBundled = true;
+        void getDoc(doc(db, 'schools', tenant, 'bundled', IMMUTABLE_BUNDLE_IDS.CP_TP))
+          .then((bundleSnap) => {
+            if (!bundleSnap.exists()) return;
+            const bundleData = bundleSnap.data() as Record<string, any>;
+            const clearedAt = Number(bundleData?.inklusiClearedAt || 0);
+            const bucket = bundleData?.inklusiById;
+            if (bucket && typeof bucket === 'object') {
+              const list: InklusiCpTpItem[] = [];
+              Object.values(bucket).forEach((raw: any) => {
+                if (raw && typeof raw === 'object' && raw.deskripsi_tp) {
+                  const itemTs = Date.parse(String(raw.updatedAt || '')) || 0;
+                  if (!clearedAt || itemTs >= clearedAt) {
+                    list.push(normalizeInklusiItem(raw as InklusiCpTpItem));
+                  }
+                }
+              });
+              if (list.length > 0) {
+                setLocalInklusiCpTpItems(list);
+                onChange(list);
+              }
+            } else if (clearedAt > 0) {
+              setLocalInklusiCpTpItems([]);
+              onChange([]);
             }
-          }
-        });
-        setLocalInklusiCpTpItems(list);
-        onChange(list);
-      } else if (clearedAt > 0 && !meta.fromCache) {
-        setLocalInklusiCpTpItems([]);
-        onChange([]);
+          })
+          .catch((err) => {
+            console.warn('Fallback bundled CP/TP Inklusi:', err);
+          });
       }
     },
-    onError: (err) => {
+    (err) => {
       onError?.(err instanceof Error ? err : new Error(String(err || 'Gagal sinkronisasi inklusi')));
-    },
-  });
+    }
+  );
 
   return () => {
-    unsubBundled();
+    unsubSplit();
   };
 }
 
@@ -260,51 +303,116 @@ export async function saveInklusiCpTpItem(
   const masterSubjects = getActiveMasterSubjectsForKelasFase(item.kelas_fase);
   const normalizedSubjectName = normalizeSubjectName(item.mata_pelajaran, undefined, masterSubjects);
   const id = item.id || `ink_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-  const fullItem: InklusiCpTpItem = stripUndefinedDeep({
+  const safeItemKey = sanitizeBundleSegment(id);
+  const nowIso = new Date().toISOString();
+
+  const fullItem: InklusiCpTpItem = sanitizeForFirestore({
     ...item,
     id,
     npsn: tenant,
     tahun_ajaran: String(item.tahun_ajaran || '2026/2027').trim(),
     jenis_inklusi: normalizeJenisInklusiLabel(item.jenis_inklusi),
     mata_pelajaran: normalizedSubjectName,
+    kelas_fase: String(item.kelas_fase || '').trim() || 'Semua Kelas / Fase',
+    semester: String(item.semester || '').trim() || 'Semua Semester',
+    nisn_siswa: String(item.nisn_siswa || '').trim(),
     ambang_kktp: Number.isFinite(item.ambang_kktp) ? Math.max(40, Math.min(95, Number(item.ambang_kktp))) : 60,
-    updatedAt: new Date().toISOString(),
+    updatedAt: nowIso,
   });
 
-  const current = getLocalInklusiCpTpItems().filter((x) => x.id !== id);
-  const updated = [fullItem, ...current];
+  const existingList = getLocalInklusiCpTpItems();
+  const prevItem = existingList.find((x) => x.id === id);
+  const updated = [fullItem, ...existingList.filter((x) => x.id !== id)];
   setLocalInklusiCpTpItems(updated);
 
-  if (isFirestoreQuotaPaused()) {
-    enqueueOutboxWrite(
-      ['schools', tenant, 'bundled', IMMUTABLE_BUNDLE_IDS.CP_TP],
-      'set',
-      { inklusiById: { [sanitizeBundleSegment(id)]: fullItem } },
-      true
-    );
+  // Kunci dokumen terpisah per [jenis_inklusi]_[kelas_fase]_[mata_pelajaran]
+  const docId = getInklusiGroupDocId(
+    fullItem.jenis_inklusi,
+    fullItem.kelas_fase,
+    fullItem.mata_pelajaran
+  );
+  const outboxPayload = sanitizeForFirestore({
+    id: docId,
+    npsn: tenant,
+    jenis_inklusi: fullItem.jenis_inklusi,
+    kelas_fase: fullItem.kelas_fase,
+    mata_pelajaran: fullItem.mata_pelajaran,
+    itemsById: {
+      [safeItemKey]: fullItem,
+    },
+    updatedAt: nowIso,
+  });
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    enqueueOutboxWrite(['schools', tenant, INKLUSI_CP_TP_COLLECTION, docId], 'set', outboxPayload, true);
     notifyCloudSyncState('offline');
-    return fullItem;
+    throw createInklusiTechnicalError({
+      code: 'offline',
+      message: 'Perangkat sedang offline. CP & TP Inklusi disimpan lokal dan masuk antrean.',
+    });
+  }
+
+  if (isFirestoreQuotaPaused()) {
+    enqueueOutboxWrite(['schools', tenant, INKLUSI_CP_TP_COLLECTION, docId], 'set', outboxPayload, true);
+    notifyCloudSyncState('offline');
+    throw createInklusiTechnicalError({
+      code: 'resource-exhausted',
+      message: 'Kuota tulis harian Firestore sedang terjeda sementara.',
+    });
   }
 
   notifyCloudSyncState('syncing');
   try {
-    await safeMergeBundledField({
-      bundleId: IMMUTABLE_BUNDLE_IDS.CP_TP,
-      npsn: tenant,
-      rootField: 'inklusiById',
-      entryKey: id,
-      entryValue: fullItem,
-    });
+    await withFirestoreWriteTimeout(
+      setDoc(
+        doc(db, 'schools', tenant, INKLUSI_CP_TP_COLLECTION, docId),
+        sanitizeForFirestore({
+          ...outboxPayload,
+          serverTime: serverTimestamp(),
+        }),
+        { merge: true }
+      ),
+      `${INKLUSI_CP_TP_COLLECTION}/${docId}`,
+      8000
+    );
+
+    // Jika item diedit dan pindah grup (jenis/kelas/mapel berubah), hapus entri lama di dokumen lama
+    if (prevItem) {
+      const oldDocId = getInklusiGroupDocId(
+        prevItem.jenis_inklusi,
+        prevItem.kelas_fase,
+        prevItem.mata_pelajaran
+      );
+      if (oldDocId !== docId) {
+        void setDoc(
+          doc(db, 'schools', tenant, INKLUSI_CP_TP_COLLECTION, oldDocId),
+          sanitizeForFirestore({
+            itemsById: { [safeItemKey]: deleteField() },
+            updatedAt: nowIso,
+            serverTime: serverTimestamp(),
+          }),
+          { merge: true }
+        ).catch(() => {});
+      }
+    }
+
     notifyCloudSyncState('connected');
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('sekolahku-cloud-sync-updated'));
+    }
+    return fullItem;
   } catch (err) {
+    const tech = formatFirebaseTechnicalError(err);
     if (isQuotaExhaustedError(err)) {
       markFirestoreQuotaPaused(err);
-      return fullItem;
+      enqueueOutboxWrite(['schools', tenant, INKLUSI_CP_TP_COLLECTION, docId], 'set', outboxPayload, true);
+    } else if (!isPermissionDeniedError(err) && tech.code !== 'invalid-argument') {
+      enqueueOutboxWrite(['schools', tenant, INKLUSI_CP_TP_COLLECTION, docId], 'set', outboxPayload, true);
     }
     notifyCloudSyncState('offline');
-    throw err;
+    console.error(`[Firestore Error ${INKLUSI_CP_TP_COLLECTION}/${docId}]`, tech.display, err);
+    throw createInklusiTechnicalError(err);
   }
-  return fullItem;
 }
 
 export async function saveBatchInklusiCpTpItems(
@@ -321,7 +429,6 @@ export async function saveBatchInklusiCpTpItems(
   const now = new Date().toISOString();
   const existing = getLocalInklusiCpTpItems();
 
-  // Kelompokkan item impor berdasarkan (tahun_ajaran + kelas_fase + mapel_ternormalisasi + jenis_inklusi + nisn_siswa)
   const incomingGroups = new Map<string, Array<Omit<InklusiCpTpItem, 'id' | 'npsn' | 'updatedAt'>>>();
   items.forEach((raw) => {
     const masterSubjects = getActiveMasterSubjectsForKelasFase(raw.kelas_fase);
@@ -358,7 +465,7 @@ export async function saveBatchInklusiCpTpItems(
   });
 
   const upsertedItems: InklusiCpTpItem[] = [];
-  const replacedOutIds = new Set<string>();
+  const replacedOutItems: InklusiCpTpItem[] = [];
 
   incomingGroups.forEach((groupRows, gKey) => {
     const prevPool = [...(existingByGroup.get(gKey) || [])];
@@ -384,7 +491,7 @@ export async function saveBatchInklusiCpTpItems(
       }
 
       upsertedItems.push(
-        stripUndefinedDeep({
+        sanitizeForFirestore({
           ...row,
           id: targetId,
           npsn: tenant,
@@ -395,7 +502,7 @@ export async function saveBatchInklusiCpTpItems(
 
     prevPool.forEach((p) => {
       if (!usedPrevIds.has(p.id)) {
-        replacedOutIds.add(p.id);
+        replacedOutItems.push(p);
       }
     });
   });
@@ -403,93 +510,204 @@ export async function saveBatchInklusiCpTpItems(
   const finalMerged = [...upsertedItems, ...untouchedExisting];
   setLocalInklusiCpTpItems(finalMerged);
 
-  const inklusiOutboxPatch: Record<string, any> = {};
+  // Kelompokkan dokumen per [jenis_inklusi]_[kelas_fase]_[mata_pelajaran] agar setiap dokumen ringan (< 1 MiB)
+  const docsMap = new Map<
+    string,
+    {
+      docId: string;
+      jenis_inklusi: string;
+      kelas_fase: string;
+      mata_pelajaran: string;
+      itemsById: Record<string, any>;
+      deleteKeys: string[];
+    }
+  >();
+
   upsertedItems.forEach((it) => {
-    inklusiOutboxPatch[sanitizeBundleSegment(it.id)] = it;
+    const docId = getInklusiGroupDocId(it.jenis_inklusi, it.kelas_fase, it.mata_pelajaran);
+    const entry = docsMap.get(docId) || {
+      docId,
+      jenis_inklusi: it.jenis_inklusi,
+      kelas_fase: it.kelas_fase,
+      mata_pelajaran: it.mata_pelajaran,
+      itemsById: {},
+      deleteKeys: [],
+    };
+    entry.itemsById[sanitizeBundleSegment(it.id)] = it;
+    docsMap.set(docId, entry);
   });
 
-  if (isFirestoreQuotaPaused()) {
-    enqueueOutboxWrite(
-      ['schools', tenant, 'bundled', IMMUTABLE_BUNDLE_IDS.CP_TP],
-      'set',
-      {
-        bundleId: IMMUTABLE_BUNDLE_IDS.CP_TP,
-        npsn: tenant,
-        inklusiById: inklusiOutboxPatch,
-        updatedAt: now,
-      },
-      true
-    );
+  replacedOutItems.forEach((oldIt) => {
+    const docId = getInklusiGroupDocId(oldIt.jenis_inklusi, oldIt.kelas_fase, oldIt.mata_pelajaran);
+    const entry = docsMap.get(docId) || {
+      docId,
+      jenis_inklusi: oldIt.jenis_inklusi,
+      kelas_fase: oldIt.kelas_fase,
+      mata_pelajaran: oldIt.mata_pelajaran,
+      itemsById: {},
+      deleteKeys: [],
+    };
+    entry.deleteKeys.push(sanitizeBundleSegment(oldIt.id));
+    docsMap.set(docId, entry);
+  });
+
+  const enqueueSplitOutbox = () => {
+    docsMap.forEach((entry) => {
+      if (Object.keys(entry.itemsById).length === 0) return;
+      enqueueOutboxWrite(
+        ['schools', tenant, INKLUSI_CP_TP_COLLECTION, entry.docId],
+        'set',
+        sanitizeForFirestore({
+          id: entry.docId,
+          npsn: tenant,
+          jenis_inklusi: entry.jenis_inklusi,
+          kelas_fase: entry.kelas_fase,
+          mata_pelajaran: entry.mata_pelajaran,
+          itemsById: entry.itemsById,
+          updatedAt: now,
+        }),
+        true
+      );
+    });
+  };
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    enqueueSplitOutbox();
     notifyCloudSyncState('offline');
-    return upsertedItems;
+    throw createInklusiTechnicalError({
+      code: 'offline',
+      message: 'Perangkat sedang offline. Data impor CP & TP Inklusi gagal dikirim ke Firestore.',
+    });
+  }
+
+  if (isFirestoreQuotaPaused()) {
+    enqueueSplitOutbox();
+    notifyCloudSyncState('offline');
+    throw createInklusiTechnicalError({
+      code: 'resource-exhausted',
+      message: 'Kuota tulis harian Firestore sedang terjeda sementara.',
+    });
   }
 
   notifyCloudSyncState('syncing');
   try {
-    const inklusiCloudPatch: Record<string, any> = { ...inklusiOutboxPatch };
-    replacedOutIds.forEach((oldId) => {
-      inklusiCloudPatch[sanitizeBundleSegment(oldId)] = deleteField();
-    });
+    const docEntries = Array.from(docsMap.values());
+    const CHUNK_SIZE = 150;
+    for (let i = 0; i < docEntries.length; i += CHUNK_SIZE) {
+      const chunk = docEntries.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      chunk.forEach((entry) => {
+        const ref = doc(db, 'schools', tenant, INKLUSI_CP_TP_COLLECTION, entry.docId);
+        const itemsPatch: Record<string, any> = { ...entry.itemsById };
+        entry.deleteKeys.forEach((delKey) => {
+          if (!(delKey in itemsPatch)) {
+            itemsPatch[delKey] = deleteField();
+          }
+        });
+        batch.set(
+          ref,
+          sanitizeForFirestore({
+            id: entry.docId,
+            npsn: tenant,
+            jenis_inklusi: entry.jenis_inklusi,
+            kelas_fase: entry.kelas_fase,
+            mata_pelajaran: entry.mata_pelajaran,
+            itemsById: itemsPatch,
+            updatedAt: now,
+            serverTime: serverTimestamp(),
+          }),
+          { merge: true }
+        );
+      });
+      await withFirestoreWriteTimeout(
+        batch.commit(),
+        `${INKLUSI_CP_TP_COLLECTION}_batch_${i}`,
+        12000
+      );
+    }
 
-    await setDoc(
-      doc(db, 'schools', tenant, 'bundled', IMMUTABLE_BUNDLE_IDS.CP_TP),
-      stripUndefinedDeep({
-        bundleId: IMMUTABLE_BUNDLE_IDS.CP_TP,
-        npsn: tenant,
-        inklusiById: inklusiCloudPatch,
-        updatedAt: now,
-        serverTime: serverTimestamp(),
-      }),
-      { merge: true }
-    );
     notifyCloudSyncState('connected');
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('sekolahku-cloud-sync-updated'));
+    }
+    return upsertedItems;
   } catch (err) {
+    const tech = formatFirebaseTechnicalError(err);
     if (isQuotaExhaustedError(err)) {
       markFirestoreQuotaPaused(err);
-      return upsertedItems;
+      enqueueSplitOutbox();
+    } else if (!isPermissionDeniedError(err) && tech.code !== 'invalid-argument') {
+      enqueueSplitOutbox();
     }
-    enqueueOutboxWrite(
-      ['schools', tenant, 'bundled', IMMUTABLE_BUNDLE_IDS.CP_TP],
-      'set',
-      {
-        bundleId: IMMUTABLE_BUNDLE_IDS.CP_TP,
-        npsn: tenant,
-        inklusiById: inklusiOutboxPatch,
-        updatedAt: now,
-      },
-      true
-    );
     notifyCloudSyncState('offline');
-    throw err;
+    console.error(`[Firestore Error ${INKLUSI_CP_TP_COLLECTION} batch]`, tech.display, err);
+    throw createInklusiTechnicalError(err);
   }
-
-  return upsertedItems;
 }
 
 export async function deleteInklusiCpTpItem(id: string, npsn?: string): Promise<void> {
   guardReadOnlyFirestore('Hapus CP & TP Inklusi');
   const tenant = getActiveSchoolNpsn(npsn);
-  setLocalInklusiCpTpItems(getLocalInklusiCpTpItems().filter((x) => x.id !== id));
-  if (isFirestoreQuotaPaused()) {
-    notifyCloudSyncState('offline');
-    return;
+  const currentList = getLocalInklusiCpTpItems();
+  const target = currentList.find((x) => x.id === id);
+  setLocalInklusiCpTpItems(currentList.filter((x) => x.id !== id));
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw createInklusiTechnicalError({
+      code: 'offline',
+      message: 'Perangkat sedang offline. Gagal menghapus CP & TP Inklusi di Cloud.',
+    });
   }
+  if (isFirestoreQuotaPaused()) {
+    throw createInklusiTechnicalError({
+      code: 'resource-exhausted',
+      message: 'Kuota tulis harian Firestore sedang terjeda sementara.',
+    });
+  }
+
   notifyCloudSyncState('syncing');
   try {
-    await safeDeleteBundledField({
-      bundleId: IMMUTABLE_BUNDLE_IDS.CP_TP,
-      npsn: tenant,
-      rootField: 'inklusiById',
-      entryKey: id,
-    });
+    const nowIso = new Date().toISOString();
+    const safeItemKey = sanitizeBundleSegment(id);
+    if (target) {
+      const docId = getInklusiGroupDocId(
+        target.jenis_inklusi,
+        target.kelas_fase,
+        target.mata_pelajaran
+      );
+      await withFirestoreWriteTimeout(
+        setDoc(
+          doc(db, 'schools', tenant, INKLUSI_CP_TP_COLLECTION, docId),
+          sanitizeForFirestore({
+            itemsById: {
+              [safeItemKey]: deleteField(),
+            },
+            updatedAt: nowIso,
+            serverTime: serverTimestamp(),
+          }),
+          { merge: true }
+        ),
+        `delete_${INKLUSI_CP_TP_COLLECTION}/${docId}`,
+        8000
+      );
+    }
+
+    // Best-effort hapus juga dokumen lama bila dulunya disimpan flat dengan id item
+    const safeFlatId = sanitizeBundleSegment(id);
+    if (safeFlatId.length <= 128) {
+      void deleteDoc(doc(db, 'schools', tenant, INKLUSI_CP_TP_COLLECTION, safeFlatId)).catch(() => {});
+    }
+
     notifyCloudSyncState('connected');
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('sekolahku-cloud-sync-updated'));
+    }
   } catch (err) {
     if (isQuotaExhaustedError(err)) {
       markFirestoreQuotaPaused(err);
-      return;
     }
     notifyCloudSyncState('offline');
-    throw err;
+    throw createInklusiTechnicalError(err);
   }
 }
 
@@ -913,7 +1131,6 @@ export function resolveAdaptiveCurriculumForStudent(params: {
     return mapelOk && kelasOk && semOk;
   };
 
-  // 1. Cek PPI individual berdasarkan NISN (prioritaskan tahun ajaran aktif)
   let ppiMatches = student.nisn
     ? inklusiItems.filter(
         (item) =>
@@ -944,7 +1161,6 @@ export function resolveAdaptiveCurriculumForStudent(params: {
     };
   }
 
-  // 2. Cek berdasarkan Jenis Inklusi (prioritaskan tahun ajaran aktif)
   let typeMatches = inklusiItems.filter((item) => {
     const itemJenis = item.jenis_inklusi.toLowerCase();
     const jenisOk =

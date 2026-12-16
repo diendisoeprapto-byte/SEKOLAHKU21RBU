@@ -28,7 +28,12 @@ import {
   hasAdminMenuAccess,
   isReadOnlyRole,
 } from '../../types';
-import { getStoredReportNotesForTerm, getStoredSubjectsForClass } from '../../utils/storage';
+import {
+  CLASSES_LIST,
+  getStoredKaldik,
+  getStoredReportNotesForTerm,
+  getStoredSubjectsForClass,
+} from '../../utils/storage';
 import { areSubjectsEquivalent } from '../../utils/subjectNormalization';
 import {
   extractSeniBudayaBranch,
@@ -40,8 +45,6 @@ import { getStoredPenilaianEkskul } from './PenilaianEkskulTab';
 import { getCatatanWaliOtomatisByRank } from './CatatanWaliTab';
 import {
   formatNipLabel,
-  formatSignatureNipLabel,
-  formatWaliKelasLabel,
   resolveKepalaSekolah,
   resolveWaliKelas,
 } from '../../utils/teacherSync';
@@ -66,12 +69,10 @@ import {
 import {
   KOKURIKULER_EIGHT_DIMENSIONS,
   KokurikulerTermConfig,
-  getPredikatLabel,
   getStoredKokurikulerConfig,
   loadKokurikulerConfigFromCloud,
   subscribeToKokurikulerBundle,
 } from '../../utils/kokurikulerStorage';
-import { classifyKktpScore, computeKktpIntervals } from '../../utils/kktpInterval';
 import {
   DEFAULT_INKLUSI_KKTP,
   InclusionKktpMap,
@@ -93,7 +94,6 @@ import {
   StudentRaporBundleItem,
   StudentRaporSubjectRow,
   buildDapodikPreviewRows,
-  computeOverallKokurikulerPredikat,
   downloadERaporNilaiPdf,
   downloadRaporDepanPdf,
   exportDapodikFilledExcel,
@@ -110,6 +110,23 @@ import {
   setStoredRaporWatermarkMode,
 } from '../../utils/raporWatermark';
 import { CertificateModuleTab } from './CertificateModuleTab';
+import { getDoc } from 'firebase/firestore';
+import { tenantDoc } from '../../utils/firebase';
+import { subscribeToAkademikMetaBundle } from '../../utils/akademikMetaFirestore';
+import { subscribeToCpTpRegulerCollection } from '../../utils/cpTpRegulerFirestore';
+import {
+  SumatifTpDocPayload,
+  loadSumatifTpFromCloud,
+} from '../../utils/sumatifTpFirestore';
+import {
+  MerdekaPrintMode,
+  buildMerdekaRaporModel,
+} from '../../utils/merdekaRaporBuilder';
+import { MerdekaRingkasanPage } from '../rapor/MerdekaRingkasanPage';
+import {
+  MerdekaLaporanHasilPage,
+  getMerdekaLaporanPageCount,
+} from '../rapor/MerdekaLaporanHasilPage';
 
 interface Props {
   profile: SchoolProfile;
@@ -140,15 +157,28 @@ export const ERaporTab: React.FC<Props> = ({
 }) => {
   const isWali = activeUser?.role === 'wali_murid';
   const isReadOnly = isReadOnlyRole(activeUser?.role);
+
+  const [selectedClass, setSelectedClass] = useState<string>(activeClass);
+  const [selectedSemester, setSelectedSemester] = useState<string>(activeSemester);
+
+  useEffect(() => {
+    setSelectedClass(activeClass);
+  }, [activeClass]);
+
+  useEffect(() => {
+    setSelectedSemester(activeSemester);
+  }, [activeSemester]);
+
   const filteredStudents = useMemo(
     () =>
       students
-        .filter((s) => s.kelas === activeClass)
+        .filter((s) => s.kelas === selectedClass)
         .sort((a, b) => (a.nama || '').localeCompare(b.nama || '', 'id', { sensitivity: 'base' })),
-    [students, activeClass]
+    [students, selectedClass]
   );
 
   const [submenu, setSubmenu] = useState<'nilai' | 'depan' | 'sertifikat'>('nilai');
+  const [printMode, setPrintMode] = useState<MerdekaPrintMode>('keduanya');
   const [selectedStudentId, setSelectedStudentId] = useState<string>(() => {
     if (isWali && activeUser?.studentData?.id) return activeUser.studentData.id;
     return filteredStudents[0]?.id || '';
@@ -162,7 +192,7 @@ export const ERaporTab: React.FC<Props> = ({
     getStoredCustomRaporWatermarkUrl()
   );
   const watermarkInputRef = useRef<HTMLInputElement>(null);
-  const [withKop, setWithKop] = useState(true);
+  const [withKop, setWithKop] = useState(false);
   const [showSimulator, setShowSimulator] = useState(false);
   const [finalGradeSyncTick, setFinalGradeSyncTick] = useState(0);
   const [inklusiItems, setInklusiItems] = useState<InklusiCpTpItem[]>([]);
@@ -170,8 +200,11 @@ export const ERaporTab: React.FC<Props> = ({
     getStoredInclusionKktpMap()
   );
   const [kokurikulerConfig, setKokurikulerConfig] = useState<KokurikulerTermConfig>(() =>
-    getStoredKokurikulerConfig(activeYear, activeSemester, activeClass)
+    getStoredKokurikulerConfig(activeYear, selectedSemester, selectedClass)
   );
+  const [sumatifTpDocsBySubjectKey, setSumatifTpDocsBySubjectKey] = useState<
+    Record<string, SumatifTpDocPayload | null>
+  >({});
   const [isSyncingBukuInduk, setIsSyncingBukuInduk] = useState(false);
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
   const [failedCoverPhotoIds, setFailedCoverPhotoIds] = useState<Record<string, boolean>>({});
@@ -238,7 +271,7 @@ export const ERaporTab: React.FC<Props> = ({
   };
 
   // Otoritas Pengaturan Tanggal Rapor: Administrator & Endi Soeprapto
-  const isSemester1 = isSemesterOneLabel(activeSemester);
+  const isSemester1 = isSemesterOneLabel(selectedSemester);
   const canEditTanggalRapor = Boolean(
     !isReadOnly &&
       activeUser &&
@@ -249,16 +282,32 @@ export const ERaporTab: React.FC<Props> = ({
 
   const [isDateModalOpen, setIsDateModalOpen] = useState(false);
   const [tempSem1Date, setTempSem1Date] = useState<string>(
-    profile.raporTanggalSemester1 || profile.raporTanggal || '19 Desember 2026'
+    profile.raporTanggalSemester1 || profile.raporTanggal || '18 Desember 2026'
   );
   const [tempSem2Date, setTempSem2Date] = useState<string>(
     profile.raporTanggalSemester2 || profile.raporTanggal || '20 Juni 2026'
   );
+  const [editablePrintDate, setEditablePrintDate] = useState<string>(() => {
+    const sem1 = isSemesterOneLabel(activeSemester);
+    return (
+      (sem1 ? profile.raporTanggalSemester1 : profile.raporTanggalSemester2) ||
+      profile.raporTanggal ||
+      (sem1 ? '18 Desember 2026' : '20 Juni 2026')
+    );
+  });
 
   useEffect(() => {
     if (profile.raporTanggalSemester1) setTempSem1Date(profile.raporTanggalSemester1);
     if (profile.raporTanggalSemester2) setTempSem2Date(profile.raporTanggalSemester2);
   }, [profile.raporTanggalSemester1, profile.raporTanggalSemester2]);
+
+  useEffect(() => {
+    const nextDefault =
+      (isSemester1 ? profile.raporTanggalSemester1 : profile.raporTanggalSemester2) ||
+      profile.raporTanggal ||
+      (isSemester1 ? '18 Desember 2026' : '20 Juni 2026');
+    setEditablePrintDate(nextDefault);
+  }, [isSemester1, profile.raporTanggalSemester1, profile.raporTanggalSemester2, profile.raporTanggal]);
 
   // Modal Dapodik
   const [isDapodikModalOpen, setIsDapodikModalOpen] = useState(false);
@@ -273,29 +322,29 @@ export const ERaporTab: React.FC<Props> = ({
     };
 
     void Promise.all([
-      loadAllFinalGradesForClassFromCloud(activeYear, activeSemester, activeClass, profile.npsn),
-      loadAllAssessmentsForClassFromCloud(activeClass, activeSemester, profile.npsn),
+      loadAllFinalGradesForClassFromCloud(activeYear, selectedSemester, selectedClass, profile.npsn),
+      loadAllAssessmentsForClassFromCloud(activeYear, selectedSemester, selectedClass, profile.npsn),
     ]).then(() => {
       bump();
     });
 
     const unsubGrades = subscribeToFinalGradeBundle({
       academicYear: activeYear,
-      semester: activeSemester,
-      className: activeClass,
+      semester: selectedSemester,
+      className: selectedClass,
       npsn: profile.npsn,
       onUpdate: () => bump(),
     });
 
     const unsubAssessments = subscribeToClassAssessmentsBundle({
       academicYear: activeYear,
-      semester: activeSemester,
-      className: activeClass,
+      semester: selectedSemester,
+      className: selectedClass,
       npsn: profile.npsn,
       onUpdate: () => bump(),
     });
 
-    const termKey = getManualTermEntryKey(activeClass, activeYear, activeSemester);
+    const termKey = getManualTermEntryKey(selectedClass, activeYear, selectedSemester);
     const unsubAttendance = subscribeToBundledDoc<{ manualByTerm?: Record<string, ManualAbsenMap> }>({
       bundleId: IMMUTABLE_BUNDLE_IDS.ATTENDANCE,
       npsn: profile.npsn,
@@ -303,11 +352,28 @@ export const ERaporTab: React.FC<Props> = ({
         if (!active) return;
         const cloudTermMap = bundleData?.manualByTerm?.[termKey];
         if (cloudTermMap && typeof cloudTermMap === 'object' && !Array.isArray(cloudTermMap)) {
-          saveStoredManualAttendanceForTerm(activeClass, activeYear, activeSemester, cloudTermMap);
+          saveStoredManualAttendanceForTerm(selectedClass, activeYear, selectedSemester, cloudTermMap);
           bump();
         }
       },
     });
+
+    const legacyBundleKey = `attendance_${selectedClass.replace(/\s+/g, '_')}_${activeYear.replace(/[\/\\]/g, '-')}_${selectedSemester.replace(/\s+/g, '_')}`;
+    void getDoc(tenantDoc('bundled', legacyBundleKey, profile.npsn))
+      .then((snap) => {
+        if (!active || !snap.exists()) return;
+        const cloudData = snap.data()?.dataMap;
+        if (cloudData && typeof cloudData === 'object' && !Array.isArray(cloudData) && Object.keys(cloudData).length > 0) {
+          const currentLocal = getStoredManualAttendanceForTerm(selectedClass, activeYear, selectedSemester);
+          const merged: ManualAbsenMap = { ...cloudData, ...currentLocal };
+          saveStoredManualAttendanceForTerm(selectedClass, activeYear, selectedSemester, merged);
+          bump();
+        }
+      })
+      .catch(() => {});
+
+    const unsubAkademikMeta = subscribeToAkademikMetaBundle(profile.npsn, () => bump());
+    const unsubCpTpReguler = subscribeToCpTpRegulerCollection(profile.npsn, () => bump());
 
     const handleSyncEvent = () => bump();
     window.addEventListener('sekolahku-cloud-sync-updated', handleSyncEvent);
@@ -318,10 +384,12 @@ export const ERaporTab: React.FC<Props> = ({
       unsubGrades();
       unsubAssessments();
       unsubAttendance();
+      unsubAkademikMeta();
+      unsubCpTpReguler();
       window.removeEventListener('sekolahku-cloud-sync-updated', handleSyncEvent);
       window.removeEventListener('sekolahku-akademik-meta-updated', handleSyncEvent);
     };
-  }, [activeYear, activeSemester, activeClass, profile.npsn]);
+  }, [activeYear, selectedSemester, selectedClass, profile.npsn]);
 
   // Scoped listener CP & TP Inklusi (auto-unsubscribe saat keluar menu e-Rapor)
   useEffect(() => {
@@ -336,16 +404,16 @@ export const ERaporTab: React.FC<Props> = ({
   // Load 3 Dimensi Profil Lulusan Kokurikuler dari lokal & cloud (realtime)
   useEffect(() => {
     let active = true;
-    setKokurikulerConfig(getStoredKokurikulerConfig(activeYear, activeSemester, activeClass));
-    void loadKokurikulerConfigFromCloud(activeYear, activeSemester, activeClass, profile.npsn).then(
+    setKokurikulerConfig(getStoredKokurikulerConfig(activeYear, selectedSemester, selectedClass));
+    void loadKokurikulerConfigFromCloud(activeYear, selectedSemester, selectedClass, profile.npsn).then(
       (cfg) => {
         if (active) setKokurikulerConfig(cfg);
       }
     );
     const unsubKokur = subscribeToKokurikulerBundle({
       academicYear: activeYear,
-      semester: activeSemester,
-      className: activeClass,
+      semester: selectedSemester,
+      className: selectedClass,
       npsn: profile.npsn,
       onUpdate: (cfg) => {
         if (active) setKokurikulerConfig(cfg);
@@ -355,7 +423,7 @@ export const ERaporTab: React.FC<Props> = ({
       active = false;
       unsubKokur();
     };
-  }, [activeYear, activeSemester, activeClass, profile.npsn]);
+  }, [activeYear, selectedSemester, selectedClass, profile.npsn]);
 
   useEffect(() => {
     if (isWali && activeUser?.studentData?.id) {
@@ -366,26 +434,70 @@ export const ERaporTab: React.FC<Props> = ({
     if (filteredStudents.length > 0 && !filteredStudents.some((s) => s.id === selectedStudentId)) {
       setSelectedStudentId(filteredStudents[0].id);
     }
-  }, [activeClass, filteredStudents, selectedStudentId, isWali, activeUser]);
+  }, [selectedClass, filteredStudents, selectedStudentId, isWali, activeUser]);
 
   const effectiveSubjects = useMemo(
-    () => getStoredSubjectsForClass(activeClass),
-    [activeClass, subjects, finalGradeSyncTick]
+    () => getStoredSubjectsForClass(selectedClass),
+    [selectedClass, subjects, finalGradeSyncTick]
   );
+
+  // Load data Penilaian Sumatif per TP dari Firestore / cache lokal untuk seluruh mapel kelas terpilih
+  useEffect(() => {
+    let active = true;
+    if (effectiveSubjects.length === 0) {
+      setSumatifTpDocsBySubjectKey({});
+      return () => {
+        active = false;
+      };
+    }
+
+    const loadAllSumatifTp = async () => {
+      const entries = await Promise.all(
+        effectiveSubjects.map(async (sub) => {
+          const key = sub.code || sub.id;
+          let docData = await loadSumatifTpFromCloud(
+            activeYear,
+            selectedSemester,
+            selectedClass,
+            key,
+            profile.npsn
+          );
+          if (!docData && sub.code && sub.id && sub.code !== sub.id) {
+            docData = await loadSumatifTpFromCloud(
+              activeYear,
+              selectedSemester,
+              selectedClass,
+              sub.id,
+              profile.npsn
+            );
+          }
+          return { key, id: sub.id, code: sub.code, docData };
+        })
+      );
+      if (!active) return;
+      const nextMap: Record<string, SumatifTpDocPayload | null> = {};
+      entries.forEach((entry) => {
+        if (entry.key) nextMap[entry.key] = entry.docData;
+        if (entry.id) nextMap[entry.id] = entry.docData;
+        if (entry.code) nextMap[entry.code] = entry.docData;
+      });
+      setSumatifTpDocsBySubjectKey(nextMap);
+    };
+
+    void loadAllSumatifTp();
+    return () => {
+      active = false;
+    };
+  }, [activeYear, selectedSemester, selectedClass, profile.npsn, effectiveSubjects, finalGradeSyncTick]);
 
   const student = filteredStudents.find((s) => s.id === selectedStudentId) || filteredStudents[0];
-  const wali = useMemo(() => resolveWaliKelas(teachers, activeClass), [teachers, activeClass]);
+  const wali = useMemo(() => resolveWaliKelas(teachers, selectedClass), [teachers, selectedClass]);
   const kepsek = useMemo(() => resolveKepalaSekolah(teachers, profile), [teachers, profile]);
   const notesMap = useMemo(
-    () => getStoredReportNotesForTerm(activeYear, activeSemester),
-    [activeYear, activeSemester, finalGradeSyncTick]
+    () => getStoredReportNotesForTerm(activeYear, selectedSemester),
+    [activeYear, selectedSemester, finalGradeSyncTick]
   );
-
-  const selectedThreeDimensions = useMemo(() => {
-    return KOKURIKULER_EIGHT_DIMENSIONS.filter((d) =>
-      kokurikulerConfig.selectedDimensionIds.includes(d.id)
-    ).slice(0, 3);
-  }, [kokurikulerConfig.selectedDimensionIds]);
+  const kaldikDays = useMemo(() => getStoredKaldik(), [finalGradeSyncTick]);
 
   const getDefaultDecision = (kelas: string) => {
     if (kelas.startsWith('Kelas 6') || kelas.includes('6')) return 'Lulus ke Jenjang SMP';
@@ -413,7 +525,7 @@ export const ERaporTab: React.FC<Props> = ({
         ? 'Pendidikan Agama Konghucu dan Budi Pekerti'
         : 'Pendidikan Agama Islam dan Budi Pekerti';
 
-    const gradeNum = getGradeNumberFromClass(activeClass);
+    const gradeNum = getGradeNumberFromClass(selectedClass);
     const seniSubject = effectiveSubjects.find(
       (s) =>
         (s.code || '').toUpperCase().startsWith('SENI') ||
@@ -533,8 +645,8 @@ export const ERaporTab: React.FC<Props> = ({
       const adaptive = resolveAdaptiveCurriculumForStudent({
         student: targetStudent,
         subject: matched || { name: item.name, kktp: 75 },
-        className: activeClass,
-        semester: activeSemester,
+        className: selectedClass,
+        semester: selectedSemester,
         inklusiItems,
         inclusionKktpMap,
         academicYear: activeYear,
@@ -548,9 +660,9 @@ export const ERaporTab: React.FC<Props> = ({
         const eff = getEffectiveSubjectGrade(
           targetStudent.id,
           matched.id,
-          activeClass,
+          selectedClass,
           activeYear,
-          activeSemester,
+          selectedSemester,
           matched,
           item.cap
         );
@@ -582,7 +694,7 @@ export const ERaporTab: React.FC<Props> = ({
       const ekskulList: Array<{ id: string; nama: string; anggotaIds?: string[] }> = ekskulListRaw
         ? JSON.parse(ekskulListRaw)
         : [];
-      const store = getStoredPenilaianEkskul(activeYear, activeSemester);
+      const store = getStoredPenilaianEkskul(activeYear, selectedSemester);
       const results: Array<{ nama: string; predikat: string; keterangan: string }> = [];
 
       ekskulList.forEach((ek) => {
@@ -598,7 +710,7 @@ export const ERaporTab: React.FC<Props> = ({
               studentRating.keterangan ||
               `Menunjukkan keaktifan dan penguasaan teknik yang baik dalam kegiatan ${ek.nama}.`,
           });
-        } else if (isEnrolled && activeYear === '2026/2027' && isSemesterOneLabel(activeSemester)) {
+        } else if (isEnrolled && activeYear === '2026/2027' && isSemesterOneLabel(selectedSemester)) {
           results.push({
             nama: ek.nama,
             predikat: 'Baik',
@@ -617,23 +729,23 @@ export const ERaporTab: React.FC<Props> = ({
     const ekskulList = getStudentEkskulsFor(targetStudent);
     const notes = notesMap[targetStudent.id];
     const hasScores = subs.some((s) => s.score > 0);
-    const isInitialDefaultTerm = activeYear === '2026/2027' && isSemesterOneLabel(activeSemester);
+    const isInitialDefaultTerm = activeYear === '2026/2027' && isSemesterOneLabel(selectedSemester);
 
     const rawDecision =
       notes?.keputusanKenaikan ||
       (hasScores || isInitialDefaultTerm
-        ? getDefaultDecision(activeClass)
+        ? getDefaultDecision(selectedClass)
         : 'Menunggu pengisian penilaian semester ini');
     const keputusan = rawDecision.includes('VII') ? 'Lulus ke Jenjang SMP' : rawDecision;
 
-    const manualAbsenMap = getStoredManualAttendanceForTerm(activeClass, activeYear, activeSemester);
+    const manualAbsenMap = getStoredManualAttendanceForTerm(selectedClass, activeYear, selectedSemester);
     const manualItem = manualAbsenMap[targetStudent.id];
     const absenceStats = manualItem
       ? { S: Number(manualItem.sakit) || 0, I: Number(manualItem.izin) || 0, A: Number(manualItem.alpa) || 0 }
       : { S: 0, I: 0, A: 0 };
     if (!manualItem) {
       Object.values(attendanceRecords).forEach((rec) => {
-        if (rec.studentId === targetStudent.id && isDateInSemester(rec.date, activeYear, activeSemester)) {
+        if (rec.studentId === targetStudent.id && isDateInSemester(rec.date, activeYear, selectedSemester)) {
           if (rec.status === 'S') absenceStats.S += 1;
           else if (rec.status === 'I') absenceStats.I += 1;
           else if (rec.status === 'A') absenceStats.A += 1;
@@ -644,8 +756,8 @@ export const ERaporTab: React.FC<Props> = ({
     const adaptiveMeta = resolveAdaptiveCurriculumForStudent({
       student: targetStudent,
       subject: effectiveSubjects[0],
-      className: activeClass,
-      semester: activeSemester,
+      className: selectedClass,
+      semester: selectedSemester,
       inklusiItems,
       inclusionKktpMap,
       academicYear: activeYear,
@@ -706,9 +818,9 @@ export const ERaporTab: React.FC<Props> = ({
       targetStudentsToRender,
       filteredStudents,
       effectiveSubjects,
-      activeClass,
+      selectedClass,
       activeYear,
-      activeSemester,
+      selectedSemester,
       finalGradeSyncTick,
       inklusiItems,
       inclusionKktpMap,
@@ -717,8 +829,51 @@ export const ERaporTab: React.FC<Props> = ({
     ]
   );
 
+  const merdekaModels = useMemo(
+    () =>
+      targetStudentsToRender.map((st) =>
+        buildMerdekaRaporModel({
+          student: st,
+          idxInClass: filteredStudents.findIndex((x) => x.id === st.id),
+          profile,
+          teachers,
+          effectiveSubjects,
+          activeClass: selectedClass,
+          activeYear,
+          activeSemester: selectedSemester,
+          inklusiItems,
+          inclusionKktpMap,
+          kokurikulerConfig,
+          attendanceRecords,
+          sumatifTpDocsBySubjectKey,
+          kaldikDays,
+        })
+      ),
+    [
+      targetStudentsToRender,
+      filteredStudents,
+      profile,
+      teachers,
+      effectiveSubjects,
+      selectedClass,
+      activeYear,
+      selectedSemester,
+      inklusiItems,
+      inclusionKktpMap,
+      kokurikulerConfig,
+      attendanceRecords,
+      sumatifTpDocsBySubjectKey,
+      kaldikDays,
+      finalGradeSyncTick,
+      notesMap,
+    ]
+  );
+
   const primaryBundle = renderedBundles[0] || null;
-  const hasAnySubjectScores = primaryBundle
+  const primaryMerdekaModel = merdekaModels[0] || null;
+  const hasAnySubjectScores = primaryMerdekaModel
+    ? primaryMerdekaModel.hasAnyScore
+    : primaryBundle
     ? primaryBundle.subjectsWithGrades.some((s) => s.score > 0)
     : false;
   const defaultKktpAmbang = effectiveSubjects[0]?.kktp || 76;
@@ -730,9 +885,18 @@ export const ERaporTab: React.FC<Props> = ({
   });
 
   const effectivePrintDate = useMemo(() => {
+    const edited = editablePrintDate.trim();
+    if (edited) return edited;
     const custom = isSemester1 ? profile.raporTanggalSemester1 : profile.raporTanggalSemester2;
     return custom || profile.raporTanggal || formattedPrintDate;
-  }, [isSemester1, profile.raporTanggalSemester1, profile.raporTanggalSemester2, profile.raporTanggal, formattedPrintDate]);
+  }, [
+    editablePrintDate,
+    isSemester1,
+    profile.raporTanggalSemester1,
+    profile.raporTanggalSemester2,
+    profile.raporTanggal,
+    formattedPrintDate,
+  ]);
 
   const handleSaveTanggalRapor = () => {
     if (!onSaveProfile) {
@@ -746,6 +910,7 @@ export const ERaporTab: React.FC<Props> = ({
       raporTanggal: isSemester1 ? tempSem1Date.trim() : tempSem2Date.trim(),
     };
     onSaveProfile(updated);
+    setEditablePrintDate(isSemester1 ? tempSem1Date.trim() : tempSem2Date.trim());
     showToast('Pengaturan tanggal pembagian rapor berhasil disimpan.', 'success');
     setIsDateModalOpen(false);
   };
@@ -758,7 +923,7 @@ export const ERaporTab: React.FC<Props> = ({
           students: targetStudentsToRender,
           profile,
           kepsek,
-          activeClass,
+          activeClass: selectedClass,
           paperSize: chosenSize,
           customPrintDate: effectivePrintDate,
           watermarkMode,
@@ -773,8 +938,8 @@ export const ERaporTab: React.FC<Props> = ({
           bundles: renderedBundles,
           profile,
           activeYear,
-          activeSemester,
-          activeClass,
+          activeSemester: selectedSemester,
+          activeClass: selectedClass,
           kepsek,
           wali,
           teachers,
@@ -807,8 +972,8 @@ export const ERaporTab: React.FC<Props> = ({
           syncRaporSemesterToBukuInduk({
             student: st,
             academicYear: activeYear,
-            semester: activeSemester,
-            className: activeClass,
+            semester: selectedSemester,
+            className: selectedClass,
             subjects: effectiveSubjects,
             attendanceRecords,
             npsn: profile.npsn,
@@ -817,7 +982,7 @@ export const ERaporTab: React.FC<Props> = ({
       );
       const okCount = results.filter((r) => r.status === 'fulfilled' && r.value).length;
       showToast(
-        `${okCount} dari ${targetStudentsToRender.length} data rapor semester ${activeSemester} berhasil direkam ke Buku Induk Berkelanjutan.`,
+        `${okCount} dari ${targetStudentsToRender.length} data rapor semester ${selectedSemester} berhasil direkam ke Buku Induk Berkelanjutan.`,
         'success'
       );
     } catch (err: any) {
@@ -829,7 +994,7 @@ export const ERaporTab: React.FC<Props> = ({
 
   const dapodikPreviewRows = useMemo(
     () => buildDapodikPreviewRows(filteredStudents, getSubjectRowsForStudent),
-    [filteredStudents, effectiveSubjects, activeClass, activeYear, activeSemester, finalGradeSyncTick, inklusiItems]
+    [filteredStudents, effectiveSubjects, selectedClass, activeYear, selectedSemester, finalGradeSyncTick, inklusiItems]
   );
 
   const handleRunDapodikExport = async () => {
@@ -838,9 +1003,9 @@ export const ERaporTab: React.FC<Props> = ({
       const res = await exportDapodikFilledExcel({
         previewRows: dapodikPreviewRows,
         uploadedTemplateFile: dapodikTemplateFile,
-        activeClass,
+        activeClass: selectedClass,
         activeYear,
-        activeSemester,
+        activeSemester: selectedSemester,
       });
       showToast(
         `File Excel Dapodik (${res.fileName}) diunduh (${res.matchedRows} baris siswa diproses).`,
@@ -938,6 +1103,32 @@ export const ERaporTab: React.FC<Props> = ({
               </div>
             ) : (
               <>
+                <select
+                  aria-label="Pilih Rombel"
+                  value={selectedClass}
+                  onChange={(e) => {
+                    setSelectedClass(e.target.value);
+                    setPrintScope('single');
+                  }}
+                  className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-extrabold text-slate-800 dark:text-slate-100 cursor-pointer"
+                >
+                  {CLASSES_LIST.map((cls) => (
+                    <option key={cls} value={cls}>
+                      {cls}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  aria-label="Pilih Semester"
+                  value={selectedSemester}
+                  onChange={(e) => setSelectedSemester(e.target.value)}
+                  className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-extrabold text-slate-800 dark:text-slate-100 cursor-pointer"
+                >
+                  <option value="Semester 1">Semester 1 (Ganjil)</option>
+                  <option value="Semester 2">Semester 2 (Genap)</option>
+                </select>
+
                 <div className="flex items-center gap-2">
                   <UserCheck className="w-4 h-4 text-slate-500" />
                   <select
@@ -946,7 +1137,7 @@ export const ERaporTab: React.FC<Props> = ({
                       setSelectedStudentId(e.target.value);
                       setPrintScope('single');
                     }}
-                    className="px-3.5 py-2 rounded-xl border-2 border-emerald-500 bg-white dark:bg-slate-800 font-display font-extrabold text-xs text-slate-800 dark:text-white outline-none cursor-pointer"
+                    className="px-3.5 py-2 rounded-xl border-2 border-emerald-500 bg-white dark:bg-slate-800 font-display font-extrabold text-xs text-slate-800 dark:text-white outline-none cursor-pointer max-w-[230px]"
                   >
                     {filteredStudents.map((s) => (
                       <option key={s.id} value={s.id}>
@@ -966,7 +1157,7 @@ export const ERaporTab: React.FC<Props> = ({
                         : 'text-slate-600 dark:text-slate-300'
                     }`}
                   >
-                    1 Siswa
+                    1 Murid
                   </button>
                   <button
                     type="button"
@@ -978,7 +1169,7 @@ export const ERaporTab: React.FC<Props> = ({
                     }`}
                   >
                     <Users className="w-3 h-3" />
-                    <span>1 Rombel ({filteredStudents.length})</span>
+                    <span>Cetak Satu Kelas Sekaligus ({filteredStudents.length})</span>
                   </button>
                 </div>
               </>
@@ -1039,21 +1230,27 @@ export const ERaporTab: React.FC<Props> = ({
               )}
             </div>
 
-            {/* Tanggal Rapor Terpilih & Tombol Pengaturan Khusus Admin & Endi */}
-            <div className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700">
+            {/* Tanggal Rapor Editable Langsung + Modal Pengaturan */}
+            <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700">
               <Calendar className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-              <span>
-                Tgl Rapor: <strong className="text-slate-900 dark:text-white">{effectivePrintDate}</strong>
-              </span>
+              <span className="text-[11px] font-bold shrink-0">Tgl Rapor:</span>
+              <input
+                type="text"
+                value={editablePrintDate}
+                onChange={(e) => setEditablePrintDate(e.target.value)}
+                readOnly={isWali}
+                aria-label="Tanggal Cetak Rapor"
+                className="w-36 px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-bold text-[11px] outline-none"
+              />
               {canEditTanggalRapor && (
                 <button
                   type="button"
                   onClick={() => setIsDateModalOpen(true)}
-                  title="Ubah Tanggal Pembagian Rapor Semester 1 & 2 (Khusus Admin & Endi)"
-                  className="ml-1 px-2 py-0.5 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10px] flex items-center gap-1 transition cursor-pointer"
+                  title="Simpan Default Tanggal Rapor ke Profil Sekolah"
+                  className="px-2 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10px] flex items-center gap-1 transition cursor-pointer"
                 >
                   <Edit3 className="w-2.5 h-2.5" />
-                  <span>Ubah</span>
+                  <span>Default</span>
                 </button>
               )}
             </div>
@@ -1139,10 +1336,61 @@ export const ERaporTab: React.FC<Props> = ({
               className="bg-emerald-600 hover:bg-emerald-700 text-white font-display font-black px-4 py-2 rounded-xl text-xs shadow-md shadow-emerald-500/20 flex items-center gap-1.5 cursor-pointer transition"
             >
               <Printer className="w-4 h-4" />
-              <span>Cetak ({paperSize})</span>
+              <span>Cetak / Save PDF ({paperSize})</span>
             </button>
           </div>
         </div>
+
+        {/* OPSI MODE CETAK KHUSUS E-RAPOR MERDEKA (SUBMENU NILAI) */}
+        {submenu === 'nilai' && (
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+            <div className="text-xs font-bold text-slate-700 dark:text-slate-300">
+              Mode Tampilan &amp; Cetak Dokumen e-Rapor Merdeka ({selectedClass} &middot; {selectedSemester}):
+            </div>
+            <div
+              role="radiogroup"
+              aria-label="Opsi Mode Cetak Rapor Merdeka"
+              className="flex flex-wrap items-center gap-2"
+            >
+              {[
+                {
+                  id: 'ringkasan' as const,
+                  label: '📊 Cetak Ringkasan Saja',
+                  desc: 'Halaman 1: Ringkasan Rapor visual',
+                },
+                {
+                  id: 'rapor' as const,
+                  label: '📄 Cetak Rapor Saja',
+                  desc: 'Laporan Hasil Belajar (Bagian A–H)',
+                },
+                {
+                  id: 'keduanya' as const,
+                  label: '📑 Cetak Keduanya (Ringkasan + Rapor)',
+                  desc: 'Ringkasan Hal. 1 + Laporan Bagian A–H',
+                },
+              ].map((opt) => {
+                const isSelected = printMode === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={isSelected}
+                    title={opt.desc}
+                    onClick={() => setPrintMode(opt.id)}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-display font-black border transition cursor-pointer ${
+                      isSelected
+                        ? 'bg-slate-900 text-white border-slate-900 shadow-sm'
+                        : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Collapsible Simulator Interval KKTP */}
@@ -1153,8 +1401,8 @@ export const ERaporTab: React.FC<Props> = ({
             initialAmbang={primaryBundle?.kktpAmbangEffective ?? defaultKktpAmbang}
             subjectLabel={
               primaryBundle?.isInklusi
-                ? `Inklusi (${primaryBundle.jenisInklusi.split('(')[0].trim()}) • ${activeClass}`
-                : `${activeClass} • ${effectiveSubjects[0]?.name || 'Umum'}`
+                ? `Inklusi (${primaryBundle.jenisInklusi.split('(')[0].trim()}) • ${selectedClass}`
+                : `${selectedClass} • ${effectiveSubjects[0]?.name || 'Umum'}`
             }
             readOnly={true}
             compact={true}
@@ -1167,7 +1415,7 @@ export const ERaporTab: React.FC<Props> = ({
           <Info className="w-5 h-5 text-amber-600 shrink-0" />
           <div>
             <span className="font-black block">
-              Belum Ada Nilai Mata Pelajaran untuk {activeSemester} ({activeYear})
+              Belum Ada Nilai Mata Pelajaran untuk {selectedSemester} ({activeYear}) — {selectedClass}
             </span>
             <span className="text-[11px] text-amber-800">
               Nilai akhir, ekskul, catatan wali kelas, dan ketidakhadiran ditampilkan kosong/nol sampai guru menginput data pada semester ini.
@@ -1487,427 +1735,65 @@ export const ERaporTab: React.FC<Props> = ({
           profile={profile}
           students={students}
           teachers={teachers}
-          activeClass={activeClass}
+          activeClass={selectedClass}
           activeYear={activeYear}
-          activeSemester={activeSemester}
+          activeSemester={selectedSemester}
           showToast={showToast}
         />
       )}
 
-      {/* SUBMENU 2: RAPOR NILAI & CAPAIAN MERDEKA (2 HALAMAN SESUAI FORMAT PDF UNDUHAN) */}
+      {/* SUBMENU 2: RAPOR NILAI & CAPAIAN MERDEKA (RINGKASAN VISUAL + LAPORAN HASIL BELAJAR A–H) */}
       {submenu === 'nilai' && (
-        <div id="rapor-print-area" className="rapor-print-area space-y-8 bg-slate-200/60 dark:bg-slate-800/40 p-3 sm:p-6 lg:p-8 rounded-3xl print:p-0 print:bg-transparent print:rounded-none">
-          {renderedBundles.map((bundle, bIdx) => {
-            const bundleWali = resolveWaliKelas(teachers, bundle.student.kelas || activeClass);
-            const bundleWaliNama = (bundleWali?.nama || '').trim();
-            const bundleWaliNip = bundleWali
-              ? formatSignatureNipLabel(bundleWali.statusPegawai, bundleWali.nip)
-              : '';
-            const bundleKktpLegend = computeKktpIntervals(
-              bundle.kktpAmbangEffective ?? defaultKktpAmbang
-            );
-            const customInclusionMapelList = bundle.isInklusi
-              ? bundle.subjectsWithGrades.filter(
-                  (sub) =>
-                    typeof sub.ambangKktp === 'number' &&
-                    sub.ambangKktp !== bundleKktpLegend.ambang
-                )
-              : [];
-            return (
-            <div key={bundle.student.id} className="space-y-6 print:space-y-0">
-              {printScope === 'rombel' && (
-                <div className="no-print text-center text-xs font-black text-slate-600 dark:text-slate-300 uppercase">
-                  — Rapor Siswa {bIdx + 1}: {bundle.student.nama} ({bundle.student.kelas}) —
-                </div>
-              )}
+        <div
+          id="rapor-print-area"
+          className="rapor-print-area space-y-8 bg-slate-200/60 dark:bg-slate-800/40 p-3 sm:p-6 lg:p-8 rounded-3xl print:p-0 print:bg-transparent print:rounded-none"
+        >
+          {merdekaModels.map((model, mIdx) => {
+            const showRingkasan = printMode === 'ringkasan' || printMode === 'keduanya';
+            const showRapor = printMode === 'rapor' || printMode === 'keduanya';
+            const laporanPageCount = showRapor
+              ? getMerdekaLaporanPageCount(model, withKop, paperSize)
+              : 0;
+            const totalPagesForStudent =
+              (showRingkasan ? 1 : 0) + laporanPageCount;
+            const isLastStudentInBatch = mIdx === merdekaModels.length - 1;
 
-              {/* HALAMAN 1: KOP RESMI, IDENTITAS, NILAI & CAPAIAN KOMPETENSI, INTERVAL KKTP */}
-              <RaporPaperSheet
-                paperSize={paperSize}
-                watermarkMode={watermarkMode}
-                watermarkUrl={effectiveWatermarkUrl}
-                pageBreakAfter={true}
-              >
-                {/* KOP RESMI SEKOLAH */}
-                {withKop && (
-                  <div className="flex items-center justify-between border-b-4 border-slate-900 pb-3 mb-4">
-                    <img
-                      src={profile.logoKemendikbudUrl}
-                      alt="Logo Kemendikbud"
-                      className="w-16 h-16 object-contain shrink-0"
-                    />
-                    <div className="text-center px-2 flex-1">
-                      <div className="text-[11px] font-bold uppercase tracking-widest text-slate-700">
-                        PEMERINTAH PROVINSI DKI JAKARTA
-                      </div>
-                      <div className="text-[11px] font-extrabold uppercase text-slate-700">
-                        DINAS PENDIDIKAN DASAR &amp; MENENGAH
-                      </div>
-                      <h1 className="text-xl sm:text-2xl font-display font-black tracking-tight text-slate-900 uppercase">
-                        {profile.name || SCHOOL_IDENTITY_DEFAULTS.namaSekolah}
-                      </h1>
-                      <p className="text-[10px] text-slate-600 font-medium">
-                        NPSN: {profile.npsn || '20100673'} • {profile.alamat || SCHOOL_IDENTITY_DEFAULTS.alamatSekolah}
-                      </p>
-                      <p className="text-[10px] text-slate-600 font-medium">
-                        {profile.kecamatan}, {profile.kota}, {profile.provinsi}
-                      </p>
-                    </div>
-                    <img
-                      src={profile.logoSekolahUrl}
-                      alt="Logo Sekolah"
-                      className="w-16 h-16 object-contain shrink-0"
-                    />
+            return (
+              <div key={model.student.id} className="space-y-6 print:space-y-0">
+                {printScope === 'rombel' && (
+                  <div className="no-print text-center text-xs font-black text-slate-600 dark:text-slate-300 uppercase">
+                    &mdash; Rapor Murid {mIdx + 1}: {model.student.nama} ({model.student.kelas}) &mdash;
                   </div>
                 )}
 
-                {/* Rapor Header Title */}
-                <div className="text-center mb-3">
-                  <h2 className="font-display font-black text-base uppercase tracking-wider text-slate-900">
-                    LAPORAN HASIL BELAJAR (E-RAPOR)
-                  </h2>
-                  <span className="text-[11px] font-bold text-slate-600 uppercase">
-                    KURIKULUM MERDEKA • {activeSemester} • TAHUN PELAJARAN {activeYear}
-                  </span>
-                </div>
+                {showRingkasan && (
+                  <MerdekaRingkasanPage
+                    model={model}
+                    profile={profile}
+                    paperSize={paperSize}
+                    watermarkMode={watermarkMode}
+                    watermarkUrl={effectiveWatermarkUrl}
+                    pageNumber={1}
+                    totalPages={totalPagesForStudent}
+                    pageBreakAfter={showRapor || !isLastStudentInBatch}
+                  />
+                )}
 
-                {/* Identity Grid */}
-                <div className="grid grid-cols-2 gap-x-6 gap-y-1 text-xs border border-slate-900 p-2.5 rounded-lg mb-3 bg-slate-50/50 print-avoid-break">
-                  <div className="flex">
-                    <span className="w-32 font-bold text-slate-700 shrink-0">Nama Peserta Didik</span>
-                    <span className="mr-2 font-bold">:</span>
-                    <span className="font-bold text-slate-900 uppercase">{bundle.student.nama}</span>
-                  </div>
-                  <div className="flex">
-                    <span className="w-28 font-bold text-slate-700 shrink-0">Kelas / Rombel</span>
-                    <span className="mr-2 font-bold">:</span>
-                    <span className="font-bold text-slate-900">{bundle.student.kelas}</span>
-                  </div>
-                  <div className="flex">
-                    <span className="w-32 font-bold text-slate-700 shrink-0">NIS / NISN</span>
-                    <span className="mr-2 font-bold">:</span>
-                    <span className="font-mono font-bold text-slate-900">
-                      {bundle.student.nis || bundle.student.nipd || bundle.student.barcodeId || '-'} / {bundle.student.nisn || '-'}
-                    </span>
-                  </div>
-                  <div className="flex">
-                    <span className="w-28 font-bold text-slate-700 shrink-0">Fase</span>
-                    <span className="mr-2 font-bold">:</span>
-                    <span className="font-bold text-slate-900">
-                      {bundle.student.kelas.includes('1') || bundle.student.kelas.includes('2')
-                        ? 'Fase A'
-                        : bundle.student.kelas.includes('3') || bundle.student.kelas.includes('4')
-                        ? 'Fase B'
-                        : 'Fase C'}
-                      {bundle.isInklusi ? ` • Inklusi (${bundle.jenisInklusi.split('(')[0].trim()})` : ''}
-                    </span>
-                  </div>
-                  <div className="flex">
-                    <span className="w-32 font-bold text-slate-700 shrink-0">Agama</span>
-                    <span className="mr-2 font-bold">:</span>
-                    <span className="font-bold text-slate-900">{bundle.student.agama}</span>
-                  </div>
-                  <div className="flex">
-                    <span className="w-28 font-bold text-slate-700 shrink-0">Sekolah</span>
-                    <span className="mr-2 font-bold">:</span>
-                    <span className="font-bold text-slate-900">
-                      {profile.name || 'SDN Rawa Badak Utara 21'}
-                    </span>
-                  </div>
-                </div>
-
-                {/* Table Capaian Kompetensi */}
-                <div className="mb-2.5">
-                  <table className="w-full text-left border-collapse border border-slate-900 text-xs">
-                    <thead>
-                      <tr className="bg-slate-200/85 text-slate-900 font-black border-b border-slate-900 text-center">
-                        <th className="p-2 border-r border-slate-900 w-8">No</th>
-                        <th className="p-2 border-r border-slate-900 w-44">Muatan Pembelajaran</th>
-                        <th className="p-2 border-r border-slate-900 w-16">Nilai Akhir</th>
-                        <th className="p-2">Capaian Kompetensi</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-900">
-                      {bundle.subjectsWithGrades.map((sub, idx) => (
-                        <tr key={idx} className="border-b border-slate-900 print-avoid-break">
-                          <td className="p-2 border-r border-slate-900 text-center font-bold">{idx + 1}</td>
-                          <td className="p-2 border-r border-slate-900 font-bold leading-tight">
-                            <div>{sub.name}</div>
-                            {sub.isAdaptiveInklusi && (
-                              <div className="mt-0.5 text-[9px] font-bold text-teal-800">
-                                {sub.hasAdaptiveCpTp ? 'TP Adaptif PDBK' : 'Program Inklusi'} (KKTP {sub.ambangKktp}
-                                {sub.score > 0
-                                  ? ` • ${classifyKktpScore(sub.score, sub.ambangKktp || DEFAULT_INKLUSI_KKTP).bracket.code}`
-                                  : ''}
-                                )
-                              </div>
-                            )}
-                          </td>
-                          <td className="p-2 border-r border-slate-900 text-center font-mono font-black text-sm">
-                            {sub.score > 0 ? sub.score : '-'}
-                          </td>
-                          <td className="p-2 text-[11px] leading-relaxed text-slate-800">{sub.cap}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-
-                {/* Strip Referensi Interval KKTP (PI, C, B, SB) */}
-                <div
-                  className={`border rounded-md px-2.5 py-1.5 mb-2.5 text-[9.5px] space-y-1 print-avoid-break ${
-                    bundle.isInklusi
-                      ? 'border-teal-500/70 bg-teal-50/60'
-                      : 'border-slate-400 bg-slate-50/70'
-                  }`}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className={`font-bold ${bundle.isInklusi ? 'text-teal-900' : 'text-slate-700'}`}>
-                      {bundle.isInklusi
-                        ? `Acuan Interval KKTP Inklusi (Ambang ${bundleKktpLegend.ambang}, i=${bundleKktpLegend.intervalLabel}):`
-                        : `Acuan Interval KKTP (Ambang ${bundleKktpLegend.ambang}, i=${bundleKktpLegend.intervalLabel}):`}
-                    </span>
-                    <div className="flex flex-wrap gap-2 font-mono font-bold text-slate-800">
-                      {bundleKktpLegend.brackets.map((br) => (
-                        <span key={br.code}>
-                          {br.code}: {br.min}–{br.max} ({br.isTuntas ? 'Tuntas' : 'Perlu Intervensi'})
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                  {customInclusionMapelList.length > 0 && (
-                    <div className="text-[8.5px] font-semibold text-teal-900 border-t border-teal-200/70 pt-0.5">
-                      KKTP Khusus Mapel:{' '}
-                      {customInclusionMapelList
-                        .map((s) => `${s.name.split(':')[0].split('(')[0].trim()} (${s.ambangKktp})`)
-                        .join(', ')}
-                    </div>
-                  )}
-                </div>
-
-                <div className="mt-auto pt-2 border-t border-slate-300 text-[10px] text-slate-700 font-mono flex items-center justify-between">
-                  <span>
-                    {bundle.student.kelas} | {(bundle.student.nama || '').toUpperCase()} |{' '}
-                    {bundle.student.nis || bundle.student.nipd || '-'} / {bundle.student.nisn || '-'}
-                  </span>
-                  <span className="font-bold">Halaman : 1</span>
-                </div>
-              </RaporPaperSheet>
-
-              {/* HALAMAN 2: KOKURIKULER, EKSKUL & KEHADIRAN, CATATAN WALI, TANDA TANGAN 2 TINGKAT */}
-              <RaporPaperSheet
-                paperSize={paperSize}
-                watermarkMode={watermarkMode}
-                watermarkUrl={effectiveWatermarkUrl}
-                pageBreakAfter={bIdx < renderedBundles.length - 1}
-              >
-                {/* Header Lanjutan (Sesuai PDF Halaman 2) */}
-                <div className="border border-slate-400 rounded-md px-3 py-2 mb-3.5 bg-slate-50/80">
-                  <div className="text-[11px] font-display font-black uppercase text-slate-900">
-                    LAPORAN HASIL BELAJAR • {(bundle.student.nama || '-').toUpperCase()}
-                  </div>
-                  <div className="text-[10px] text-slate-600 font-medium">
-                    NIS / NISN: {bundle.student.nis || bundle.student.nipd || bundle.student.barcodeId || '-'} / {bundle.student.nisn || '-'} &nbsp;|&nbsp; {bundle.student.kelas} &nbsp;|&nbsp; {activeSemester} ({activeYear})
-                  </div>
-                </div>
-
-                {/* HASIL KOKURIKULER — MAKSIMAL 3 DIMENSI PROFIL LULUSAN */}
-                {(() => {
-                  const overallKoku = computeOverallKokurikulerPredikat(
-                    bundle.student.id,
-                    selectedThreeDimensions.map((d) => d.id),
-                    kokurikulerConfig.ratings
-                  );
-                  return (
-                    <div className="border border-slate-900 rounded-lg p-2.5 mb-3 text-xs bg-slate-50/30 print-avoid-break">
-                      <div className="flex items-center justify-between gap-3 font-black text-slate-900 uppercase text-[11px] mb-1.5 pb-1 border-b border-slate-900">
-                        <span>
-                          Hasil Kokurikuler ({selectedThreeDimensions.length} Dimensi Profil Lulusan)
-                        </span>
-                        <span className="text-[10px] font-bold text-slate-600 normal-case text-right">
-                          Tema: {kokurikulerConfig.temaProyek}
-                        </span>
-                      </div>
-
-                      <div className="space-y-1.5 text-xs">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="font-bold text-slate-900">
-                            Nama Projek: &quot;{kokurikulerConfig.namaProyek}&quot;
-                          </div>
-                          <span className="px-2 py-0.5 rounded bg-emerald-100 border border-emerald-400 text-emerald-900 font-black text-[10px]">
-                            Predikat: {overallKoku.label} ({overallKoku.code})
-                          </span>
-                        </div>
-                        <p className="text-[10.5px] text-slate-700 leading-relaxed italic">
-                          &quot;
-                          {kokurikulerConfig.studentNotes[bundle.student.id] ||
-                            kokurikulerConfig.deskripsiProyek}
-                          &quot;
-                        </p>
-
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1 text-[10px]">
-                          {selectedThreeDimensions.map((dim, dIdx) => {
-                            const code =
-                              kokurikulerConfig.ratings[`${bundle.student.id}_${dim.id}`] || 'BSH';
-                            return (
-                              <div key={dim.id} className="p-2 bg-white/80 border border-slate-400 rounded text-center">
-                                <div className="text-[9.5px] text-slate-600 font-bold leading-tight">
-                                  {dIdx + 1}. {dim.shortName}
-                                </div>
-                                <div className="font-black text-emerald-900 text-[10px] mt-0.5">
-                                  {getPredikatLabel(code)} ({code})
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })()}
-
-                {/* Ekstrakurikuler & Kehadiran */}
-                <div className="grid grid-cols-2 gap-3 mb-3 text-xs print-avoid-break">
-                  <div className="border border-slate-900 rounded-lg p-2 bg-slate-50/30">
-                    <div className="font-black text-slate-900 uppercase text-[11px] mb-1.5 pb-1 border-b border-slate-900">
-                      Kegiatan Ekstrakurikuler
-                    </div>
-                    <table className="w-full text-left text-[10.5px]">
-                      <thead>
-                        <tr className="border-b border-slate-300 font-bold text-slate-800">
-                          <th className="pb-1 w-2/5">Kegiatan</th>
-                          <th className="pb-1 text-center w-1/5">Predikat</th>
-                          <th className="pb-1 w-2/5">Keterangan</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-200">
-                        {bundle.ekskulList.length === 0 ? (
-                          <tr>
-                            <td colSpan={3} className="py-3 text-center text-slate-500 italic text-[10px]">
-                              Belum ada penilaian ekstrakurikuler pada {activeSemester}.
-                            </td>
-                          </tr>
-                        ) : (
-                          bundle.ekskulList.map((ek, i) => (
-                            <tr key={i}>
-                              <td className="py-1 font-semibold text-slate-900">{ek.nama}</td>
-                              <td className="py-1 text-center font-black text-emerald-800">{ek.predikat}</td>
-                              <td className="py-1 text-[9.5px] text-slate-600 leading-tight">{ek.keterangan}</td>
-                            </tr>
-                          ))
-                        )}
-                      </tbody>
-                    </table>
-                  </div>
-
-                  <div className="border border-slate-900 rounded-lg p-2 bg-slate-50/30">
-                    <div className="font-black text-slate-900 uppercase text-[11px] mb-1.5 pb-1 border-b border-slate-900">
-                      Ketidakhadiran ({activeSemester})
-                    </div>
-                    <div className="space-y-1 text-xs">
-                      <div className="flex justify-between">
-                        <span>Sakit (S)</span>
-                        <span className="font-bold">{bundle.absenceStats.S} Hari</span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span>Izin (I)</span>
-                        <span className="font-bold">{bundle.absenceStats.I} Hari</span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span>Tanpa Keterangan (A)</span>
-                        <span className="font-bold">{bundle.absenceStats.A} Hari</span>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Catatan Wali Kelas (Semester 1 tanpa Keputusan; Semester 2 dengan Keputusan) */}
-                <div className="border border-slate-900 rounded-lg p-2.5 mb-4 text-xs bg-slate-50/30 print-avoid-break">
-                  <span className="font-black text-slate-900 uppercase text-[11px] block mb-1">
-                    Catatan Wali Kelas:
-                  </span>
-                  <p className="italic text-slate-800 text-[11px] leading-relaxed">
-                    &quot;{bundle.catatanWali}&quot;
-                  </p>
-                  {!isSemesterOneLabel(activeSemester) && (
-                    <div className="mt-2 pt-1 border-t border-slate-300 font-bold text-slate-900 text-xs">
-                      Keputusan: <span className="font-black text-emerald-900">{bundle.keputusan}</span>
-                    </div>
-                  )}
-                </div>
-
-                {/* Signatures — 2 Tingkat (Tingkat Atas: Orang Tua & Wali Kelas; Tingkat Bawah Terpusat: Kepala Sekolah) */}
-                <div className="pt-2 print-avoid-break">
-                  {/* Tingkat Atas: 2 Kolom Sejajar Kiri (Orang Tua/Wali) & Kanan (Wali Kelas) */}
-                  <div className="grid grid-cols-2 gap-8 text-center text-xs items-start">
-                    <div className="flex flex-col items-center">
-                      <div className="text-[10pt] leading-tight text-slate-800">Mengetahui,</div>
-                      <div className="text-[10pt] leading-tight text-slate-800">Orang Tua/Wali,</div>
-                      <div style={{ height: paperSize === 'F4' ? '24mm' : '20mm' }} />
-                      <div className="min-h-[18px] flex items-end justify-center mb-1">
-                        <span className="block w-44 border-b-[1.5px] border-slate-900" />
-                      </div>
-                      <p className="text-[9.5pt] text-slate-600 leading-tight min-h-[15px]">
-                        (Nama Terang Orang Tua/Wali)
-                      </p>
-                    </div>
-
-                    <div className="flex flex-col items-center">
-                      <div className="text-[10pt] leading-tight text-slate-800">
-                        Jakarta, {effectivePrintDate}
-                      </div>
-                      <div className="text-[10pt] leading-tight text-slate-800">
-                        {formatWaliKelasLabel(bundle.student.kelas || activeClass)},
-                      </div>
-                      <div style={{ height: paperSize === 'F4' ? '24mm' : '20mm' }} />
-                      <div className="min-h-[18px] flex items-end justify-center mb-1">
-                        {bundleWaliNama ? (
-                          <span className="inline-block font-normal text-[10pt] leading-tight text-slate-900 border-b-[1.5px] border-slate-900 pb-[1px]">
-                            {bundleWaliNama}
-                          </span>
-                        ) : (
-                          <span className="block w-44 border-b-[1.5px] border-slate-900" />
-                        )}
-                      </div>
-                      <p className="text-[9.5pt] text-slate-600 leading-tight min-h-[15px]">
-                        {bundleWaliNip || '\u00A0'}
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* Tingkat Bawah Terpusat: Kepala Sekolah */}
-                  <div
-                    className="text-xs"
-                    style={{
-                      margin: '0 auto',
-                      textAlign: 'left',
-                      width: 'fit-content',
-                      marginTop: paperSize === 'F4' ? '20mm' : '15mm',
-                    }}
-                  >
-                    <div className="text-[10pt] leading-tight text-slate-800">Mengetahui,</div>
-                    <div className="text-[10pt] leading-tight text-slate-800">Kepala Sekolah,</div>
-                    <div style={{ height: paperSize === 'F4' ? '24mm' : '20mm' }} />
-                    <div className="mb-1">
-                      <span className="inline-block font-normal text-[10pt] leading-tight text-slate-900 border-b-[1.5px] border-slate-900 pb-[1px]">
-                        {kepsek.nama || 'Darti Isyanti, M.Pd'}
-                      </span>
-                    </div>
-                    <div className="text-[9.5pt] text-slate-600 leading-tight font-normal">
-                      {formatNipLabel(kepsek.status || 'PNS', kepsek.nip || '197710102017082001')}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="mt-auto pt-2 border-t border-slate-300 text-[10px] text-slate-700 font-mono flex items-center justify-between">
-                  <span>
-                    {bundle.student.kelas} | {(bundle.student.nama || '').toUpperCase()} |{' '}
-                    {bundle.student.nis || bundle.student.nipd || '-'} / {bundle.student.nisn || '-'}
-                  </span>
-                  <span className="font-bold">Halaman : 2</span>
-                </div>
-              </RaporPaperSheet>
-            </div>
+                {showRapor && (
+                  <MerdekaLaporanHasilPage
+                    model={model}
+                    profile={profile}
+                    paperSize={paperSize}
+                    watermarkMode={watermarkMode}
+                    watermarkUrl={effectiveWatermarkUrl}
+                    withKop={withKop}
+                    effectivePrintDate={effectivePrintDate}
+                    startPageNumber={showRingkasan ? 2 : 1}
+                    totalPages={totalPagesForStudent}
+                    isLastStudentInBatch={isLastStudentInBatch}
+                  />
+                )}
+              </div>
             );
           })}
         </div>
@@ -1921,7 +1807,7 @@ export const ERaporTab: React.FC<Props> = ({
               <div>
                 <h3 className="font-display font-black text-base text-slate-900 dark:text-white flex items-center gap-2">
                   <FileSpreadsheet className="w-5 h-5 text-teal-600" />
-                  <span>Ekspor &amp; Isi Otomatis Blanko e-Rapor Dapodik ({activeClass})</span>
+                  <span>Ekspor &amp; Isi Otomatis Blanko e-Rapor Dapodik ({selectedClass})</span>
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                   Nilai dibulatkan ke bilangan bulat 0–100 dan diselaraskan dengan NISN serta Agama peserta didik. Unggah template kosong Dapodik (opsional) atau langsung unduh rekap siap impor.
@@ -2129,7 +2015,7 @@ export const ERaporTab: React.FC<Props> = ({
               </div>
 
               <div className="pt-1 flex items-center justify-between text-[11px] text-slate-500">
-                <span>Semester aktif saat ini: <strong>{activeSemester}</strong></span>
+                <span>Semester aktif saat ini: <strong>{selectedSemester}</strong></span>
                 <button
                   type="button"
                   onClick={() => {

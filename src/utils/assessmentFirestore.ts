@@ -1,21 +1,31 @@
 import {
+  collection,
   doc,
   getDoc,
-  setDoc,
+  getDocs,
+  limit,
   onSnapshot,
+  query,
   serverTimestamp,
+  setDoc,
+  where,
 } from 'firebase/firestore';
 import { AssessmentData } from '../types';
 import {
   db,
+  enqueueOutboxWrite,
+  formatFirebaseTechnicalError,
   guardReadOnlyFirestore,
   isCurrentSessionReadOnly,
   isFirestoreQuotaPaused,
+  isPermissionDeniedError,
   isQuotaExhaustedError,
   markFirestoreQuotaPaused,
-  tenantDoc,
+  notifyCloudSyncState,
   resolveTenantNpsn,
-  enqueueOutboxWrite,
+  sanitizeForFirestore,
+  tenantDoc,
+  withFirestoreWriteTimeout,
 } from './firebase';
 import {
   getStoredAssessments,
@@ -27,13 +37,13 @@ import {
 } from './storage';
 import {
   getImmutableAssessmentsBundleId,
+  makeSafeDocKey,
   sanitizeBundleSegment,
-  stripUndefinedDeep,
 } from './immutableStorage';
 
 export const ASSESSMENTS_COLLECTION = 'assessments';
 const PENDING_ASSESSMENTS_KEY = 'sekolahku_pending_assessments_v1';
-const ASSESSMENT_WRITE_TIMEOUT_MS = 5000;
+const ASSESSMENT_WRITE_TIMEOUT_MS = 8000;
 
 interface PendingAssessmentEntry {
   assessKey: string;
@@ -70,11 +80,29 @@ function makeSubjectEntryKey(academicYear: string, subjectId: string): string {
   return `${sanitizeBundleSegment(academicYear)}__${sanitizeBundleSegment(subjectId)}`;
 }
 
+/**
+ * Menghasilkan kunci dokumen terpisah per `[tahun_ajaran]_[semester]_[kelas]_[mapel]`.
+ */
+export function getAssessmentSubjectDocId(
+  academicYear: string,
+  semester: string,
+  className: string,
+  subjectId: string
+): string {
+  return makeSafeDocKey(`${academicYear}_${semester}_${className}_${subjectId}`, 180);
+}
+
 export function makeAssessmentDocId(assessKey: string): string {
-  return String(assessKey || '')
-    .trim()
-    .replace(/\//g, '_')
-    .replace(/[^a-zA-Z0-9._-]/g, '_');
+  const parsed = parseAssessmentKey(assessKey);
+  if (parsed) {
+    return getAssessmentSubjectDocId(
+      parsed.academicYear,
+      parsed.semester,
+      parsed.className,
+      parsed.subjectId
+    );
+  }
+  return makeSafeDocKey(String(assessKey || 'assessment'), 180);
 }
 
 async function withAssessmentTimeout<T>(
@@ -145,24 +173,41 @@ export function mergeAssessmentData(
       ...incGrade,
       sumatif: { ...(prevGrade.sumatif || {}), ...(incGrade.sumatif || {}) },
       remedial: { ...(prevGrade.remedial || {}), ...(incGrade.remedial || {}) },
-      asts:
-        incGrade.asts !== undefined ? incGrade.asts : prevGrade.asts || 0,
-      asas:
-        incGrade.asas !== undefined ? incGrade.asas : prevGrade.asas || 0,
+      asts: incGrade.asts !== undefined && incGrade.asts !== null ? incGrade.asts : prevGrade.asts || 0,
+      asas: incGrade.asas !== undefined && incGrade.asas !== null ? incGrade.asas : prevGrade.asas || 0,
     };
   });
   return merged;
 }
 
-export async function saveAssessmentToFirestore(
+function createAssessmentTechnicalError(err: unknown): Error & { code?: string } {
+  const tech = formatFirebaseTechnicalError(err);
+  const e = new Error(tech.display) as Error & { code?: string };
+  e.code = tech.code;
+  return e;
+}
+
+/**
+ * Menyimpan nilai asesmen langsung ke dokumen terpisah Firestore
+ * `schools/{npsn}/assessments/[tahun_ajaran]_[semester]_[kelas]_[mapel]`
+ * dan MELEMPAR error teknis asli (`[err.code] err.message`) bila penulisan gagal.
+ */
+export async function saveAssessmentToFirestoreStrict(
   assessKey: string,
   data: AssessmentData,
   updatedBy: string = 'guru'
-): Promise<boolean> {
-  if (!assessKey || isCurrentSessionReadOnly()) return false;
+): Promise<void> {
+  if (!assessKey) return;
+  if (isCurrentSessionReadOnly()) {
+    throw createAssessmentTechnicalError({
+      code: 'read-only-session',
+      message: 'Sesi aktif adalah mode Lihat Saja.',
+    });
+  }
   guardReadOnlyFirestore('Simpan Nilai Asesmen');
+
   const nowIso = new Date().toISOString();
-  const cleanData = stripUndefinedDeep(data);
+  const cleanData = sanitizeForFirestore(data || {});
   const entry: PendingAssessmentEntry = {
     assessKey,
     data: cleanData,
@@ -173,118 +218,92 @@ export async function saveAssessmentToFirestore(
 
   const npsn = resolveTenantNpsn();
   const parsed = parseAssessmentKey(assessKey);
+  const docId = makeAssessmentDocId(assessKey);
+  const currentCount = getAssessmentCount(assessKey);
 
-  if (parsed) {
-    const bundleId = getImmutableAssessmentsBundleId(parsed.className, parsed.semester);
-    const subEntryKey = makeSubjectEntryKey(parsed.academicYear, parsed.subjectId);
-    const currentCount = getAssessmentCount(assessKey);
-    const bundlePayload = stripUndefinedDeep({
-      bundleId,
-      npsn,
-      className: parsed.className,
-      semester: parsed.semester,
-      subjects: {
-        [subEntryKey]: {
-          assessKey,
+  const outboxPayload = sanitizeForFirestore({
+    id: docId,
+    npsn,
+    assessKey,
+    ...(parsed
+      ? {
           academicYear: parsed.academicYear,
           semester: parsed.semester,
           className: parsed.className,
           subjectId: parsed.subjectId,
-          data: cleanData,
-          updatedAt: nowIso,
-          updatedBy,
-        },
-      },
-      counts: {
-        [subEntryKey]: {
-          assessKey,
-          count: currentCount,
-          updatedAt: nowIso,
-        },
-      },
-      updatedAt: Date.now(),
-    });
-
-    if (isFirestoreQuotaPaused()) {
-      enqueueOutboxWrite(['schools', npsn, 'bundled', bundleId], 'set', bundlePayload, true);
-      return false;
-    }
-
-    const ok = await withAssessmentTimeout(
-      setDoc(
-        doc(db, 'schools', npsn, 'bundled', bundleId),
-        {
-          ...bundlePayload,
-          serverTime: serverTimestamp(),
-        },
-        { merge: true }
-      )
-        .then(() => true)
-        .catch((err) => {
-          if (isQuotaExhaustedError(err)) {
-            markFirestoreQuotaPaused(err);
-          } else {
-            console.warn('Simpan nilai asesmen ke bundled Firestore warning:', err);
-          }
-          return false;
-        }),
-      ASSESSMENT_WRITE_TIMEOUT_MS,
-      false
-    );
-
-    if (ok) {
-      removePendingAssessment(assessKey);
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new Event('sekolahku-cloud-sync-updated'));
-      }
-    } else {
-      enqueueOutboxWrite(['schools', npsn, 'bundled', bundleId], 'set', bundlePayload, true);
-    }
-    return ok;
-  }
-
-  // Fallback jika key tidak mengikuti format standar kelas/semester
-  const docId = makeAssessmentDocId(assessKey);
-  const payload = {
-    assessKey,
+        }
+      : {}),
+    count: currentCount,
     data: cleanData,
     updatedAt: nowIso,
     updatedBy,
-  };
+  });
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    enqueueOutboxWrite(['schools', npsn, ASSESSMENTS_COLLECTION, docId], 'set', outboxPayload, true);
+    notifyCloudSyncState('offline');
+    throw createAssessmentTechnicalError({
+      code: 'offline',
+      message: 'Perangkat sedang offline. Nilai asesmen gagal dikirim ke Cloud dan disimpan ke antrean.',
+    });
+  }
 
   if (isFirestoreQuotaPaused()) {
-    enqueueOutboxWrite(['schools', npsn, ASSESSMENTS_COLLECTION, docId], 'set', payload, true);
+    enqueueOutboxWrite(['schools', npsn, ASSESSMENTS_COLLECTION, docId], 'set', outboxPayload, true);
+    notifyCloudSyncState('offline');
+    throw createAssessmentTechnicalError({
+      code: 'resource-exhausted',
+      message: 'Kuota tulis harian Firestore sedang terjeda sementara.',
+    });
+  }
+
+  notifyCloudSyncState('syncing');
+  try {
+    await withFirestoreWriteTimeout(
+      setDoc(
+        tenantDoc(ASSESSMENTS_COLLECTION, docId, npsn),
+        sanitizeForFirestore({
+          ...outboxPayload,
+          serverTime: serverTimestamp(),
+        }),
+        { merge: true }
+      ),
+      `${ASSESSMENTS_COLLECTION}/${docId}`,
+      ASSESSMENT_WRITE_TIMEOUT_MS
+    );
+
+    removePendingAssessment(assessKey);
+    notifyCloudSyncState('connected');
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('sekolahku-cloud-sync-updated'));
+    }
+  } catch (err) {
+    const tech = formatFirebaseTechnicalError(err);
+    if (isQuotaExhaustedError(err)) {
+      markFirestoreQuotaPaused(err);
+      enqueueOutboxWrite(['schools', npsn, ASSESSMENTS_COLLECTION, docId], 'set', outboxPayload, true);
+    } else if (!isPermissionDeniedError(err) && tech.code !== 'invalid-argument') {
+      enqueueOutboxWrite(['schools', npsn, ASSESSMENTS_COLLECTION, docId], 'set', outboxPayload, true);
+    }
+    notifyCloudSyncState('offline');
+    console.error(`[Firestore Error ${ASSESSMENTS_COLLECTION}/${docId}]`, tech.display, err);
+    throw createAssessmentTechnicalError(err);
+  }
+}
+
+export async function saveAssessmentToFirestore(
+  assessKey: string,
+  data: AssessmentData,
+  updatedBy: string = 'guru'
+): Promise<boolean> {
+  if (!assessKey || isCurrentSessionReadOnly()) return false;
+  try {
+    await saveAssessmentToFirestoreStrict(assessKey, data, updatedBy);
+    return true;
+  } catch (err) {
+    console.warn('Simpan nilai asesmen ke Firestore gagal:', err);
     return false;
   }
-
-  const ok = await withAssessmentTimeout(
-    setDoc(
-      tenantDoc(ASSESSMENTS_COLLECTION, docId, npsn),
-      {
-        ...payload,
-        serverTime: serverTimestamp(),
-      },
-      { merge: true }
-    )
-      .then(() => true)
-      .catch((err) => {
-        if (isQuotaExhaustedError(err)) {
-          markFirestoreQuotaPaused(err);
-        } else {
-          console.warn('Simpan nilai asesmen ke Firestore warning:', err);
-        }
-        return false;
-      }),
-    ASSESSMENT_WRITE_TIMEOUT_MS,
-    false
-  );
-
-  if (ok) {
-    removePendingAssessment(assessKey);
-  } else {
-    enqueueOutboxWrite(['schools', npsn, ASSESSMENTS_COLLECTION, docId], 'set', payload, true);
-  }
-  return ok;
 }
 
 export async function saveAssessmentCountToBundle(
@@ -296,42 +315,48 @@ export async function saveAssessmentCountToBundle(
   const parsed = parseAssessmentKey(assessKey);
   if (!parsed) return false;
   const npsn = resolveTenantNpsn(npsnInput);
-  const bundleId = getImmutableAssessmentsBundleId(parsed.className, parsed.semester);
-  const subEntryKey = makeSubjectEntryKey(parsed.academicYear, parsed.subjectId);
+  const docId = makeAssessmentDocId(assessKey);
   const safeCount = Math.max(1, Number(count) || 4);
-  const payload = {
-    bundleId,
-    npsn,
-    className: parsed.className,
-    semester: parsed.semester,
-    counts: {
-      [subEntryKey]: {
-        assessKey,
-        count: safeCount,
-        updatedAt: new Date().toISOString(),
-      },
-    },
-    updatedAt: Date.now(),
-  };
+  const nowIso = new Date().toISOString();
 
-  if (isFirestoreQuotaPaused()) {
-    enqueueOutboxWrite(['schools', npsn, 'bundled', bundleId], 'set', payload, true);
+  const splitPayload = sanitizeForFirestore({
+    id: docId,
+    npsn,
+    assessKey,
+    academicYear: parsed.academicYear,
+    semester: parsed.semester,
+    className: parsed.className,
+    subjectId: parsed.subjectId,
+    count: safeCount,
+    updatedAt: nowIso,
+  });
+
+  if (isFirestoreQuotaPaused() || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+    enqueueOutboxWrite(['schools', npsn, ASSESSMENTS_COLLECTION, docId], 'set', splitPayload, true);
     return false;
   }
 
   try {
-    await setDoc(
-      doc(db, 'schools', npsn, 'bundled', bundleId),
-      {
-        ...payload,
-        serverTime: serverTimestamp(),
-      },
-      { merge: true }
+    await withFirestoreWriteTimeout(
+      setDoc(
+        tenantDoc(ASSESSMENTS_COLLECTION, docId, npsn),
+        sanitizeForFirestore({
+          ...splitPayload,
+          serverTime: serverTimestamp(),
+        }),
+        { merge: true }
+      ),
+      `${ASSESSMENTS_COLLECTION}/${docId}/count`,
+      6000
     );
     return true;
   } catch (err) {
-    if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
-    enqueueOutboxWrite(['schools', npsn, 'bundled', bundleId], 'set', payload, true);
+    if (isQuotaExhaustedError(err)) {
+      markFirestoreQuotaPaused(err);
+      enqueueOutboxWrite(['schools', npsn, ASSESSMENTS_COLLECTION, docId], 'set', splitPayload, true);
+    } else if (!isPermissionDeniedError(err)) {
+      enqueueOutboxWrite(['schools', npsn, ASSESSMENTS_COLLECTION, docId], 'set', splitPayload, true);
+    }
     return false;
   }
 }
@@ -342,8 +367,46 @@ export async function fetchAssessmentFromFirestore(
   if (!assessKey) return null;
   const npsn = resolveTenantNpsn();
   const parsed = parseAssessmentKey(assessKey);
+  const docId = makeAssessmentDocId(assessKey);
 
   try {
+    // 1. Prioritaskan dokumen terpecah per [tahun_ajaran]_[semester]_[kelas]_[mapel]
+    const splitSnap = await withAssessmentTimeout(
+      getDoc(tenantDoc(ASSESSMENTS_COLLECTION, docId, npsn)),
+      4000,
+      null as any
+    );
+    if (splitSnap && splitSnap.exists()) {
+      const payload = splitSnap.data() as { data?: AssessmentData; count?: number };
+      if (typeof payload?.count === 'number') {
+        runWithoutStorageSync(() => {
+          setAssessmentCount(assessKey, payload.count as number);
+        });
+      }
+      if (payload?.data && typeof payload.data === 'object') {
+        return payload.data;
+      }
+    }
+
+    // 2. Fallback baca format legacy `makeAssessmentDocId` tanpa hash / atau bundled lama
+    const rawLegacyDocId = String(assessKey || '')
+      .trim()
+      .replace(/\//g, '_')
+      .replace(/[^a-zA-Z0-9._-]/g, '_');
+    if (rawLegacyDocId && rawLegacyDocId !== docId) {
+      const legacySnap = await withAssessmentTimeout(
+        getDoc(tenantDoc(ASSESSMENTS_COLLECTION, rawLegacyDocId, npsn)),
+        3500,
+        null as any
+      );
+      if (legacySnap && legacySnap.exists()) {
+        const payload = legacySnap.data() as { data?: AssessmentData };
+        if (payload?.data && typeof payload.data === 'object') {
+          return payload.data;
+        }
+      }
+    }
+
     if (parsed) {
       const bundleId = getImmutableAssessmentsBundleId(parsed.className, parsed.semester);
       const subEntryKey = makeSubjectEntryKey(parsed.academicYear, parsed.subjectId);
@@ -367,23 +430,57 @@ export async function fetchAssessmentFromFirestore(
       }
     }
 
-    const docId = makeAssessmentDocId(assessKey);
-    const snap = await withAssessmentTimeout(
-      getDoc(tenantDoc(ASSESSMENTS_COLLECTION, docId, npsn)),
-      3500,
-      null as any
-    );
-    if (snap && snap.exists()) {
-      const payload = snap.data() as { data?: AssessmentData };
-      if (payload?.data && typeof payload.data === 'object') {
-        return payload.data;
-      }
-    }
-
     return null;
   } catch {
     return null;
   }
+}
+
+function applySplitAssessmentDoc(
+  entry: Record<string, any> | undefined,
+  filter: { academicYear: string; semester: string; className: string }
+): { updated: boolean; key?: string } {
+  if (!entry || typeof entry !== 'object') return { updated: false };
+  const key = String(entry.assessKey || '');
+  const parsed = key ? parseAssessmentKey(key) : null;
+  const academicYear = String(entry.academicYear || parsed?.academicYear || '');
+  const semester = String(entry.semester || parsed?.semester || '');
+  const className = String(entry.className || parsed?.className || '');
+
+  if (
+    !key ||
+    academicYear !== filter.academicYear ||
+    semester !== filter.semester ||
+    className !== filter.className
+  ) {
+    return { updated: false };
+  }
+
+  let updated = false;
+  if (typeof entry.count === 'number') {
+    const existingCount = getAssessmentCount(key);
+    if (existingCount !== Math.max(1, entry.count)) {
+      runWithoutStorageSync(() => {
+        setAssessmentCount(key, entry.count);
+      });
+      updated = true;
+    }
+  }
+
+  if (entry.data && typeof entry.data === 'object') {
+    const pending = getPendingAssessmentsMap()[key];
+    const baseLocal = getStoredAssessments(key);
+    const remote = entry.data as AssessmentData;
+    const merged = pending
+      ? mergeAssessmentData(remote, pending.data)
+      : mergeAssessmentData(baseLocal, remote);
+    runWithoutStorageSync(() => {
+      saveStoredAssessments(key, merged);
+    });
+    updated = true;
+  }
+
+  return { updated, key };
 }
 
 function applyClassAssessmentBundleData(
@@ -454,22 +551,46 @@ export async function loadAllAssessmentsForClassFromCloud(
 ): Promise<boolean> {
   if (!className || !semester) return false;
   const npsn = resolveTenantNpsn(npsnInput);
-  const bundleId = getImmutableAssessmentsBundleId(className, semester);
+  let anyUpdated = false;
+
   try {
-    const snap = await withAssessmentTimeout(
+    // 1. Baca seluruh dokumen terpisah pada koleksi assessments untuk kelas ini
+    const splitQ = query(
+      collection(db, 'schools', npsn, ASSESSMENTS_COLLECTION),
+      where('className', '==', className),
+      limit(150)
+    );
+    const splitSnap = await withAssessmentTimeout(getDocs(splitQ), 4500, null as any);
+    if (splitSnap) {
+      splitSnap.forEach((d: any) => {
+        const { updated } = applySplitAssessmentDoc(d.data(), {
+          academicYear,
+          semester,
+          className,
+        });
+        if (updated) anyUpdated = true;
+      });
+    }
+
+    // 2. Gabungkan data lama dari bundled/assess_{kelas}_{semester} jika ada
+    const bundleId = getImmutableAssessmentsBundleId(className, semester);
+    const bundleSnap = await withAssessmentTimeout(
       getDoc(doc(db, 'schools', npsn, 'bundled', bundleId)),
-      4000,
+      3500,
       null as any
     );
-    if (!snap || !snap.exists()) return false;
-    const { subjectsUpdated } = applyClassAssessmentBundleData(snap.data(), {
-      academicYear,
-      semester,
-      className,
-    });
-    return subjectsUpdated;
+    if (bundleSnap && bundleSnap.exists()) {
+      const { subjectsUpdated } = applyClassAssessmentBundleData(bundleSnap.data(), {
+        academicYear,
+        semester,
+        className,
+      });
+      if (subjectsUpdated) anyUpdated = true;
+    }
+
+    return anyUpdated;
   } catch {
-    return false;
+    return anyUpdated;
   }
 }
 
@@ -482,28 +603,64 @@ export function subscribeToClassAssessmentsBundle(params: {
 }): () => void {
   if (!params.className || !params.semester) return () => {};
   const npsn = resolveTenantNpsn(params.npsn);
-  const bundleId = getImmutableAssessmentsBundleId(params.className, params.semester);
+  const unsubs: Array<() => void> = [];
+
   try {
-    return onSnapshot(
-      doc(db, 'schools', npsn, 'bundled', bundleId),
-      (snap) => {
-        if (!snap.exists()) return;
-        const { subjectsUpdated } = applyClassAssessmentBundleData(snap.data(), {
-          academicYear: params.academicYear,
-          semester: params.semester,
-          className: params.className,
-        });
-        if (subjectsUpdated) {
-          params.onUpdate();
+    const splitQ = query(
+      collection(db, 'schools', npsn, ASSESSMENTS_COLLECTION),
+      where('className', '==', params.className),
+      limit(150)
+    );
+    unsubs.push(
+      onSnapshot(
+        splitQ,
+        (snap) => {
+          let changed = false;
+          snap.forEach((d) => {
+            const { updated } = applySplitAssessmentDoc(d.data(), {
+              academicYear: params.academicYear,
+              semester: params.semester,
+              className: params.className,
+            });
+            if (updated) changed = true;
+          });
+          if (changed) params.onUpdate();
+        },
+        (err) => {
+          console.warn('Class split assessments listener warning:', err);
         }
-      },
-      (err) => {
-        console.warn('Class assessments bundle listener warning:', err);
-      }
+      )
+    );
+
+    const bundleId = getImmutableAssessmentsBundleId(params.className, params.semester);
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'schools', npsn, 'bundled', bundleId),
+        (snap) => {
+          if (!snap.exists()) return;
+          const { subjectsUpdated } = applyClassAssessmentBundleData(snap.data(), {
+            academicYear: params.academicYear,
+            semester: params.semester,
+            className: params.className,
+          });
+          if (subjectsUpdated) params.onUpdate();
+        },
+        (err) => {
+          console.warn('Class assessments bundle listener warning:', err);
+        }
+      )
     );
   } catch {
-    return () => {};
+    // ignore listener errors
   }
+
+  return () => {
+    unsubs.forEach((u) => {
+      try {
+        u();
+      } catch {}
+    });
+  };
 }
 
 export function subscribeToAssessmentDoc(
@@ -514,91 +671,83 @@ export function subscribeToAssessmentDoc(
   const npsn = resolveTenantNpsn();
   const parsed = parseAssessmentKey(assessKey);
   const docId = makeAssessmentDocId(assessKey);
-  let checkedLegacyDoc = false;
-
-  if (parsed) {
-    const bundleId = getImmutableAssessmentsBundleId(parsed.className, parsed.semester);
-    const subEntryKey = makeSubjectEntryKey(parsed.academicYear, parsed.subjectId);
-    try {
-      return onSnapshot(
-        doc(db, 'schools', npsn, 'bundled', bundleId),
-        (snap) => {
-          const data = snap.exists() ? (snap.data() as Record<string, any>) : null;
-          const countEntry = data?.counts?.[subEntryKey];
-          if (countEntry && typeof countEntry.count === 'number') {
-            runWithoutStorageSync(() => {
-              setAssessmentCount(assessKey, countEntry.count);
-            });
-          }
-
-          const subjectEntry = data?.subjects?.[subEntryKey];
-          if (subjectEntry?.data && typeof subjectEntry.data === 'object') {
-            const pending = getPendingAssessmentsMap()[assessKey];
-            const remoteData = subjectEntry.data as AssessmentData;
-            const localCurrent = getStoredAssessments(assessKey);
-            const merged = pending
-              ? mergeAssessmentData(remoteData, pending.data)
-              : mergeAssessmentData(localCurrent, remoteData);
-            runWithoutStorageSync(() => {
-              saveStoredAssessments(assessKey, merged);
-            });
-            onUpdate(merged);
-            return;
-          }
-
-          // Migrasi satu kali jika data mapel belum masuk ke bundled/assess_{kelas}_{semester}
-          if (!checkedLegacyDoc && !snap.metadata?.fromCache) {
-            checkedLegacyDoc = true;
-            void getDoc(tenantDoc(ASSESSMENTS_COLLECTION, docId, npsn))
-              .then((legacySnap) => {
-                if (!legacySnap.exists()) return;
-                const payload = legacySnap.data() as { data?: AssessmentData };
-                if (payload?.data && typeof payload.data === 'object') {
-                  const localCurrent = getStoredAssessments(assessKey);
-                  const merged = mergeAssessmentData(localCurrent, payload.data);
-                  runWithoutStorageSync(() => {
-                    saveStoredAssessments(assessKey, merged);
-                  });
-                  onUpdate(merged);
-                  void saveAssessmentToFirestore(assessKey, merged, 'migrasi');
-                }
-              })
-              .catch(() => {});
-          }
-        },
-        (err) => {
-          console.warn('Assessment bundled listener warning:', err);
-        }
-      );
-    } catch {
-      return () => {};
-    }
-  }
+  const unsubs: Array<() => void> = [];
 
   try {
-    return onSnapshot(
-      tenantDoc(ASSESSMENTS_COLLECTION, docId, npsn),
-      (snap) => {
-        if (!snap.exists()) return;
-        const payload = snap.data() as { data?: AssessmentData };
-        if (!payload?.data || typeof payload.data !== 'object') return;
-        const pending = getPendingAssessmentsMap()[assessKey];
-        const localCurrent = getStoredAssessments(assessKey);
-        const merged = pending
-          ? mergeAssessmentData(payload.data, pending.data)
-          : mergeAssessmentData(localCurrent, payload.data);
-        runWithoutStorageSync(() => {
-          saveStoredAssessments(assessKey, merged);
-        });
-        onUpdate(merged);
-      },
-      (err) => {
-        console.warn('Assessment doc listener warning:', err);
-      }
+    // Dengarkan dokumen terpisah `[tahun_ajaran]_[semester]_[kelas]_[mapel]`
+    unsubs.push(
+      onSnapshot(
+        tenantDoc(ASSESSMENTS_COLLECTION, docId, npsn),
+        (snap) => {
+          if (!snap.exists()) return;
+          const payload = snap.data() as { data?: AssessmentData; count?: number };
+          if (typeof payload?.count === 'number') {
+            runWithoutStorageSync(() => {
+              setAssessmentCount(assessKey, payload.count as number);
+            });
+          }
+          if (!payload?.data || typeof payload.data !== 'object') return;
+          const pending = getPendingAssessmentsMap()[assessKey];
+          const localCurrent = getStoredAssessments(assessKey);
+          const merged = pending
+            ? mergeAssessmentData(payload.data, pending.data)
+            : mergeAssessmentData(localCurrent, payload.data);
+          runWithoutStorageSync(() => {
+            saveStoredAssessments(assessKey, merged);
+          });
+          onUpdate(merged);
+        },
+        (err) => {
+          console.warn('Assessment split doc listener warning:', err);
+        }
+      )
     );
+
+    // Tetap dengarkan dokumen bundled lama untuk kompatibilitas migrasi satu arah
+    if (parsed) {
+      const bundleId = getImmutableAssessmentsBundleId(parsed.className, parsed.semester);
+      const subEntryKey = makeSubjectEntryKey(parsed.academicYear, parsed.subjectId);
+      unsubs.push(
+        onSnapshot(
+          doc(db, 'schools', npsn, 'bundled', bundleId),
+          (snap) => {
+            if (!snap.exists()) return;
+            const data = snap.data() as Record<string, any>;
+            const countEntry = data?.counts?.[subEntryKey];
+            if (countEntry && typeof countEntry.count === 'number') {
+              runWithoutStorageSync(() => {
+                setAssessmentCount(assessKey, countEntry.count);
+              });
+            }
+            const subjectEntry = data?.subjects?.[subEntryKey];
+            if (subjectEntry?.data && typeof subjectEntry.data === 'object') {
+              const pending = getPendingAssessmentsMap()[assessKey];
+              const remoteData = subjectEntry.data as AssessmentData;
+              const localCurrent = getStoredAssessments(assessKey);
+              const merged = pending
+                ? mergeAssessmentData(remoteData, pending.data)
+                : mergeAssessmentData(localCurrent, remoteData);
+              runWithoutStorageSync(() => {
+                saveStoredAssessments(assessKey, merged);
+              });
+              onUpdate(merged);
+            }
+          },
+          () => {}
+        )
+      );
+    }
   } catch {
-    return () => {};
+    // ignore listener setup error
   }
+
+  return () => {
+    unsubs.forEach((u) => {
+      try {
+        u();
+      } catch {}
+    });
+  };
 }
 
 let isFlushingAssessments = false;

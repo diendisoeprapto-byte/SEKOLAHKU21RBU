@@ -743,6 +743,21 @@
         "generatedBy",
         "updatedAt"
       ]
+    },
+    "CpTpRegulerDoc": {
+      "title": "CpTpRegulerDoc",
+      "description": "Dokumen terpisah CP & TP Reguler per [jenjang_kelas]_[kode_mapel] di bawah 1 MB",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 160 },
+        "npsn": { "type": "string", "maxLength": 40 },
+        "jenjang_kelas": { "type": "string", "maxLength": 40 },
+        "kode_mapel": { "type": "string", "maxLength": 60 },
+        "subject": { "type": "object" },
+        "updatedAt": { "type": "string", "maxLength": 60 },
+        "updatedBy": { "type": "string", "maxLength": 160 }
+      },
+      "required": ["id", "npsn", "jenjang_kelas", "kode_mapel", "subject", "updatedAt"]
     }
   },
   "firestore": {
@@ -930,9 +945,25 @@
       "schema": "AppSetting",
       "description": "Dokumen gabungan per rombel (nilai akhir grades_{kelas}_{semester}, absensi, master cp_tp) dengan Nested Field Merge"
     },
+    "/schools/{npsn}/final_grades/{gradeId}": {
+      "schema": "AppSetting",
+      "description": "Nilai akhir rapor terpisah per [tahun_ajaran]_[semester]_[kelas]_[mapel] per NPSN sekolah"
+    },
+    "/schools/{npsn}/cp_tp_reguler/{docId}": {
+      "schema": "CpTpRegulerDoc",
+      "description": "CP & TP Reguler terpisah per [jenjang_kelas]_[kode_mapel] per NPSN sekolah"
+    },
+    "/schools/{npsn}/kktp_cp_tp_inklusi/{itemId}": {
+      "schema": "AppSetting",
+      "description": "CP & TP Inklusi/PDBK terpisah per [jenis_inklusi]_[kelas_fase]_[mata_pelajaran] per NPSN sekolah"
+    },
     "/schools/{npsn}/assessments/{assessmentId}": {
       "schema": "AppSetting",
-      "description": "Nilai formatif & sumatif per kelas/mapel terpusat per NPSN sekolah"
+      "description": "Nilai formatif & sumatif terpisah per [tahun_ajaran]_[semester]_[kelas]_[mapel] per NPSN sekolah"
+    },
+    "/schools/{npsn}/penilaian_sumatif_tp/{docId}": {
+      "schema": "AppSetting",
+      "description": "Penilaian Sumatif per TP terpisah per [tahun_ajaran]_[semester]_[rombel]_[kode_mapel] per NPSN sekolah"
     },
     "/schools/{npsn}/kokurikuler/{docId}": {
       "schema": "AppSetting",

@@ -15,6 +15,7 @@ import {
   isFirestoreQuotaPaused,
   isQuotaExhaustedError,
   markFirestoreQuotaPaused,
+  sanitizeForFirestore,
 } from './firebase';
 import { CBTExamResult, ExamResultsResetMeta, Student, TKAQuestion } from '../types';
 import { DEFAULT_STUDENTS } from '../data/defaultData';
@@ -382,22 +383,7 @@ function sanitizeQuestionId(rawId?: string, fallbackIdx: number = 0): string {
 }
 
 function stripUndefinedDeep<T>(value: T): T {
-  if (Array.isArray(value)) {
-    return value.map((item) => stripUndefinedDeep(item)) as unknown as T;
-  }
-  if (typeof value === 'number') {
-    return (Number.isFinite(value) ? value : 0) as unknown as T;
-  }
-  if (value && typeof value === 'object') {
-    const out: Record<string, any> = {};
-    Object.entries(value as Record<string, any>).forEach(([k, v]) => {
-      if (v !== undefined) {
-        out[k] = stripUndefinedDeep(v);
-      }
-    });
-    return out as T;
-  }
-  return value;
+  return sanitizeForFirestore(value);
 }
 
 export function sortTkaQuestionsOrder(list: Array<TKAQuestion & { orderIndex?: number; updatedAt?: string }>): TKAQuestion[] {

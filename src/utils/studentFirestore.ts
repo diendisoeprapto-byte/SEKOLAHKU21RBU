@@ -1,26 +1,31 @@
 import {
   collection,
+  deleteDoc,
   doc,
-  onSnapshot,
   getDocs,
-  deleteField,
-  setDoc,
-  query,
   limit,
+  onSnapshot,
+  query,
   serverTimestamp,
+  setDoc,
+  writeBatch,
 } from 'firebase/firestore';
 import {
   db,
-  guardReadOnlyFirestore,
-  tenantCollection,
-  resolveTenantNpsn,
   enqueueOutboxWrite,
+  formatFirebaseTechnicalError,
+  guardReadOnlyFirestore,
   isFirestoreQuotaPaused,
+  isPermissionDeniedError,
   isQuotaExhaustedError,
-  markFirestoreQuotaPaused,
   logFirestoreError,
+  markFirestoreQuotaPaused,
   notifyCloudSyncState,
   OperationType,
+  resolveTenantNpsn,
+  sanitizeForFirestore,
+  tenantCollection,
+  withFirestoreWriteTimeout,
 } from './firebase';
 import { Student } from '../types';
 import { saveStoredStudents } from './storage';
@@ -29,15 +34,16 @@ import {
   IMMUTABLE_LOCAL_KEYS,
   isDeletingRef,
   isEmptyCorePayload,
+  makeSafeDocKey,
   readBundledDocOnce,
   readLocalJsonWithMigration,
   safeWriteBundledDoc,
   sanitizeBundleSegment,
-  stripUndefinedDeep,
   writeImmutableLocalJson,
 } from './immutableStorage';
 
 export const STUDENTS_COLLECTION = 'students';
+const MAX_STUDENT_DOC_BYTES = 850_000;
 
 export function sortStudentsAlphabetically(list: Student[]): Student[] {
   return [...list].sort((a, b) =>
@@ -45,18 +51,59 @@ export function sortStudentsAlphabetically(list: Student[]): Student[] {
   );
 }
 
-function buildStudentsBundleItemsMap(students: Student[]): Record<string, Student> {
-  const map: Record<string, Student> = {};
-  students.forEach((student, idx) => {
-    const studentId =
-      student.id ||
-      (student.nisn ? `std_${student.nisn.trim()}` : `std_${Date.now()}_${idx}`);
-    map[sanitizeBundleSegment(studentId)] = stripUndefinedDeep({
-      ...student,
-      id: studentId,
-    });
+/**
+ * Kunci dokumen Data Siswa terpisah per `nisn` (atau `id` siswa jika `nisn` kosong)
+ * agar tidak pernah menumpuk ratusan siswa & foto base64 dalam satu dokumen 1 MiB.
+ */
+export function makeStudentDocId(student: Pick<Student, 'id' | 'nisn'>): string {
+  const rawNisn = String(student.nisn || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]+/g, '');
+  if (rawNisn.length >= 4) {
+    return makeSafeDocKey(`nisn_${rawNisn}`, 180);
+  }
+  const rawId = String(student.id || `std_${Date.now()}`).trim();
+  return makeSafeDocKey(rawId, 180);
+}
+
+function createStudentTechnicalError(err: unknown): Error & { code?: string } {
+  const tech = formatFirebaseTechnicalError(err);
+  const e = new Error(tech.display) as Error & { code?: string };
+  e.code = tech.code;
+  return e;
+}
+
+function buildSanitizedStudentDocPayload(
+  student: Student,
+  npsn: string,
+  nowIso: string
+): { docId: string; payload: Record<string, any> } {
+  const studentId =
+    student.id ||
+    (student.nisn ? `std_${student.nisn.trim()}` : `std_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
+  const docId = makeStudentDocId({ id: studentId, nisn: student.nisn });
+  let candidate = sanitizeForFirestore({
+    ...student,
+    id: studentId,
+    docKey: docId,
+    npsn,
+    updatedAt: nowIso,
   });
-  return map;
+
+  try {
+    if (
+      candidate.fotoUrl &&
+      typeof candidate.fotoUrl === 'string' &&
+      candidate.fotoUrl.startsWith('data:image/') &&
+      JSON.stringify(candidate).length > MAX_STUDENT_DOC_BYTES
+    ) {
+      candidate = { ...candidate, fotoUrl: '' };
+    }
+  } catch {
+    // ignore size check failure
+  }
+
+  return { docId, payload: candidate };
 }
 
 function extractStudentsFromBundledDoc(bundleData: Record<string, any> | null | undefined): Student[] {
@@ -111,31 +158,77 @@ function extractStudentsFromBundledDoc(bundleData: Record<string, any> | null | 
   return Array.from(map.values());
 }
 
-function mergeStudentCollections(primaryList: Student[], bundledList: Student[]): Student[] {
-  if (primaryList.length === 0) return sortStudentsAlphabetically(bundledList);
-  if (bundledList.length === 0) return sortStudentsAlphabetically(primaryList);
-  const byId = new Map<string, Student>();
-  bundledList.forEach((s) => {
-    if (s?.id) byId.set(s.id, s);
-  });
-  primaryList.forEach((s) => {
-    if (!s?.id) return;
-    const prev = byId.get(s.id);
-    if (!prev) {
-      byId.set(s.id, s);
-      return;
-    }
-    const prevTs = String((prev as any).updatedAt || '');
-    const curTs = String((s as any).updatedAt || '');
-    const winner = curTs >= prevTs ? s : prev;
-    const loser = winner === s ? prev : s;
-    byId.set(s.id, {
-      ...loser,
-      ...winner,
-      fotoUrl: winner.fotoUrl || loser.fotoUrl || '',
+async function commitSplitStudentsBatch(
+  students: Student[],
+  npsn: string
+): Promise<boolean> {
+  const nowIso = new Date().toISOString();
+  const entries = students.map((s) => buildSanitizedStudentDocPayload(s, npsn, nowIso));
+
+  const enqueueAll = () => {
+    entries.forEach(({ docId, payload }) => {
+      enqueueOutboxWrite(['schools', npsn, STUDENTS_COLLECTION, docId], 'set', payload, true);
     });
-  });
-  return sortStudentsAlphabetically(Array.from(byId.values()));
+  };
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    enqueueAll();
+    notifyCloudSyncState('offline');
+    throw createStudentTechnicalError({
+      code: 'offline',
+      message: 'Perangkat sedang offline. Data siswa gagal dikirim ke Cloud.',
+    });
+  }
+
+  if (isFirestoreQuotaPaused()) {
+    enqueueAll();
+    notifyCloudSyncState('offline');
+    throw createStudentTechnicalError({
+      code: 'resource-exhausted',
+      message: 'Kuota tulis harian Firestore sedang terjeda sementara.',
+    });
+  }
+
+  notifyCloudSyncState('syncing');
+  try {
+    const CHUNK_SIZE = 150;
+    for (let i = 0; i < entries.length; i += CHUNK_SIZE) {
+      const chunk = entries.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      chunk.forEach(({ docId, payload }) => {
+        batch.set(
+          doc(db, 'schools', npsn, STUDENTS_COLLECTION, docId),
+          sanitizeForFirestore({
+            ...payload,
+            serverTime: serverTimestamp(),
+          }),
+          { merge: true }
+        );
+      });
+      await withFirestoreWriteTimeout(
+        batch.commit(),
+        `students_batch_${i}`,
+        12000
+      );
+    }
+
+    notifyCloudSyncState('connected');
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('sekolahku-cloud-sync-updated'));
+    }
+    return true;
+  } catch (err) {
+    const tech = formatFirebaseTechnicalError(err);
+    if (isQuotaExhaustedError(err)) {
+      markFirestoreQuotaPaused(err);
+      enqueueAll();
+    } else if (!isPermissionDeniedError(err) && tech.code !== 'invalid-argument') {
+      enqueueAll();
+    }
+    notifyCloudSyncState('offline');
+    console.error(`[Firestore Error ${STUDENTS_COLLECTION} batch]`, tech.display, err);
+    throw createStudentTechnicalError(err);
+  }
 }
 
 export async function saveStudentsToFirestoreBatch(
@@ -150,31 +243,12 @@ export async function saveStudentsToFirestoreBatch(
 
   const npsn = resolveTenantNpsn();
   const sorted = sortStudentsAlphabetically(students);
-  localStorage.setItem('sekolahku_students_seeded', 'true');
+  try {
+    localStorage.setItem('sekolahku_students_seeded', 'true');
+  } catch {}
   saveStoredStudents(sorted);
 
-  try {
-    const res = await safeWriteBundledDoc({
-      bundleId: IMMUTABLE_BUNDLE_IDS.STUDENTS,
-      npsn,
-      guardNonEmptyTarget: sorted,
-      payload: {
-        count: sorted.length,
-        itemsById: buildStudentsBundleItemsMap(sorted),
-        updatedAt: Date.now(),
-      },
-      merge: false,
-    });
-    return res.ok;
-  } catch (error) {
-    if (isQuotaExhaustedError(error)) {
-      markFirestoreQuotaPaused(error);
-      return false;
-    }
-    notifyCloudSyncState('offline');
-    console.error('Gagal menyimpan batch siswa ke Firestore:', error);
-    return false;
-  }
+  return commitSplitStudentsBatch(sorted, npsn);
 }
 
 export async function upsertStudentsToFirestore(
@@ -190,24 +264,16 @@ export async function upsertStudentsToFirestore(
 
   const npsn = resolveTenantNpsn();
   const sorted = sortStudentsAlphabetically(mergedAllStudents || []);
-  localStorage.setItem('sekolahku_students_seeded', 'true');
+  try {
+    localStorage.setItem('sekolahku_students_seeded', 'true');
+  } catch {}
   if (sorted.length > 0) {
     saveStoredStudents(sorted);
   }
 
-  const targetList = sorted.length > 0 ? sorted : sortStudentsAlphabetically(affectedStudents || []);
-  const res = await safeWriteBundledDoc({
-    bundleId: IMMUTABLE_BUNDLE_IDS.STUDENTS,
-    npsn,
-    guardNonEmptyTarget: targetList,
-    payload: {
-      count: targetList.length,
-      itemsById: buildStudentsBundleItemsMap(targetList),
-      updatedAt: Date.now(),
-    },
-    merge: false,
-  });
-  return res.ok;
+  const targetWrite =
+    affectedStudents && affectedStudents.length > 0 ? affectedStudents : sorted;
+  return commitSplitStudentsBatch(targetWrite, npsn);
 }
 
 export async function replaceStudentsInFirestore(
@@ -228,31 +294,12 @@ export async function replaceStudentsInFirestore(
     return { ...student, id: studentId };
   });
   const sorted = sortStudentsAlphabetically(normalizedStudents);
-  localStorage.setItem('sekolahku_students_seeded', 'true');
+  try {
+    localStorage.setItem('sekolahku_students_seeded', 'true');
+  } catch {}
   saveStoredStudents(sorted);
 
-  try {
-    const res = await safeWriteBundledDoc({
-      bundleId: IMMUTABLE_BUNDLE_IDS.STUDENTS,
-      npsn,
-      guardNonEmptyTarget: sorted,
-      payload: {
-        count: sorted.length,
-        itemsById: buildStudentsBundleItemsMap(sorted),
-        updatedAt: Date.now(),
-      },
-      merge: false,
-    });
-    return res.ok;
-  } catch (error) {
-    if (isQuotaExhaustedError(error)) {
-      markFirestoreQuotaPaused(error);
-      return false;
-    }
-    notifyCloudSyncState('offline');
-    console.error('Gagal mengganti koleksi siswa di Firestore:', error);
-    return false;
-  }
+  return commitSplitStudentsBatch(sorted, npsn);
 }
 
 export async function saveSingleStudentToFirestore(
@@ -262,68 +309,63 @@ export async function saveSingleStudentToFirestore(
 ): Promise<boolean> {
   guardReadOnlyFirestore('Simpan Data Siswa');
   const npsn = resolveTenantNpsn();
-  const studentId =
-    student.id || (student.nisn ? `std_${student.nisn.trim()}` : `std_${Date.now()}`);
-  const seg = sanitizeBundleSegment(studentId);
-  const nowTs = Date.now();
-  const payload = stripUndefinedDeep({
-    ...student,
-    id: studentId,
-    updatedAt: new Date(nowTs).toISOString(),
-  });
+  const nowIso = new Date().toISOString();
+  const { docId, payload } = buildSanitizedStudentDocPayload(student, npsn, nowIso);
 
   if (remainingStudents) {
     const sorted = sortStudentsAlphabetically(remainingStudents);
     saveStoredStudents(sorted);
   }
 
-  const outboxBundlePayload: Record<string, any> = {
-    bundleId: IMMUTABLE_BUNDLE_IDS.STUDENTS,
-    npsn,
-    itemsById: { [seg]: payload },
-    ...(remainingStudents ? { count: remainingStudents.length } : {}),
-    updatedAt: nowTs,
-  };
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    enqueueOutboxWrite(['schools', npsn, STUDENTS_COLLECTION, docId], 'set', payload, true);
+    notifyCloudSyncState('offline');
+    throw createStudentTechnicalError({
+      code: 'offline',
+      message: `Perangkat sedang offline. Data ${student.nama || 'siswa'} gagal dikirim ke Firestore.`,
+    });
+  }
 
   if (isFirestoreQuotaPaused()) {
-    enqueueOutboxWrite(
-      ['schools', npsn, 'bundled', IMMUTABLE_BUNDLE_IDS.STUDENTS],
-      'set',
-      outboxBundlePayload,
-      true
-    );
+    enqueueOutboxWrite(['schools', npsn, STUDENTS_COLLECTION, docId], 'set', payload, true);
     notifyCloudSyncState('offline');
-    return false;
+    throw createStudentTechnicalError({
+      code: 'resource-exhausted',
+      message: 'Kuota tulis harian Firestore sedang terjeda sementara.',
+    });
   }
 
   notifyCloudSyncState('syncing');
   try {
-    await setDoc(
-      doc(db, 'schools', npsn, 'bundled', IMMUTABLE_BUNDLE_IDS.STUDENTS),
-      stripUndefinedDeep({
-        ...outboxBundlePayload,
-        deletedIds: { [seg]: deleteField() },
-        list: deleteField(),
-        serverTime: serverTimestamp(),
-      }),
-      { merge: true }
+    await withFirestoreWriteTimeout(
+      setDoc(
+        doc(db, 'schools', npsn, STUDENTS_COLLECTION, docId),
+        sanitizeForFirestore({
+          ...payload,
+          serverTime: serverTimestamp(),
+        }),
+        { merge: true }
+      ),
+      `${STUDENTS_COLLECTION}/${docId}`,
+      8000
     );
+
     notifyCloudSyncState('connected');
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('sekolahku-cloud-sync-updated'));
+    }
     return true;
   } catch (error) {
+    const tech = formatFirebaseTechnicalError(error);
     if (isQuotaExhaustedError(error)) {
       markFirestoreQuotaPaused(error);
-    } else {
-      notifyCloudSyncState('offline');
+      enqueueOutboxWrite(['schools', npsn, STUDENTS_COLLECTION, docId], 'set', payload, true);
+    } else if (!isPermissionDeniedError(error) && tech.code !== 'invalid-argument') {
+      enqueueOutboxWrite(['schools', npsn, STUDENTS_COLLECTION, docId], 'set', payload, true);
     }
-    enqueueOutboxWrite(
-      ['schools', npsn, 'bundled', IMMUTABLE_BUNDLE_IDS.STUDENTS],
-      'set',
-      outboxBundlePayload,
-      true
-    );
-    console.warn(`Simpan siswa ${student.nama} masuk antrean offline:`, error);
-    return false;
+    notifyCloudSyncState('offline');
+    console.error(`[Firestore Error ${STUDENTS_COLLECTION}/${docId}]`, tech.display, error);
+    throw createStudentTechnicalError(error);
   }
 }
 
@@ -335,83 +377,52 @@ export async function deleteStudentFromFirestore(
   guardReadOnlyFirestore('Hapus Data Siswa');
   if (!studentId) return false;
   const npsn = resolveTenantNpsn();
-  const seg = sanitizeBundleSegment(studentId);
-  const nowTs = Date.now();
+  const prevStored = readLocalJsonWithMigration<Student[]>(IMMUTABLE_LOCAL_KEYS.STUDENTS, ['sekolahku_students'], []);
+  const matchedPrev = Array.isArray(prevStored)
+    ? prevStored.find((s) => s.id === studentId || s.nisn === studentId)
+    : undefined;
 
   isDeletingRef.current = true;
-  localStorage.setItem('sekolahku_students_seeded', 'true');
+  try {
+    localStorage.setItem('sekolahku_students_seeded', 'true');
+  } catch {}
   if (remainingStudents) {
     const sorted = sortStudentsAlphabetically(remainingStudents);
     saveStoredStudents(sorted);
   }
 
-  if (isFirestoreQuotaPaused()) {
-    if (remainingStudents) {
-      const sorted = sortStudentsAlphabetically(remainingStudents);
-      await safeWriteBundledDoc({
-        bundleId: IMMUTABLE_BUNDLE_IDS.STUDENTS,
-        npsn,
-        guardNonEmptyTarget: sorted,
-        allowEmptyWrite: true,
-        payload: {
-          itemsById: buildStudentsBundleItemsMap(sorted),
-          deletedIds: { [seg]: nowTs },
-          count: sorted.length,
-          updatedAt: nowTs,
-        },
-        merge: false,
-      });
-    } else {
-      enqueueOutboxWrite(
-        ['schools', npsn, 'bundled', IMMUTABLE_BUNDLE_IDS.STUDENTS],
-        'set',
-        {
-          bundleId: IMMUTABLE_BUNDLE_IDS.STUDENTS,
-          npsn,
-          deletedIds: { [seg]: nowTs },
-          updatedAt: nowTs,
-        },
-        true
-      );
-    }
+  const candidateDocIds = new Set<string>([makeSafeDocKey(studentId, 180)]);
+  if (matchedPrev) {
+    candidateDocIds.add(makeStudentDocId(matchedPrev));
+    if (matchedPrev.id) candidateDocIds.add(makeSafeDocKey(matchedPrev.id, 180));
+  }
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     isDeletingRef.current = false;
-    notifyCloudSyncState('offline');
-    return false;
+    throw createStudentTechnicalError({
+      code: 'offline',
+      message: 'Perangkat sedang offline. Gagal menghapus data siswa dari Firestore.',
+    });
+  }
+  if (isFirestoreQuotaPaused()) {
+    isDeletingRef.current = false;
+    throw createStudentTechnicalError({
+      code: 'resource-exhausted',
+      message: 'Kuota tulis harian Firestore sedang terjeda sementara.',
+    });
   }
 
   notifyCloudSyncState('syncing');
   try {
-    if (remainingStudents) {
-      const sorted = sortStudentsAlphabetically(remainingStudents);
-      const studentMap = buildStudentsBundleItemsMap(sorted);
-      await safeWriteBundledDoc({
-        bundleId: IMMUTABLE_BUNDLE_IDS.STUDENTS,
-        npsn,
-        guardNonEmptyTarget: sorted,
-        allowEmptyWrite: true,
-        payload: {
-          itemsById: studentMap,
-          deletedIds: { [seg]: nowTs },
-          count: sorted.length,
-          updatedAt: nowTs,
-        },
-        merge: false,
-      });
-    } else {
-      await setDoc(
-        doc(db, 'schools', npsn, 'bundled', IMMUTABLE_BUNDLE_IDS.STUDENTS),
-        {
-          bundleId: IMMUTABLE_BUNDLE_IDS.STUDENTS,
-          npsn,
-          itemsById: { [seg]: deleteField() },
-          deletedIds: { [seg]: nowTs },
-          list: deleteField(),
-          updatedAt: nowTs,
-          serverTime: serverTimestamp(),
-        },
-        { merge: true }
-      );
-    }
+    await withFirestoreWriteTimeout(
+      Promise.all(
+        Array.from(candidateDocIds).map((docId) =>
+          deleteDoc(doc(db, 'schools', npsn, STUDENTS_COLLECTION, docId))
+        )
+      ),
+      `delete_${STUDENTS_COLLECTION}/${studentId}`,
+      8000
+    );
 
     // Clean up student account from users bundle only if matched
     try {
@@ -440,7 +451,7 @@ export async function deleteStudentFromFirestore(
               list: usersList,
               usersById: usersMap,
               count: usersList.length,
-              updatedAt: nowTs,
+              updatedAt: Date.now(),
             },
             merge: false,
           });
@@ -452,31 +463,16 @@ export async function deleteStudentFromFirestore(
     }
 
     notifyCloudSyncState('connected');
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('sekolahku-cloud-sync-updated'));
+    }
     return true;
   } catch (error) {
     if (isQuotaExhaustedError(error)) {
       markFirestoreQuotaPaused(error);
-    } else {
-      notifyCloudSyncState('offline');
     }
-    if (remainingStudents) {
-      const sorted = sortStudentsAlphabetically(remainingStudents);
-      enqueueOutboxWrite(
-        ['schools', npsn, 'bundled', IMMUTABLE_BUNDLE_IDS.STUDENTS],
-        'set',
-        {
-          bundleId: IMMUTABLE_BUNDLE_IDS.STUDENTS,
-          npsn,
-          itemsById: buildStudentsBundleItemsMap(sorted),
-          deletedIds: { [seg]: nowTs },
-          count: sorted.length,
-          updatedAt: nowTs,
-        },
-        false
-      );
-    }
-    console.warn(`Hapus siswa ${studentId} masuk antrean offline:`, error);
-    return false;
+    notifyCloudSyncState('offline');
+    throw createStudentTechnicalError(error);
   } finally {
     isDeletingRef.current = false;
   }
@@ -489,38 +485,65 @@ export async function deleteMultipleStudentsFromFirestore(
 ): Promise<boolean> {
   guardReadOnlyFirestore('Hapus Banyak Data Siswa');
   const npsn = resolveTenantNpsn();
+  const prevStored = readLocalJsonWithMigration<Student[]>(IMMUTABLE_LOCAL_KEYS.STUDENTS, ['sekolahku_students'], []);
   const sorted = sortStudentsAlphabetically(remainingStudents);
-  localStorage.setItem('sekolahku_students_seeded', 'true');
+  isDeletingRef.current = true;
+  try {
+    localStorage.setItem('sekolahku_students_seeded', 'true');
+  } catch {}
   saveStoredStudents(sorted);
 
-  const nowTs = Date.now();
-  const deletedIdsMap: Record<string, number> = {};
+  const targetIds = new Set<string>();
   studentIds.forEach((id) => {
-    if (id) deletedIdsMap[sanitizeBundleSegment(id)] = nowTs;
+    if (!id) return;
+    targetIds.add(makeSafeDocKey(id, 180));
+    if (Array.isArray(prevStored)) {
+      const m = prevStored.find((s) => s.id === id || s.nisn === id);
+      if (m) {
+        targetIds.add(makeStudentDocId(m));
+      }
+    }
   });
 
-  try {
-    const res = await safeWriteBundledDoc({
-      bundleId: IMMUTABLE_BUNDLE_IDS.STUDENTS,
-      npsn,
-      allowEmptyWrite: true,
-      payload: {
-        itemsById: buildStudentsBundleItemsMap(sorted),
-        deletedIds: deletedIdsMap,
-        count: sorted.length,
-        updatedAt: nowTs,
-      },
-      merge: false,
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    isDeletingRef.current = false;
+    throw createStudentTechnicalError({
+      code: 'offline',
+      message: 'Perangkat sedang offline. Gagal menghapus daftar siswa dari Firestore.',
     });
-    return res.ok;
+  }
+  if (isFirestoreQuotaPaused()) {
+    isDeletingRef.current = false;
+    throw createStudentTechnicalError({
+      code: 'resource-exhausted',
+      message: 'Kuota tulis harian Firestore sedang terjeda sementara.',
+    });
+  }
+
+  notifyCloudSyncState('syncing');
+  try {
+    const idList = Array.from(targetIds);
+    for (let i = 0; i < idList.length; i += 150) {
+      const batch = writeBatch(db);
+      idList.slice(i, i + 150).forEach((docId) => {
+        batch.delete(doc(db, 'schools', npsn, STUDENTS_COLLECTION, docId));
+      });
+      await withFirestoreWriteTimeout(batch.commit(), `delete_students_batch_${i}`, 10000);
+    }
+
+    notifyCloudSyncState('connected');
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('sekolahku-cloud-sync-updated'));
+    }
+    return true;
   } catch (error) {
     if (isQuotaExhaustedError(error)) {
       markFirestoreQuotaPaused(error);
-      return false;
     }
     notifyCloudSyncState('offline');
-    console.error('Gagal menghapus batch siswa dari Firestore:', error);
-    return false;
+    throw createStudentTechnicalError(error);
+  } finally {
+    isDeletingRef.current = false;
   }
 }
 
@@ -528,26 +551,34 @@ export async function fetchStudentsFromFirestore(): Promise<Student[]> {
   const npsn = resolveTenantNpsn();
   const tenantPath = `schools/${npsn}/${STUDENTS_COLLECTION}`;
   try {
+    // 1. Prioritaskan koleksi dokumen siswa terpecah `schools/{npsn}/students`
+    const colRef = tenantCollection(STUDENTS_COLLECTION, npsn);
+    const snapshot = await getDocs(query(colRef, limit(1000)));
+    const students: Student[] = [];
+    snapshot.forEach((docSnap) => {
+      const raw = docSnap.data() as Student;
+      if (raw && (raw.nama || raw.id)) {
+        students.push({ ...raw, id: raw.id || docSnap.id });
+      }
+    });
+    if (students.length > 0) {
+      return sortStudentsAlphabetically(students);
+    }
+
+    // 2. Fallback dokumen bundled/students lama bila koleksi siswa terpisah belum ada
     const bundledData = await readBundledDocOnce<Record<string, any>>(IMMUTABLE_BUNDLE_IDS.STUDENTS, npsn);
     const bundledList = extractStudentsFromBundledDoc(bundledData);
     if (bundledList.length > 0 || (bundledData && (Array.isArray(bundledData.list) || bundledData.itemsById))) {
       return sortStudentsAlphabetically(bundledList);
     }
 
-    const colRef = tenantCollection(STUDENTS_COLLECTION, npsn);
-    const snapshot = await getDocs(query(colRef, limit(1000)));
-    const students: Student[] = [];
-    snapshot.forEach((docSnap) => {
-      students.push({ ...(docSnap.data() as Student), id: docSnap.id });
-    });
-    if (students.length > 0) {
-      return sortStudentsAlphabetically(students);
-    }
-
-    // Fallback read from legacy root collection once if tenant collection is empty
+    // 3. Fallback koleksi root lama jika ada
     const legacySnap = await getDocs(query(collection(db, STUDENTS_COLLECTION), limit(1000)));
     legacySnap.forEach((docSnap) => {
-      students.push({ ...(docSnap.data() as Student), id: docSnap.id });
+      const raw = docSnap.data() as Student;
+      if (raw && (raw.nama || raw.id)) {
+        students.push({ ...raw, id: raw.id || docSnap.id });
+      }
     });
     return sortStudentsAlphabetically(students);
   } catch (error) {
@@ -562,37 +593,59 @@ export function subscribeToStudentsCollection(
 ): () => void {
   const npsn = resolveTenantNpsn();
   const tenantPath = `schools/${npsn}/${STUDENTS_COLLECTION}`;
-  let migratedLegacy = false;
-  let bundledReady = false;
-  let unsubFallbackCollection: (() => void) | null = null;
+  let checkedFallback = false;
 
-  const startFallbackCollectionMigration = () => {
-    if (unsubFallbackCollection || migratedLegacy) return;
-    migratedLegacy = true;
+  try {
     const colRef = tenantCollection(STUDENTS_COLLECTION, npsn);
-    const boundedQuery = query(colRef, limit(1000));
-    unsubFallbackCollection = onSnapshot(
-      boundedQuery,
+    return onSnapshot(
+      query(colRef, limit(1000)),
       (snapshot) => {
-        if (isDeletingRef.current || bundledReady) return;
+        if (isDeletingRef.current) return;
         const list: Student[] = [];
         snapshot.forEach((docSnap) => {
-          list.push({ ...(docSnap.data() as Student), id: docSnap.id });
+          const raw = docSnap.data() as Student;
+          if (raw && (raw.nama || raw.id)) {
+            list.push({ ...raw, id: raw.id || docSnap.id });
+          }
         });
+
         if (list.length > 0) {
-          onUpdate(sortStudentsAlphabetically(list));
+          const sorted = sortStudentsAlphabetically(list);
+          saveStoredStudents(sorted);
+          try {
+            localStorage.setItem('sekolahku_students_seeded', 'true');
+          } catch {}
+          onUpdate(sorted);
           return;
         }
-        if (!snapshot.metadata?.fromCache) {
-          void getDocs(query(collection(db, STUDENTS_COLLECTION), limit(1000)))
-            .then((legacySnap) => {
+
+        // Jika koleksi terpisah masih kosong saat online, cek fallback sekali ke bundled/students & root legacy
+        if (!snapshot.metadata?.fromCache && !checkedFallback) {
+          checkedFallback = true;
+          void readBundledDocOnce<Record<string, any>>(IMMUTABLE_BUNDLE_IDS.STUDENTS, npsn)
+            .then(async (bundledData) => {
+              const bundledList = extractStudentsFromBundledDoc(bundledData);
+              if (bundledList.length > 0) {
+                const sorted = sortStudentsAlphabetically(bundledList);
+                saveStoredStudents(sorted);
+                onUpdate(sorted);
+                return;
+              }
+              const legacySnap = await getDocs(query(collection(db, STUDENTS_COLLECTION), limit(1000)));
               const legacyList: Student[] = [];
               legacySnap.forEach((d) => {
-                legacyList.push({ ...(d.data() as Student), id: d.id });
+                const raw = d.data() as Student;
+                if (raw && (raw.nama || raw.id)) {
+                  legacyList.push({ ...raw, id: raw.id || d.id });
+                }
               });
-              onUpdate(sortStudentsAlphabetically(legacyList));
+              if (legacyList.length > 0) {
+                const sorted = sortStudentsAlphabetically(legacyList);
+                saveStoredStudents(sorted);
+                onUpdate(sorted);
+              }
             })
-            .catch(() => onUpdate([]));
+            .catch(() => {});
         }
       },
       (error) => {
@@ -600,55 +653,6 @@ export function subscribeToStudentsCollection(
         if (onError) onError(error);
       }
     );
-  };
-
-  try {
-    const unsubBundled = onSnapshot(
-      doc(db, 'schools', npsn, 'bundled', IMMUTABLE_BUNDLE_IDS.STUDENTS),
-      (snap) => {
-        if (isDeletingRef.current) return;
-        if (!snap.exists()) {
-          if (!snap.metadata?.fromCache && !bundledReady) {
-            startFallbackCollectionMigration();
-          }
-          return;
-        }
-
-        const bundleData = snap.data() as Record<string, any>;
-        const extracted = extractStudentsFromBundledDoc(bundleData);
-        const hasExplicitContainer = Boolean(
-          bundleData && (Array.isArray(bundleData.list) || bundleData.itemsById)
-        );
-
-        if (extracted.length > 0 || hasExplicitContainer) {
-          bundledReady = true;
-          if (unsubFallbackCollection) {
-            unsubFallbackCollection();
-            unsubFallbackCollection = null;
-          }
-          const sorted = sortStudentsAlphabetically(extracted);
-          saveStoredStudents(sorted);
-          if (sorted.length > 0) {
-            localStorage.setItem('sekolahku_students_seeded', 'true');
-          }
-          onUpdate(sorted);
-        } else if (!snap.metadata?.fromCache) {
-          startFallbackCollectionMigration();
-        }
-      },
-      (error) => {
-        logFirestoreError(error, OperationType.LIST, `schools/${npsn}/bundled/students`);
-        if (onError) onError(error);
-      }
-    );
-
-    return () => {
-      unsubBundled();
-      if (unsubFallbackCollection) {
-        unsubFallbackCollection();
-        unsubFallbackCollection = null;
-      }
-    };
   } catch (e) {
     logFirestoreError(e, OperationType.LIST, tenantPath);
     return () => {};

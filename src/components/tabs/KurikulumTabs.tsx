@@ -113,6 +113,8 @@ import {
   clearAllCpTpInklusiStorageAndCloud,
   clearAllCpTpRegulerStorageAndCloud,
 } from '../../utils/cpTpClearingService';
+import { saveSingleSubjectCpTpRegulerToCloud } from '../../utils/cpTpRegulerFirestore';
+import { formatFirebaseTechnicalError } from '../../utils/firebase';
 
 interface Props {
   subType: 'cp' | 'tp' | 'kktp' | 'ekskul' | 'kokurikuler';
@@ -421,31 +423,40 @@ export const KurikulumTabs: React.FC<Props> = ({
   const activeCheckedDimensions = dimensiList.filter((d) => d.checked);
   const isMaxDimensionsReached = activeCheckedDimensions.length >= MAX_KOKURIKULER_DIMENSIONS;
 
-  const persistKokurikulerState = (
+  const persistKokurikulerState = async (
     nextDims: DimensiItem[],
     nextRatings = ratings,
     nextNotes = studentNotes
-  ) => {
+  ): Promise<boolean> => {
     const selectedIds = clampSelectedDimensions(
       nextDims.filter((d) => d.checked).map((d) => d.id)
     );
-    void saveKokurikulerConfig(
-      {
-        id: '',
-        academicYear: activeYear,
-        semester: activeSemester,
-        className: selectedClass,
-        temaProyek,
-        namaProyek,
-        deskripsiProyek,
-        selectedDimensionIds: selectedIds,
-        ratings: nextRatings,
-        studentNotes: nextNotes,
-        updatedAt: new Date().toISOString(),
-        updatedBy: activeUser?.name || 'Guru',
-      },
-      profile?.npsn
-    );
+    try {
+      await saveKokurikulerConfig(
+        {
+          id: '',
+          academicYear: activeYear,
+          semester: activeSemester,
+          className: selectedClass,
+          temaProyek,
+          namaProyek,
+          deskripsiProyek,
+          selectedDimensionIds: selectedIds,
+          ratings: nextRatings,
+          studentNotes: nextNotes,
+          updatedAt: new Date().toISOString(),
+          updatedBy: activeUser?.name || 'Guru',
+        },
+        profile?.npsn
+      );
+      return true;
+    } catch (err) {
+      showToast(
+        `Gagal menyimpan Kokurikuler ke Firestore: ${formatFirebaseTechnicalError(err).display}`,
+        'error'
+      );
+      return false;
+    }
   };
 
   // Toggle single dimension checkbox (Maksimal 3 Dimensi)
@@ -464,23 +475,25 @@ export const KurikulumTabs: React.FC<Props> = ({
       d.id === dimId ? { ...d, checked: !d.checked } : d
     );
     setDimensiList(nextList);
-    persistKokurikulerState(nextList);
+    void persistKokurikulerState(nextList);
   };
 
   // Reset Default (3 Dimensi)
-  const handleResetDefaultDimensi = () => {
+  const handleResetDefaultDimensi = async () => {
     if (isReadOnly) return;
     const nextList = dimensiList.map((d) => ({
       ...d,
       checked: DEFAULT_THREE_DIMENSION_IDS.includes(d.id),
     }));
     setDimensiList(nextList);
-    persistKokurikulerState(nextList);
-    showToast('Dimensi berhasil di-reset ke standar 3 Dimensi Profil Lulusan!', 'success');
+    const ok = await persistKokurikulerState(nextList);
+    if (ok) {
+      showToast('Dimensi berhasil di-reset ke standar 3 Dimensi Profil Lulusan!', 'success');
+    }
   };
 
   // Terapkan & Ceklis from dropdown (menghormati batas maks 3)
-  const handleApplyDropdownDimensi = () => {
+  const handleApplyDropdownDimensi = async () => {
     if (isReadOnly) return;
     const target = dimensiList.find((d) => d.id === selectedDimensiDropdown);
     if (!target) return;
@@ -495,30 +508,36 @@ export const KurikulumTabs: React.FC<Props> = ({
       d.id === selectedDimensiDropdown ? { ...d, checked: true } : d
     );
     setDimensiList(nextList);
-    persistKokurikulerState(nextList);
-    showToast('Dimensi berhasil diterapkan dan diceklis!', 'success');
+    const ok = await persistKokurikulerState(nextList);
+    if (ok) {
+      showToast('Dimensi berhasil diterapkan dan diceklis!', 'success');
+    }
   };
 
   // Set Semua Mahir (BSH)
-  const handleSetSemuaMahir = () => {
+  const handleSetSemuaMahir = async () => {
     if (isReadOnly) return;
     const newRatings: Record<string, KokurikulerPredikatCode> = { ...ratings };
     activeCheckedDimensions.forEach((dim) => {
       newRatings[`${selectedStudent.id}_${dim.id}`] = 'BSH';
     });
     setRatings(newRatings);
-    persistKokurikulerState(dimensiList, newRatings, studentNotes);
-    showToast(`Seluruh dimensi aktif untuk ${selectedStudent.nama} diset BSH (Mahir)!`, 'success');
+    const ok = await persistKokurikulerState(dimensiList, newRatings, studentNotes);
+    if (ok) {
+      showToast(`Seluruh dimensi aktif untuk ${selectedStudent.nama} diset BSH (Mahir)!`, 'success');
+    }
   };
 
   // Save assessment for current student
-  const handleSaveStudentAssessment = () => {
+  const handleSaveStudentAssessment = async () => {
     if (isReadOnly) return;
-    persistKokurikulerState(dimensiList, ratings, studentNotes);
-    showToast(`Penilaian Kokurikuler ${selectedStudent.nama} (maks 3 dimensi) berhasil disimpan ke e-Rapor!`, 'success');
+    const ok = await persistKokurikulerState(dimensiList, ratings, studentNotes);
+    if (ok) {
+      showToast(`Penilaian Kokurikuler ${selectedStudent.nama} (maks 3 dimensi) berhasil disimpan ke Firestore & e-Rapor!`, 'success');
+    }
   };
 
-  const handleAddEkskul = (e: React.FormEvent) => {
+  const handleAddEkskul = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isReadOnly) {
       showToast('Mode Lihat Saja: tidak dapat menambah ekstrakurikuler.', 'error');
@@ -541,25 +560,33 @@ export const KurikulumTabs: React.FC<Props> = ({
     setEkskulList(updated);
     localStorage.setItem('sekolahku_ekskul_list', JSON.stringify(updated));
     notifyStorageMutation('sekolahku_ekskul_list');
-    void saveEkskulListToCloud(updated, profile?.npsn);
-    setNewEkskulNama('');
-    setNewEkskulPembina('');
-    showToast(`Ekstrakurikuler ${newItem.nama} berhasil ditambahkan!`, 'success');
+    try {
+      await saveEkskulListToCloud(updated, profile?.npsn);
+      setNewEkskulNama('');
+      setNewEkskulPembina('');
+      showToast(`Ekstrakurikuler ${newItem.nama} berhasil ditambahkan & disimpan ke Firestore!`, 'success');
+    } catch (err) {
+      showToast(`Gagal menyimpan ekstrakurikuler ke Firestore: ${formatFirebaseTechnicalError(err).display}`, 'error');
+    }
   };
 
-  const handleDeleteEkskul = (index: number, nama: string) => {
+  const handleDeleteEkskul = async (index: number, nama: string) => {
     if (isReadOnly) return;
     if (confirm(`Apakah Anda yakin ingin menghapus ekstrakurikuler "${nama}"?`)) {
       const updated = ekskulList.filter((_, i) => i !== index);
       setEkskulList(updated);
       localStorage.setItem('sekolahku_ekskul_list', JSON.stringify(updated));
       notifyStorageMutation('sekolahku_ekskul_list');
-      void saveEkskulListToCloud(updated, profile?.npsn);
-      showToast(`Ekstrakurikuler ${nama} berhasil dihapus!`, 'success');
+      try {
+        await saveEkskulListToCloud(updated, profile?.npsn);
+        showToast(`Ekstrakurikuler ${nama} berhasil dihapus dari Firestore!`, 'success');
+      } catch (err) {
+        showToast(`Gagal menghapus ekstrakurikuler di Firestore: ${formatFirebaseTechnicalError(err).display}`, 'error');
+      }
     }
   };
 
-  const handleToggleMember = (ekskulId: string, studentId: string) => {
+  const handleToggleMember = async (ekskulId: string, studentId: string) => {
     if (isReadOnly) return;
     const updated = ekskulList.map((ek) => {
       if (ek.id === ekskulId) {
@@ -574,10 +601,14 @@ export const KurikulumTabs: React.FC<Props> = ({
     setEkskulList(updated);
     localStorage.setItem('sekolahku_ekskul_list', JSON.stringify(updated));
     notifyStorageMutation('sekolahku_ekskul_list');
-    void saveEkskulListToCloud(updated, profile?.npsn);
+    try {
+      await saveEkskulListToCloud(updated, profile?.npsn);
+    } catch (err) {
+      showToast(`Gagal menyimpan anggota ekstrakurikuler ke Firestore: ${formatFirebaseTechnicalError(err).display}`, 'error');
+    }
   };
 
-  const handleSelectAllClassMembers = (ekskulId: string, classToSelect: string) => {
+  const handleSelectAllClassMembers = async (ekskulId: string, classToSelect: string) => {
     if (isReadOnly) return;
     const targetStudents = students.filter(
       (s) => classToSelect === 'all' || s.kelas === classToSelect
@@ -594,14 +625,18 @@ export const KurikulumTabs: React.FC<Props> = ({
     setEkskulList(updated);
     localStorage.setItem('sekolahku_ekskul_list', JSON.stringify(updated));
     notifyStorageMutation('sekolahku_ekskul_list');
-    void saveEkskulListToCloud(updated, profile?.npsn);
-    showToast(
-      `Seluruh siswa ${classToSelect === 'all' ? 'sekolah' : classToSelect} berhasil ditambahkan ke ekstrakurikuler!`,
-      'success'
-    );
+    try {
+      await saveEkskulListToCloud(updated, profile?.npsn);
+      showToast(
+        `Seluruh siswa ${classToSelect === 'all' ? 'sekolah' : classToSelect} berhasil ditambahkan ke ekstrakurikuler!`,
+        'success'
+      );
+    } catch (err) {
+      showToast(`Gagal menyimpan anggota ekstrakurikuler: ${formatFirebaseTechnicalError(err).display}`, 'error');
+    }
   };
 
-  const handleClearClassMembers = (ekskulId: string, classToClear: string) => {
+  const handleClearClassMembers = async (ekskulId: string, classToClear: string) => {
     if (isReadOnly) return;
     const targetStudents = students.filter(
       (s) => classToClear === 'all' || s.kelas === classToClear
@@ -617,11 +652,15 @@ export const KurikulumTabs: React.FC<Props> = ({
     setEkskulList(updated);
     localStorage.setItem('sekolahku_ekskul_list', JSON.stringify(updated));
     notifyStorageMutation('sekolahku_ekskul_list');
-    void saveEkskulListToCloud(updated, profile?.npsn);
-    showToast(
-      `Daftar siswa ${classToClear === 'all' ? 'sekolah' : classToClear} dihapus dari ekstrakurikuler!`,
-      'success'
-    );
+    try {
+      await saveEkskulListToCloud(updated, profile?.npsn);
+      showToast(
+        `Daftar siswa ${classToClear === 'all' ? 'sekolah' : classToClear} dihapus dari ekstrakurikuler!`,
+        'success'
+      );
+    } catch (err) {
+      showToast(`Gagal menyimpan perubahan anggota ekstrakurikuler: ${formatFirebaseTechnicalError(err).display}`, 'error');
+    }
   };
 
   const handleOpenEditPembina = (ek: { id?: string; nama: string; pembina: string }) => {
@@ -630,7 +669,7 @@ export const KurikulumTabs: React.FC<Props> = ({
     setTempPembinaName(ek.pembina);
   };
 
-  const handleSaveEditPembina = () => {
+  const handleSaveEditPembina = async () => {
     if (isReadOnly) return;
     if (!editingPembinaEkskul || !tempPembinaName.trim()) {
       showToast('Nama pembina tidak boleh kosong!', 'error');
@@ -645,31 +684,45 @@ export const KurikulumTabs: React.FC<Props> = ({
     setEkskulList(updated);
     localStorage.setItem('sekolahku_ekskul_list', JSON.stringify(updated));
     notifyStorageMutation('sekolahku_ekskul_list');
-    void saveEkskulListToCloud(updated, profile?.npsn);
-    showToast(`Pembina ekstrakurikuler ${editingPembinaEkskul.nama} berhasil diperbarui menjadi "${tempPembinaName.trim()}"!`, 'success');
-    setEditingPembinaEkskul(null);
-    setTempPembinaName('');
+    try {
+      await saveEkskulListToCloud(updated, profile?.npsn);
+      showToast(`Pembina ekstrakurikuler ${editingPembinaEkskul.nama} berhasil diperbarui menjadi "${tempPembinaName.trim()}"!`, 'success');
+      setEditingPembinaEkskul(null);
+      setTempPembinaName('');
+    } catch (err) {
+      showToast(`Gagal menyimpan pembina ke Firestore: ${formatFirebaseTechnicalError(err).display}`, 'error');
+    }
   };
 
   // Handlers for CP & TP editing & adding
-  const handleSaveCpEdit = () => {
+  const handleSaveCpEdit = async () => {
     if (isReadOnly) {
       showToast('Mode Lihat Saja: tidak dapat mengubah CP.', 'error');
       return;
     }
-    const updated = currentClassSubjects.map((s) => {
-      if (s.id === selectedSubjectId) {
-        return {
-          ...s,
-          description: cpEditText,
-        };
-      }
-      return s;
-    });
+    const targetSub = currentClassSubjects.find((s) => s.id === selectedSubjectId);
+    if (!targetSub) return;
+    const savedSubject: Subject = {
+      ...targetSub,
+      description: cpEditText,
+    };
+    const updated = currentClassSubjects.map((s) =>
+      s.id === selectedSubjectId ? savedSubject : s
+    );
     saveStoredSubjectsForClass(selectedClass, updated);
-    onUpdateSubjects?.(updated, selectedClass);
-    setIsEditingCp(false);
-    showToast(`Deskripsi CP untuk ${selectedSubject?.name} Jenjang Kelas ${gradeNum} (${gradeSiblingsLabel}) berhasil disimpan dan disinkronkan!`, 'success');
+    try {
+      await saveSingleSubjectCpTpRegulerToCloud({
+        className: selectedClass,
+        subject: savedSubject,
+        updatedBy: activeUser?.name || 'Guru',
+        npsn: profile?.npsn,
+      });
+      onUpdateSubjects?.(updated, selectedClass);
+      setIsEditingCp(false);
+      showToast(`Deskripsi CP untuk ${savedSubject.name} Jenjang Kelas ${gradeNum} (${gradeSiblingsLabel}) berhasil disimpan ke Firestore!`, 'success');
+    } catch (err) {
+      showToast(`Gagal menyimpan CP ke Firestore: ${formatFirebaseTechnicalError(err).display}`, 'error');
+    }
   };
 
   const isSelectedSeniSubject = Boolean(
@@ -679,28 +732,37 @@ export const KurikulumTabs: React.FC<Props> = ({
   );
   const activeSeniBranch = extractSeniBudayaBranch(selectedSubject?.name);
 
-  const handleChangeSeniBranch = (branch: SeniBudayaBranch) => {
+  const handleChangeSeniBranch = async (branch: SeniBudayaBranch) => {
     if (isReadOnly || !selectedSubject) return;
     const preset = getSeniBudayaPreset(gradeNum, branch);
+    const savedSubject: Subject = {
+      ...selectedSubject,
+      name: preset.name,
+      description: preset.description,
+      tujuanPembelajaran: preset.tujuanPembelajaran,
+    };
     const updated = currentClassSubjects.map((s) =>
-      s.id === selectedSubject.id
-        ? {
-            ...s,
-            name: preset.name,
-            description: preset.description,
-            tujuanPembelajaran: preset.tujuanPembelajaran,
-          }
-        : s
+      s.id === selectedSubject.id ? savedSubject : s
     );
     saveStoredSubjectsForClass(selectedClass, updated);
-    onUpdateSubjects?.(updated, selectedClass);
     if (isEditingCp) {
       setCpEditText(preset.description);
     }
-    showToast(
-      `Pilihan Seni dan Budaya Kelas ${gradeNum} (${gradeSiblingsLabel}) diset ke ${branch} beserta CP & TP-nya.`,
-      'success'
-    );
+    try {
+      await saveSingleSubjectCpTpRegulerToCloud({
+        className: selectedClass,
+        subject: savedSubject,
+        updatedBy: activeUser?.name || 'Guru',
+        npsn: profile?.npsn,
+      });
+      onUpdateSubjects?.(updated, selectedClass);
+      showToast(
+        `Pilihan Seni dan Budaya Kelas ${gradeNum} (${gradeSiblingsLabel}) diset ke ${branch} & disimpan ke Firestore.`,
+        'success'
+      );
+    } catch (err) {
+      showToast(`Gagal menyimpan cabang Seni Budaya ke Firestore: ${formatFirebaseTechnicalError(err).display}`, 'error');
+    }
   };
 
   const handleOpenAddCpModal = () => {
@@ -739,7 +801,7 @@ export const KurikulumTabs: React.FC<Props> = ({
     }
   };
 
-  const handleAddNewCp = (e: React.FormEvent) => {
+  const handleAddNewCp = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isReadOnly) {
       showToast('Mode Lihat Saja: tidak dapat menambah CP.', 'error');
@@ -772,23 +834,30 @@ export const KurikulumTabs: React.FC<Props> = ({
     const existingSubject = existingIdx >= 0 ? currentClassSubjects[existingIdx] : undefined;
 
     if (existingSubject) {
-      // Perbarui CP mata pelajaran yang sudah ada
-      const updated = currentClassSubjects.map((s) => {
-        if (s.id === existingSubject.id) {
-          return {
-            ...s,
-            code: newCpCode.trim() || s.code,
-            description: newCpDescription.trim(),
-          };
-        }
-        return s;
-      });
+      const savedSubject: Subject = {
+        ...existingSubject,
+        code: newCpCode.trim() || existingSubject.code,
+        description: newCpDescription.trim(),
+      };
+      const updated = currentClassSubjects.map((s) =>
+        s.id === existingSubject.id ? savedSubject : s
+      );
       saveStoredSubjectsForClass(selectedClass, updated);
-      onUpdateSubjects?.(updated, selectedClass);
       setSelectedSubjectId(existingSubject.id);
-      showToast(`Capaian Pembelajaran (CP) untuk ${existingSubject.name} Jenjang Kelas ${gradeNum} (${gradeSiblingsLabel}) berhasil diperbarui dan disinkronkan!`, 'success');
+      try {
+        await saveSingleSubjectCpTpRegulerToCloud({
+          className: selectedClass,
+          subject: savedSubject,
+          updatedBy: activeUser?.name || 'Guru',
+          npsn: profile?.npsn,
+        });
+        onUpdateSubjects?.(updated, selectedClass);
+        showToast(`Capaian Pembelajaran (CP) untuk ${existingSubject.name} Jenjang Kelas ${gradeNum} (${gradeSiblingsLabel}) berhasil disimpan ke Firestore!`, 'success');
+      } catch (err) {
+        showToast(`Gagal menyimpan CP ke Firestore: ${formatFirebaseTechnicalError(err).display}`, 'error');
+        return;
+      }
     } else {
-      // Tambah Mapel & CP baru (disinkronkan otomatis ke seluruh rombel paralel pada jenjang yang sama)
       const code = newCpCode.trim() || normalizedTargetName.substring(0, 4).toUpperCase();
       const newSubject: Subject = {
         id: `s_k${gradeNum}_custom_${Date.now()}`,
@@ -804,9 +873,20 @@ export const KurikulumTabs: React.FC<Props> = ({
       };
       const updated = [...currentClassSubjects, newSubject];
       saveStoredSubjectsForClass(selectedClass, updated);
-      onUpdateSubjects?.(updated, selectedClass);
       setSelectedSubjectId(newSubject.id);
-      showToast(`Capaian Pembelajaran (CP) baru untuk ${newSubject.name} Jenjang Kelas ${gradeNum} (${gradeSiblingsLabel}) berhasil ditambahkan dan disinkronkan!`, 'success');
+      try {
+        await saveSingleSubjectCpTpRegulerToCloud({
+          className: selectedClass,
+          subject: newSubject,
+          updatedBy: activeUser?.name || 'Guru',
+          npsn: profile?.npsn,
+        });
+        onUpdateSubjects?.(updated, selectedClass);
+        showToast(`Capaian Pembelajaran (CP) baru untuk ${newSubject.name} Jenjang Kelas ${gradeNum} (${gradeSiblingsLabel}) berhasil disimpan ke Firestore!`, 'success');
+      } catch (err) {
+        showToast(`Gagal menyimpan CP baru ke Firestore: ${formatFirebaseTechnicalError(err).display}`, 'error');
+        return;
+      }
     }
 
     setIsAddCpModalOpen(false);
@@ -817,7 +897,7 @@ export const KurikulumTabs: React.FC<Props> = ({
     setCustomMapelName('');
   };
 
-  const handleAddNewTp = (e: React.FormEvent) => {
+  const handleAddNewTp = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isReadOnly) {
       showToast('Mode Lihat Saja: tidak dapat menambah TP.', 'error');
@@ -830,65 +910,89 @@ export const KurikulumTabs: React.FC<Props> = ({
     const target = selectedSubject;
     if (!target) return;
 
-    const updated = currentClassSubjects.map((s) => {
-      if (s.id === target.id) {
-        return {
-          ...s,
-          tujuanPembelajaran: [...(s.tujuanPembelajaran || []), newTpText.trim()],
-        };
-      }
-      return s;
-    });
+    const savedSubject: Subject = {
+      ...target,
+      tujuanPembelajaran: [...(target.tujuanPembelajaran || []), newTpText.trim()],
+    };
+    const updated = currentClassSubjects.map((s) =>
+      s.id === target.id ? savedSubject : s
+    );
     saveStoredSubjectsForClass(selectedClass, updated);
-    onUpdateSubjects?.(updated, selectedClass);
-    setIsAddTpModalOpen(false);
-    setNewTpText('');
-    showToast(`Tujuan Pembelajaran (TP) baru untuk ${target.name} Jenjang Kelas ${gradeNum} (${gradeSiblingsLabel}) berhasil ditambahkan dan tersinkron ke semua rombel paralel, Bank Soal & Rapor!`, 'success');
+    try {
+      await saveSingleSubjectCpTpRegulerToCloud({
+        className: selectedClass,
+        subject: savedSubject,
+        updatedBy: activeUser?.name || 'Guru',
+        npsn: profile?.npsn,
+      });
+      onUpdateSubjects?.(updated, selectedClass);
+      setIsAddTpModalOpen(false);
+      setNewTpText('');
+      showToast(`Tujuan Pembelajaran (TP) baru untuk ${target.name} Jenjang Kelas ${gradeNum} (${gradeSiblingsLabel}) berhasil disimpan ke Firestore!`, 'success');
+    } catch (err) {
+      showToast(`Gagal menyimpan TP baru ke Firestore: ${formatFirebaseTechnicalError(err).display}`, 'error');
+    }
   };
 
-  const handleSaveEditTp = (idx: number) => {
+  const handleSaveEditTp = async (idx: number) => {
     if (isReadOnly) return;
     if (!editingTpText.trim()) return;
     const target = selectedSubject;
     if (!target) return;
 
-    const updated = currentClassSubjects.map((s) => {
-      if (s.id === target.id) {
-        const nextTpList = [...(s.tujuanPembelajaran || [])];
-        nextTpList[idx] = editingTpText.trim();
-        return {
-          ...s,
-          tujuanPembelajaran: nextTpList,
-        };
-      }
-      return s;
-    });
+    const nextTpList = [...(target.tujuanPembelajaran || [])];
+    nextTpList[idx] = editingTpText.trim();
+    const savedSubject: Subject = {
+      ...target,
+      tujuanPembelajaran: nextTpList,
+    };
+    const updated = currentClassSubjects.map((s) =>
+      s.id === target.id ? savedSubject : s
+    );
     saveStoredSubjectsForClass(selectedClass, updated);
-    onUpdateSubjects?.(updated, selectedClass);
-    setEditingTpIndex(null);
-    setEditingTpText('');
-    showToast(`Tujuan Pembelajaran (TP ke-${idx + 1}) Jenjang Kelas ${gradeNum} (${gradeSiblingsLabel}) berhasil diperbarui dan tersinkron!`, 'success');
+    try {
+      await saveSingleSubjectCpTpRegulerToCloud({
+        className: selectedClass,
+        subject: savedSubject,
+        updatedBy: activeUser?.name || 'Guru',
+        npsn: profile?.npsn,
+      });
+      onUpdateSubjects?.(updated, selectedClass);
+      setEditingTpIndex(null);
+      setEditingTpText('');
+      showToast(`Tujuan Pembelajaran (TP ke-${idx + 1}) Jenjang Kelas ${gradeNum} (${gradeSiblingsLabel}) berhasil disimpan ke Firestore!`, 'success');
+    } catch (err) {
+      showToast(`Gagal menyimpan perubahan TP ke Firestore: ${formatFirebaseTechnicalError(err).display}`, 'error');
+    }
   };
 
-  const handleDeleteTp = (idx: number) => {
+  const handleDeleteTp = async (idx: number) => {
     if (isReadOnly) return;
     if (confirm(`Hapus Tujuan Pembelajaran (TP ke-${idx + 1}) dari Jenjang Kelas ${gradeNum} (${gradeSiblingsLabel})?`)) {
       const target = selectedSubject;
       if (!target) return;
 
-      const updated = currentClassSubjects.map((s) => {
-        if (s.id === target.id) {
-          const nextTpList = (s.tujuanPembelajaran || []).filter((_, i) => i !== idx);
-          return {
-            ...s,
-            tujuanPembelajaran: nextTpList,
-          };
-        }
-        return s;
-      });
+      const nextTpList = (target.tujuanPembelajaran || []).filter((_, i) => i !== idx);
+      const savedSubject: Subject = {
+        ...target,
+        tujuanPembelajaran: nextTpList,
+      };
+      const updated = currentClassSubjects.map((s) =>
+        s.id === target.id ? savedSubject : s
+      );
       saveStoredSubjectsForClass(selectedClass, updated);
-      onUpdateSubjects?.(updated, selectedClass);
-      showToast(`Tujuan Pembelajaran (TP) berhasil dihapus dari Jenjang Kelas ${gradeNum} (${gradeSiblingsLabel})!`, 'success');
+      try {
+        await saveSingleSubjectCpTpRegulerToCloud({
+          className: selectedClass,
+          subject: savedSubject,
+          updatedBy: activeUser?.name || 'Guru',
+          npsn: profile?.npsn,
+        });
+        onUpdateSubjects?.(updated, selectedClass);
+        showToast(`Tujuan Pembelajaran (TP) berhasil dihapus dari Firestore untuk Jenjang Kelas ${gradeNum}!`, 'success');
+      } catch (err) {
+        showToast(`Gagal menghapus TP di Firestore: ${formatFirebaseTechnicalError(err).display}`, 'error');
+      }
     }
   };
 
@@ -908,9 +1012,9 @@ export const KurikulumTabs: React.FC<Props> = ({
       }
       await saveBatchInklusiCpTpItems(parsed, profile?.npsn);
       setInklusiItems(getLocalInklusiCpTpItems());
-      showToast(`Berhasil mengimpor & memetakan ${parsed.length} butir CP & TP Inklusi/PDBK ke Master Mapel SERBU 21 (Tahun Ajaran ${activeYear})!`, 'success');
+      showToast(`Berhasil mengimpor & memetakan ${parsed.length} butir CP & TP Inklusi/PDBK langsung ke Firestore (TA ${activeYear})!`, 'success');
     } catch (err: any) {
-      showToast(`Gagal mengimpor file: ${err?.message || 'Format tidak valid'}`, 'error');
+      showToast(`Gagal mengimpor/menyimpan CP & TP Inklusi: ${formatFirebaseTechnicalError(err).display}`, 'error');
     } finally {
       setIsImportingInklusi(false);
     }
@@ -928,7 +1032,7 @@ export const KurikulumTabs: React.FC<Props> = ({
       showToast(res.summaryMessage, 'success');
       setIsImportCpTpModalOpen(false);
     } catch (err: any) {
-      showToast(`Gagal mengimpor file Excel CP & TP: ${err?.message || 'Format tidak valid'}`, 'error');
+      showToast(`Gagal mengimpor CP & TP Reguler ke Firestore: ${formatFirebaseTechnicalError(err).display}`, 'error');
     } finally {
       setIsProcessingCpTpImport(false);
     }
@@ -959,11 +1063,12 @@ export const KurikulumTabs: React.FC<Props> = ({
         },
         profile?.npsn
       );
+      setInklusiItems(getLocalInklusiCpTpItems());
       setInkFormDeskripsiTp('');
       setInkFormNisn('');
-      showToast('CP & TP Adaptif Inklusi/PDBK berhasil disimpan!', 'success');
+      showToast('CP & TP Adaptif Inklusi/PDBK berhasil disimpan langsung ke Firestore!', 'success');
     } catch (err: any) {
-      showToast(`Gagal menyimpan CP/TP Inklusi: ${err?.message || ''}`, 'error');
+      showToast(`Gagal menyimpan CP/TP Inklusi ke Firestore: ${formatFirebaseTechnicalError(err).display}`, 'error');
     }
   };
 
@@ -996,9 +1101,9 @@ export const KurikulumTabs: React.FC<Props> = ({
       );
       setInklusiItems(getLocalInklusiCpTpItems());
       setEditingInklusiItem(null);
-      showToast('Perubahan CP & TP Inklusi/PDBK berhasil disimpan!', 'success');
+      showToast('Perubahan CP & TP Inklusi/PDBK berhasil disimpan ke Firestore!', 'success');
     } catch (err: any) {
-      showToast(`Gagal menyimpan perubahan: ${err?.message || ''}`, 'error');
+      showToast(`Gagal menyimpan perubahan CP/TP Inklusi: ${formatFirebaseTechnicalError(err).display}`, 'error');
     } finally {
       setIsSavingInklusiEdit(false);
     }
@@ -1034,7 +1139,7 @@ export const KurikulumTabs: React.FC<Props> = ({
       setClearingMode(null);
       window.dispatchEvent(new Event('sekolahku-cloud-sync-updated'));
     } catch (err: any) {
-      showToast(`Gagal mengosongkan CP & TP: ${err?.message || ''}`, 'error');
+      showToast(`Gagal mengosongkan CP & TP di Firestore: ${formatFirebaseTechnicalError(err).display}`, 'error');
     } finally {
       setIsClearing(false);
     }
@@ -1426,7 +1531,18 @@ export const KurikulumTabs: React.FC<Props> = ({
                             </button>
                             <button
                               type="button"
-                              onClick={() => void deleteInklusiCpTpItem(it.id, profile?.npsn)}
+                              onClick={async () => {
+                                try {
+                                  await deleteInklusiCpTpItem(it.id, profile?.npsn);
+                                  setInklusiItems(getLocalInklusiCpTpItems());
+                                  showToast('Butir CP & TP Inklusi berhasil dihapus dari Firestore!', 'success');
+                                } catch (err) {
+                                  showToast(
+                                    `Gagal menghapus butir CP & TP Inklusi: ${formatFirebaseTechnicalError(err).display}`,
+                                    'error'
+                                  );
+                                }
+                              }}
                               className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 border border-transparent hover:border-rose-200 cursor-pointer transition"
                               title="Hapus item inklusi"
                             >
@@ -2161,10 +2277,11 @@ export const KurikulumTabs: React.FC<Props> = ({
                   initialAmbang={selectedSubject?.kktp || 76}
                   subjectLabel={selectedSubject?.name}
                   readOnly={isReadOnly}
-                  onApplyAmbang={(newAmbang) => {
+                  onApplyAmbang={async (newAmbang) => {
                     if (isReadOnly || !selectedSubject) return;
+                    const savedSubj: Subject = { ...selectedSubject, kktp: newAmbang };
                     const updated = currentClassSubjects.map((s) =>
-                      s.id === selectedSubject.id ? { ...s, kktp: newAmbang } : s
+                      s.id === selectedSubject.id ? savedSubj : s
                     );
                     saveStoredSubjectsForClass(selectedClass, updated);
                     onUpdateSubjects?.(updated, selectedClass);
@@ -2185,17 +2302,36 @@ export const KurikulumTabs: React.FC<Props> = ({
                       ...existingKktpMap,
                       [`${selectedClass}__${selectedSubject.id}`]: kktpEntry,
                     });
-                    void safeMergeBundledField({
-                      bundleId: IMMUTABLE_BUNDLE_IDS.KKTP_SETTINGS,
-                      rootField: 'byClassAndSubject',
-                      entryKey: `${selectedClass}__${selectedSubject.id}`,
-                      entryValue: kktpEntry,
-                      npsn: profile?.npsn,
-                    });
-                    showToast(
-                      `Ambang KKTP ${selectedSubject.name} diperbarui menjadi ${newAmbang} (disinkronkan se-jenjang)!`,
-                      'success'
-                    );
+                    try {
+                      const [mergeRes] = await Promise.all([
+                        safeMergeBundledField({
+                          bundleId: IMMUTABLE_BUNDLE_IDS.KKTP_SETTINGS,
+                          rootField: 'byClassAndSubject',
+                          entryKey: `${selectedClass}__${selectedSubject.id}`,
+                          entryValue: kktpEntry,
+                          npsn: profile?.npsn,
+                        }),
+                        saveSingleSubjectCpTpRegulerToCloud({
+                          className: selectedClass,
+                          subject: savedSubj,
+                          updatedBy: activeUser?.name || 'guru',
+                          npsn: profile?.npsn,
+                        }),
+                      ]);
+                      if (!mergeRes.ok && mergeRes.error) {
+                        showToast(`Gagal menyimpan KKTP ke Firestore: ${mergeRes.error}`, 'error');
+                        return;
+                      }
+                      showToast(
+                        `Ambang KKTP ${selectedSubject.name} diperbarui menjadi ${newAmbang} & disimpan ke Firestore!`,
+                        'success'
+                      );
+                    } catch (err) {
+                      showToast(
+                        `Gagal menyimpan KKTP ke Firestore: ${formatFirebaseTechnicalError(err).display}`,
+                        'error'
+                      );
+                    }
                   }}
                 />
 

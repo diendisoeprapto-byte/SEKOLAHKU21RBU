@@ -17,6 +17,7 @@ import {
   isFirestoreQuotaPaused,
   isQuotaExhaustedError,
   markFirestoreQuotaPaused,
+  sanitizeForFirestore,
 } from './firebase';
 import { CBTExam, CBTQuestion } from '../types';
 import { runWithoutStorageSync, saveStoredCBTExams, safeSetLocalStorage } from './storage';
@@ -36,19 +37,7 @@ function sanitizeExamId(rawId?: string, fallbackIdx: number = 0): string {
 }
 
 function stripUndefinedDeep<T>(value: T): T {
-  if (Array.isArray(value)) {
-    return value.map((item) => stripUndefinedDeep(item)) as unknown as T;
-  }
-  if (value && typeof value === 'object') {
-    const out: Record<string, any> = {};
-    Object.entries(value as Record<string, any>).forEach(([k, v]) => {
-      if (v !== undefined) {
-        out[k] = stripUndefinedDeep(v);
-      }
-    });
-    return out as T;
-  }
-  return value;
+  return sanitizeForFirestore(value);
 }
 
 function getUtf8ByteLength(obj: unknown): number {

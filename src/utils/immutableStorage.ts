@@ -10,16 +10,21 @@ import {
 import {
   db,
   enqueueOutboxWrite,
+  formatFirebaseTechnicalError,
   guardReadOnlyFirestore,
   isCurrentSessionReadOnly,
   isFirestoreQuotaPaused,
+  isPermissionDeniedError,
   isQuotaExhaustedError,
   markFirestoreQuotaPaused,
   notifyCloudSyncState,
   resolveTenantNpsn,
+  sanitizeForFirestore,
   withFirestoreWriteTimeout,
   isDataLoadedRef,
 } from './firebase';
+
+export { sanitizeForFirestore, formatFirebaseTechnicalError };
 
 export const SERBU21_LOCAL_PREFIX = 'serbu21_data_';
 
@@ -71,6 +76,23 @@ export function sanitizeBundleSegment(raw: string): string {
       .replace(/[^a-zA-Z0-9_-]+/g, '_')
       .replace(/^_+|_+$/g, '') || 'default'
   );
+}
+
+/**
+ * Menghasilkan kunci dokumen Firestore yang aman (`^[a-zA-Z0-9_-]+$`)
+ * serta dijamin <= maxLen karakter dengan hash deterministik bila dipotong.
+ */
+export function makeSafeDocKey(raw: string, maxLen: number = 180): string {
+  const clean = sanitizeBundleSegment(raw);
+  if (clean.length <= maxLen) return clean;
+  let hash = 2166136261;
+  for (let i = 0; i < raw.length; i++) {
+    hash ^= raw.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const hashSuffix = (hash >>> 0).toString(36).slice(0, 7);
+  const keepLen = Math.max(12, maxLen - hashSuffix.length - 1);
+  return `${clean.slice(0, keepLen).replace(/_+$/g, '')}_${hashSuffix}`;
 }
 
 export function getImmutableGradesBundleId(className: string, semester: string): string {
@@ -169,25 +191,7 @@ export function isEmptyCorePayload(value: unknown): boolean {
 }
 
 export function stripUndefinedDeep<T>(input: T): T {
-  if (input === null || input === undefined) return input;
-  if (Array.isArray(input)) {
-    return input
-      .filter((item) => item !== undefined)
-      .map((item) => stripUndefinedDeep(item)) as unknown as T;
-  }
-  if (typeof input === 'object') {
-    const proto = Object.getPrototypeOf(input);
-    if (proto !== Object.prototype && proto !== null) {
-      return input;
-    }
-    const out: Record<string, any> = {};
-    Object.entries(input as Record<string, any>).forEach(([k, v]) => {
-      if (v === undefined) return;
-      out[k] = stripUndefinedDeep(v);
-    });
-    return out as T;
-  }
-  return input;
+  return sanitizeForFirestore(input);
 }
 
 const BUNDLE_MAX_SAFE_CHARS = 760_000;
@@ -257,9 +261,21 @@ export async function safeWriteBundledDoc(params: {
   npsn?: string | null;
   merge?: boolean;
   allowEmptyWrite?: boolean;
-}): Promise<{ ok: boolean; blockedEmpty?: boolean; queued?: boolean }> {
+}): Promise<{
+  ok: boolean;
+  blockedEmpty?: boolean;
+  queued?: boolean;
+  error?: string;
+  errorCode?: string;
+  errorMessage?: string;
+}> {
   if (isCurrentSessionReadOnly()) {
-    return { ok: false };
+    return {
+      ok: false,
+      errorCode: 'read-only-session',
+      errorMessage: 'Sesi aktif adalah mode Lihat Saja.',
+      error: '[read-only-session] Sesi aktif adalah mode Lihat Saja.',
+    };
   }
   guardReadOnlyFirestore(`Simpan Bundled Cloud (${params.bundleId})`);
 
@@ -302,7 +318,11 @@ export async function safeWriteBundledDoc(params: {
       params.merge !== false
     );
     notifyCloudSyncState('offline');
-    return { ok: false, queued: true };
+    const code = isFirestoreQuotaPaused() ? 'resource-exhausted' : 'offline';
+    const message = isFirestoreQuotaPaused()
+      ? 'Kuota harian Firestore sedang terjeda sementara; perubahan masuk antrean sinkronisasi.'
+      : 'Perangkat sedang offline; perubahan masuk antrean sinkronisasi.';
+    return { ok: false, queued: true, errorCode: code, errorMessage: message, error: `[${code}] ${message}` };
   }
 
   notifyCloudSyncState('syncing');
@@ -310,32 +330,63 @@ export async function safeWriteBundledDoc(params: {
     await withFirestoreWriteTimeout(
       setDoc(
         doc(db, 'schools', tenant, 'bundled', params.bundleId),
-        {
+        sanitizeForFirestore({
           ...safeData,
           serverTime: serverTimestamp(),
-        },
+        }),
         { merge: params.merge !== false }
       ),
       `bundled/${params.bundleId}`,
-      6000
+      8000
     );
     notifyCloudSyncState('connected');
     return { ok: true };
   } catch (err) {
+    const tech = formatFirebaseTechnicalError(err);
     if (isQuotaExhaustedError(err) || isFirestoreQuotaPaused()) {
       markFirestoreQuotaPaused(err);
-    } else {
-      notifyCloudSyncState(
-        typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'connected'
+      enqueueOutboxWrite(
+        ['schools', tenant, 'bundled', params.bundleId],
+        'set',
+        safeData,
+        params.merge !== false
       );
+      return {
+        ok: false,
+        queued: true,
+        errorCode: tech.code,
+        errorMessage: tech.message,
+        error: tech.display,
+      };
     }
+    if (isPermissionDeniedError(err) || tech.code === 'invalid-argument') {
+      notifyCloudSyncState('offline');
+      console.error(`[Firestore Error bundled/${params.bundleId}]`, tech.display, err);
+      return {
+        ok: false,
+        queued: false,
+        errorCode: tech.code,
+        errorMessage: tech.message,
+        error: tech.display,
+      };
+    }
+    notifyCloudSyncState(
+      typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'connected'
+    );
     enqueueOutboxWrite(
       ['schools', tenant, 'bundled', params.bundleId],
       'set',
       safeData,
       params.merge !== false
     );
-    return { ok: false, queued: true };
+    console.warn(`[Firestore Bundled Write Warning bundled/${params.bundleId}]`, tech.display);
+    return {
+      ok: false,
+      queued: true,
+      errorCode: tech.code,
+      errorMessage: tech.message,
+      error: tech.display,
+    };
   }
 }
 
@@ -349,7 +400,14 @@ export async function safeMergeBundledField(params: {
   entryValue: unknown;
   extraFields?: Record<string, any>;
   npsn?: string | null;
-}): Promise<{ ok: boolean; blockedEmpty?: boolean; queued?: boolean }> {
+}): Promise<{
+  ok: boolean;
+  blockedEmpty?: boolean;
+  queued?: boolean;
+  error?: string;
+  errorCode?: string;
+  errorMessage?: string;
+}> {
   if (isEmptyCorePayload(params.entryValue)) {
     console.warn(
       `[Write-Guard] Field kosong (${params.rootField}.${params.entryKey}) ke bundled/${params.bundleId} diblokir.`

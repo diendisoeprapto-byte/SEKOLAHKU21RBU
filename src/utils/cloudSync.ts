@@ -15,6 +15,7 @@ import {
   isQuotaExhaustedError,
   markFirestoreQuotaPaused,
   notifyCloudSyncState,
+  sanitizeForFirestore,
   tenantDoc,
   withFirestoreWriteTimeout,
 } from './firebase';
@@ -1153,11 +1154,13 @@ async function pushSnapshotAndPrimaryDocs(
       updatedBy: username,
     });
 
+    const sanitizedPrimaryPayload = sanitizeForFirestore(primaryPayload);
+
     await withFirestoreWriteTimeout(
       setDoc(
         tenantDoc(PRIMARY_DOC_PATH, PRIMARY_DOC_ID),
         {
-          ...primaryPayload,
+          ...sanitizedPrimaryPayload,
           students: deleteField(),
           teachers: deleteField(),
           attendance: deleteField(),

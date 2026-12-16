@@ -30,13 +30,46 @@ export const USER_FIREBASE_CONFIG = {
   measurementId: firebaseAppletConfig.measurementId,
 };
 
+export function assertValidFirebaseConfig(
+  cfg: Record<string, any> = USER_FIREBASE_CONFIG
+): { valid: boolean; reason?: string } {
+  const isPlaceholder = (val: unknown): boolean => {
+    const s = String(val || '').trim();
+    if (!s) return true;
+    const lower = s.toLowerCase();
+    return (
+      lower.includes('placeholder') ||
+      lower.includes('your_') ||
+      lower.includes('your-') ||
+      lower === 'xxx' ||
+      lower === 'null' ||
+      lower === 'undefined'
+    );
+  };
+  const missing: string[] = [];
+  if (isPlaceholder(cfg.apiKey)) missing.push('apiKey');
+  if (isPlaceholder(cfg.projectId)) missing.push('projectId');
+  if (isPlaceholder(cfg.appId)) missing.push('appId');
+  if (isPlaceholder(cfg.authDomain)) missing.push('authDomain');
+
+  if (missing.length > 0) {
+    const reason = `Konfigurasi Firebase tidak valid/kosong pada field: ${missing.join(', ')}`;
+    console.error('[Firebase Config Error]', reason);
+    return { valid: false, reason };
+  }
+  return { valid: true };
+}
+
+const _firebaseConfigCheck = assertValidFirebaseConfig(USER_FIREBASE_CONFIG);
+if (!_firebaseConfigCheck.valid) {
+  throw new Error(_firebaseConfigCheck.reason);
+}
+
 // Initialize Firebase App (Singleton)
 export const app =
   getApps().length === 0 ? initializeApp(USER_FIREBASE_CONFIG) : getApp();
 
 // Initialize Firestore Singleton with memoryLocalCache + long-polling auto-detect.
-// Persistent local data & offline outbox are managed safely via localStorage + idbStorage + serbu21_pending_sync_queue
-// so Firestore's internal IndexedDB queue never gets stuck in infinite backoff retry loops on resource-exhausted.
 let firestoreInstance: Firestore;
 try {
   firestoreInstance = initializeFirestore(
@@ -215,6 +248,77 @@ export interface FirestoreErrorInfo {
       email?: string | null;
     }[];
   };
+}
+
+function isFirestoreSentinelOrSpecial(val: unknown): boolean {
+  if (!val || typeof val !== 'object') return false;
+  if (val instanceof Date) return true;
+  if (typeof (val as { toDate?: unknown }).toDate === 'function') return true;
+  const ctorName = (val as { constructor?: { name?: string } }).constructor?.name || '';
+  if (
+    ctorName.includes('FieldValue') ||
+    ctorName.includes('Timestamp') ||
+    '_methodName' in (val as Record<string, unknown>)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Membersihkan seluruh properti / elemen array bernilai `undefined` (menjadi `null`)
+ * serta angka tidak valid (`NaN` / `Infinity` -> `null`) secara rekursif sebelum
+ * memanggil `setDoc` / `updateDoc` / `writeBatch` agar Firestore tidak menolak transaksi.
+ */
+export function sanitizeForFirestore<T>(obj: T): T {
+  if (obj === undefined) return null as unknown as T;
+  if (obj === null) return obj;
+  if (typeof obj === 'number') {
+    return (Number.isFinite(obj) ? obj : null) as unknown as T;
+  }
+  if (typeof obj !== 'object') return obj;
+  if (isFirestoreSentinelOrSpecial(obj)) return obj;
+
+  if (Array.isArray(obj)) {
+    return obj.map((item) =>
+      item === undefined ? null : sanitizeForFirestore(item)
+    ) as unknown as T;
+  }
+
+  const out: Record<string, any> = {};
+  for (const [k, v] of Object.entries(obj as Record<string, any>)) {
+    if (!k) continue;
+    out[k] = v === undefined ? null : sanitizeForFirestore(v);
+  }
+  return out as T;
+}
+
+export interface FirebaseTechnicalErrorInfo {
+  code: string;
+  message: string;
+  display: string;
+}
+
+export function formatFirebaseTechnicalError(error: unknown): FirebaseTechnicalErrorInfo {
+  if (!error) {
+    return { code: 'unknown', message: 'Kesalahan tidak diketahui', display: '[unknown] Kesalahan tidak diketahui' };
+  }
+  if (typeof error === 'object' && error !== null) {
+    const rawCode = 'code' in error ? String((error as { code?: unknown }).code || '').trim() : '';
+    const rawMsg =
+      'message' in error
+        ? String((error as { message?: unknown }).message || '').trim()
+        : String(error);
+    const code = rawCode || (rawMsg.includes('timeout') ? 'deadline-exceeded' : 'firestore-error');
+    const message = rawMsg || 'Operasi Firestore gagal';
+    return {
+      code,
+      message,
+      display: `[${code}] ${message}`,
+    };
+  }
+  const msg = String(error);
+  return { code: 'firestore-error', message: msg, display: `[firestore-error] ${msg}` };
 }
 
 export function formatFirestoreErrorSummary(error: unknown): string {
@@ -494,6 +598,8 @@ installFirestoreSdkQuotaObserver();
 if (isFirestoreQuotaPaused()) {
   pauseFirestoreNetworkStream();
   currentCloudState = 'offline';
+} else if (typeof window !== 'undefined' && navigator.onLine !== false) {
+  void testConnection();
 }
 
 export function logFirestoreError(
@@ -673,6 +779,15 @@ export function enqueueOutboxWrite(
   const fieldKey = meta?.fieldKey ? String(meta.fieldKey).trim() : '';
   const key = fieldKey ? `${docPath}::${fieldKey}` : docPath;
   const now = Date.now();
+  const cleanPayload = payload !== undefined ? sanitizeForFirestore(payload) : undefined;
+  try {
+    if (cleanPayload && JSON.stringify(cleanPayload).length > 350_000) {
+      // Hindari memenuhi kuota localStorage 5 MB dengan payload raksasa
+      return;
+    }
+  } catch {
+    return;
+  }
   const existing = readPendingSyncQueue().filter((item) => item.id !== key);
   existing.push({
     id: key,
@@ -681,7 +796,7 @@ export function enqueueOutboxWrite(
     timestamp: now,
     pathSegments,
     method,
-    payload,
+    payload: cleanPayload,
     merge,
     enqueuedAt: new Date(now).toISOString(),
   });
@@ -709,11 +824,12 @@ export async function safeSaveToCloud(
   }
 
   const cleanField = fieldKey ? String(fieldKey).trim() : '';
-  const bodyToSave: Record<string, any> = cleanField
+  const rawBody: Record<string, any> = cleanField
     ? { [cleanField]: payload, updatedAt: Date.now() }
     : payload && typeof payload === 'object' && !Array.isArray(payload)
     ? { ...payload }
     : { value: payload, updatedAt: Date.now() };
+  const bodyToSave = sanitizeForFirestore(rawBody);
 
   const queueItem = () =>
     enqueueOutboxWrite(pathSegments, 'set', bodyToSave, true, {
@@ -724,12 +840,12 @@ export async function safeSaveToCloud(
   if (isFirestoreQuotaPaused() || isFirestoreNetworkDisabled) {
     queueItem();
     notifyCloudSyncState('offline');
-    return { ok: false, queued: true, error: 'quota-paused' };
+    return { ok: false, queued: true, error: 'resource-exhausted: Kuota Firestore terjeda sementara' };
   }
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     queueItem();
     notifyCloudSyncState('offline');
-    return { ok: false, queued: true, error: 'offline' };
+    return { ok: false, queued: true, error: 'offline: Perangkat tidak terhubung ke internet' };
   }
 
   notifyCloudSyncState('syncing');
@@ -738,7 +854,7 @@ export async function safeSaveToCloud(
     await withFirestoreWriteTimeout(
       setDoc(ref, bodyToSave, { merge: true }),
       pathSegments.join('/'),
-      5500
+      8000
     );
     notifyCloudSyncState('connected');
     return { ok: true, queued: false };
@@ -746,19 +862,19 @@ export async function safeSaveToCloud(
     if (isQuotaExhaustedError(err) || isFirestoreQuotaPaused()) {
       markFirestoreQuotaPaused(err);
       queueItem();
-      return { ok: false, queued: true, error: 'resource-exhausted' };
+      return { ok: false, queued: true, error: formatFirebaseTechnicalError(err).display };
     }
     if (isPermissionDeniedError(err)) {
       notifyCloudSyncState('offline');
       logFirestoreError(err, OperationType.WRITE, pathSegments.join('/'));
-      return { ok: false, queued: false, error: formatFirestoreErrorSummary(err) };
+      return { ok: false, queued: false, error: formatFirebaseTechnicalError(err).display };
     }
     notifyCloudSyncState(
       typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'connected'
     );
     queueItem();
     logFirestoreError(err, OperationType.WRITE, pathSegments.join('/'));
-    return { ok: false, queued: true, error: formatFirestoreErrorSummary(err) };
+    return { ok: false, queued: true, error: formatFirebaseTechnicalError(err).display };
   }
 }
 
@@ -770,43 +886,44 @@ export async function safeFirestoreWrite(
   if (isCurrentSessionReadOnly()) {
     return { ok: false, queued: false, error: 'read-only-session' };
   }
+  const safePayload = sanitizeForFirestore(payload || {});
   if (isFirestoreQuotaPaused() || isFirestoreNetworkDisabled) {
-    enqueueOutboxWrite(pathSegments, 'set', payload, merge);
+    enqueueOutboxWrite(pathSegments, 'set', safePayload, merge);
     notifyCloudSyncState('offline');
-    return { ok: false, queued: true, error: 'quota-paused' };
+    return { ok: false, queued: true, error: 'resource-exhausted: Kuota Firestore terjeda sementara' };
   }
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    enqueueOutboxWrite(pathSegments, 'set', payload, merge);
+    enqueueOutboxWrite(pathSegments, 'set', safePayload, merge);
     notifyCloudSyncState('offline');
-    return { ok: false, queued: true, error: 'offline' };
+    return { ok: false, queued: true, error: 'offline: Perangkat sedang offline' };
   }
   notifyCloudSyncState('syncing');
   try {
     const ref = doc(db, pathSegments[0], ...pathSegments.slice(1));
     await withFirestoreWriteTimeout(
-      setDoc(ref, payload, { merge }),
+      setDoc(ref, safePayload, { merge }),
       pathSegments.join('/'),
-      5500
+      8000
     );
     notifyCloudSyncState('connected');
     return { ok: true, queued: false };
   } catch (err) {
     if (isQuotaExhaustedError(err) || isFirestoreQuotaPaused()) {
       markFirestoreQuotaPaused(err);
-      enqueueOutboxWrite(pathSegments, 'set', payload, merge);
-      return { ok: false, queued: true, error: 'resource-exhausted' };
+      enqueueOutboxWrite(pathSegments, 'set', safePayload, merge);
+      return { ok: false, queued: true, error: formatFirebaseTechnicalError(err).display };
     }
     if (isPermissionDeniedError(err)) {
       notifyCloudSyncState('offline');
       logFirestoreError(err, OperationType.WRITE, pathSegments.join('/'));
-      return { ok: false, queued: false, error: formatFirestoreErrorSummary(err) };
+      return { ok: false, queued: false, error: formatFirebaseTechnicalError(err).display };
     }
     notifyCloudSyncState(
       typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'connected'
     );
-    enqueueOutboxWrite(pathSegments, 'set', payload, merge);
+    enqueueOutboxWrite(pathSegments, 'set', safePayload, merge);
     logFirestoreError(err, OperationType.WRITE, pathSegments.join('/'));
-    return { ok: false, queued: true, error: formatFirestoreErrorSummary(err) };
+    return { ok: false, queued: true, error: formatFirebaseTechnicalError(err).display };
   }
 }
 
@@ -847,26 +964,35 @@ export async function safeFirestoreDelete(
 
 let isSyncingOutbox = false;
 
-export async function autoSyncPendingData(): Promise<{ synced: number; remaining: number }> {
+export async function autoSyncPendingData(): Promise<{
+  synced: number;
+  remaining: number;
+  errors: Array<{ id: string; code: string; message: string; display: string }>;
+}> {
   if (
     isSyncingOutbox ||
     isCurrentSessionReadOnly() ||
     isFirestoreQuotaPaused() ||
     isFirestoreNetworkDisabled
   ) {
-    return { synced: 0, remaining: getPendingSyncCount() };
+    return { synced: 0, remaining: getPendingSyncCount(), errors: [] };
   }
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    return { synced: 0, remaining: getPendingSyncCount() };
+    return {
+      synced: 0,
+      remaining: getPendingSyncCount(),
+      errors: [{ id: 'network', code: 'offline', message: 'Perangkat sedang offline.', display: '[offline] Perangkat sedang offline.' }],
+    };
   }
   const queue = readPendingSyncQueue();
   if (queue.length === 0) {
-    return { synced: 0, remaining: 0 };
+    return { synced: 0, remaining: 0, errors: [] };
   }
 
   isSyncingOutbox = true;
   notifyCloudSyncState('syncing');
   const remainingItems: PendingSyncQueueItem[] = [];
+  const errors: Array<{ id: string; code: string; message: string; display: string }> = [];
   let synced = 0;
 
   try {
@@ -889,31 +1015,30 @@ export async function autoSyncPendingData(): Promise<{ synced: number; remaining
       try {
         const ref = doc(db, segments[0], ...segments.slice(1));
         if (item.method === 'delete') {
-          await withFirestoreWriteTimeout(deleteDoc(ref), item.id, 5500);
+          await withFirestoreWriteTimeout(deleteDoc(ref), item.id, 8000);
         } else {
-          const dataToWrite =
+          const rawWrite =
             item.fieldKey &&
             (!item.payload ||
               typeof item.payload !== 'object' ||
               !(item.fieldKey in item.payload))
               ? { [item.fieldKey]: item.payload }
               : item.payload || {};
+          const dataToWrite = sanitizeForFirestore(rawWrite);
           await withFirestoreWriteTimeout(
             setDoc(ref, dataToWrite, { merge: item.merge !== false }),
             item.id,
-            5500
+            8000
           );
         }
         synced += 1;
       } catch (err) {
+        const tech = formatFirebaseTechnicalError(err);
+        errors.push({ id: item.id, ...tech });
         if (isQuotaExhaustedError(err) || isFirestoreQuotaPaused()) {
           markFirestoreQuotaPaused(err);
           remainingItems.push(...queue.slice(idx));
           break;
-        }
-        if (isPermissionDeniedError(err)) {
-          // Drop items that fail permanently due to permissions instead of retrying forever
-          continue;
         }
         remainingItems.push(item);
         if (err instanceof Error && err.message.startsWith('firestore-write-timeout:')) {
@@ -934,20 +1059,26 @@ export async function autoSyncPendingData(): Promise<{ synced: number; remaining
     isSyncingOutbox = false;
   }
 
-  return { synced, remaining: remainingItems.length };
+  return { synced, remaining: remainingItems.length, errors };
 }
 
 export async function forceSyncPendingQueueNow(): Promise<{
   synced: number;
   remaining: number;
   quotaBlocked: boolean;
+  errors: Array<{ id: string; code: string; message: string; display: string }>;
 }> {
   if (isCurrentSessionReadOnly()) {
-    return { synced: 0, remaining: getPendingSyncCount(), quotaBlocked: false };
+    return { synced: 0, remaining: getPendingSyncCount(), quotaBlocked: false, errors: [] };
   }
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     notifyCloudSyncState('offline');
-    return { synced: 0, remaining: getPendingSyncCount(), quotaBlocked: false };
+    return {
+      synced: 0,
+      remaining: getPendingSyncCount(),
+      quotaBlocked: false,
+      errors: [{ id: 'network', code: 'offline', message: 'Perangkat tidak tersambung ke internet.', display: '[offline] Perangkat tidak tersambung ke internet.' }],
+    };
   }
 
   clearFirestoreQuotaPause();
@@ -957,8 +1088,14 @@ export async function forceSyncPendingQueueNow(): Promise<{
   await new Promise((resolve) => setTimeout(resolve, 60));
 
   const res = await autoSyncPendingData();
+  const hookErrors: Array<{ id: string; code: string; message: string; display: string }> = [...res.errors];
   if (!isFirestoreQuotaPaused() && !isFirestoreNetworkDisabled && recoveryFlushHook) {
-    await recoveryFlushHook().catch(() => {});
+    try {
+      await recoveryFlushHook();
+    } catch (err) {
+      const tech = formatFirebaseTechnicalError(err);
+      hookErrors.push({ id: 'recovery-flush', ...tech });
+    }
   }
 
   const quotaBlocked = isFirestoreQuotaPaused() || isFirestoreNetworkDisabled;
@@ -967,6 +1104,7 @@ export async function forceSyncPendingQueueNow(): Promise<{
     synced: res.synced,
     remaining: getPendingSyncCount(),
     quotaBlocked,
+    errors: hookErrors,
   };
 }
 

@@ -13,7 +13,7 @@ import {
   TkaSessionScheduleConfig,
   TkaSessionsDateDoc,
 } from '../types';
-import { db, guardReadOnlyFirestore, isFirestoreQuotaPaused, isQuotaExhaustedError, markFirestoreQuotaPaused } from './firebase';
+import { db, guardReadOnlyFirestore, isFirestoreQuotaPaused, isQuotaExhaustedError, markFirestoreQuotaPaused, sanitizeForFirestore } from './firebase';
 import { getLocalTimeStr, getLocalTodayStr } from './dateUtils';
 import { getActiveSchoolNpsn, SCHOOLS_COLLECTION } from './examAnswerKeyFirestore';
 import { AttendanceRecordItem, isKelas6Class, safeSetLocalStorage } from './storage';
@@ -48,22 +48,7 @@ export const DEFAULT_TKA_SESSION_CONFIG: TkaSessionScheduleConfig =
   buildDefaultTkaSessionConfig('20100673');
 
 function stripUndefinedDeep<T>(value: T): T {
-  if (Array.isArray(value)) {
-    return value.map((item) => stripUndefinedDeep(item)) as unknown as T;
-  }
-  if (typeof value === 'number') {
-    return (Number.isFinite(value) ? value : 0) as unknown as T;
-  }
-  if (value && typeof value === 'object') {
-    const out: Record<string, any> = {};
-    Object.entries(value as Record<string, any>).forEach(([k, v]) => {
-      if (v !== undefined) {
-        out[k] = stripUndefinedDeep(v);
-      }
-    });
-    return out as T;
-  }
-  return value;
+  return sanitizeForFirestore(value);
 }
 
 export function normalizeHHMM(raw?: string | null, fallback = '07:30'): string {

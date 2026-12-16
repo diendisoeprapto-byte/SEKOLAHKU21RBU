@@ -8,7 +8,7 @@ import {
   syncSubjectsByClassPerGrade,
 } from './storage';
 import { getDefaultSubjectsForGrade, getGradeNumberFromClass } from '../data/classCurriculumData';
-import { IMMUTABLE_BUNDLE_IDS, safeWriteBundledDoc } from './immutableStorage';
+import { saveBatchCpTpRegulerToCloud } from './cpTpRegulerFirestore';
 import {
   deduplicateAndNormalizeSubjectList,
   findCanonicalSubjectMeta,
@@ -350,23 +350,15 @@ export async function parseAndApplyCpTpExcel(
     saveStoredSubjectsForClass(sampleClass, finalCleanList);
   });
 
-  const syncedByClass = syncSubjectsByClassPerGrade();
-  try {
-    void safeWriteBundledDoc({
-      bundleId: IMMUTABLE_BUNDLE_IDS.CP_TP,
-      npsn: currentNpsn,
-      guardNonEmptyTarget: syncedByClass,
-      payload: {
-        subjectsByClass: syncedByClass,
-        updatedAt: new Date().toISOString(),
-      },
-      merge: true,
-    });
-  } catch {
-    // Non-blocking cloud push
-  }
-
   const affectedGrades = Array.from(affectedGradesSet).sort((a, b) => a - b);
+  const syncedByClass = syncSubjectsByClassPerGrade();
+  await saveBatchCpTpRegulerToCloud({
+    subjectsByClass: syncedByClass,
+    affectedGrades,
+    updatedBy: 'Impor Excel CP & TP',
+    npsn: currentNpsn,
+  });
+
   const summaryMessage = `Berhasil mengimpor & memetakan ${importedSubjectsCount} mata pelajaran (${importedTpCount} butir TP) pada Jenjang: Kelas ${affectedGrades.join(', ')} ke Master Mapel SERBU 21!`;
 
   return {

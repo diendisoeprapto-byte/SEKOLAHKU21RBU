@@ -280,12 +280,20 @@ export interface P5Score {
   catatan: string;
 }
 
+export interface StudentAchievementNote {
+  id: string;
+  jenis: string;
+  tingkat: string;
+  keterangan: string;
+}
+
 export interface StudentReportNotes {
   studentId: string;
   catatanWali: string;
   keputusanKenaikan: string; // e.g. "Naik ke Kelas VII" or "Naik ke Kelas 6"
   ekskul: ExtracurricularGrade[];
   p5: P5Score[];
+  prestasi?: StudentAchievementNote[];
 }
 
 export interface BenarSalahItem {
@@ -314,6 +322,10 @@ export interface CBTQuestion {
   optionShuffleMap?: Record<string, string>; // runtime non-leaking map: newOptionLetter -> originalOptionLetter
   cpId?: string; // Capaian Pembelajaran referensi
   tpId?: string; // Tujuan Pembelajaran referensi
+  kode_tp?: string; // Kode TP eksplisit dari Master CP & TP (Reguler / Inklusi)
+  deskripsi_tp?: string; // Deskripsi lengkap TP dari Master CP & TP
+  tp_source?: 'reguler' | 'inklusi'; // Sumber TP (Reguler atau Adaptif Inklusi)
+  jenis_inklusi?: string; // Jenis PDBK jika dipetakan ke TP Adaptif Inklusi
   gambarUrl?: string;
   gambarUrl2?: string;
   posisiGambar?: 'bawah_judul' | 'bawah_pertanyaan' | 'kanan_teks';
@@ -397,6 +409,10 @@ export interface CBTExam {
   durasiMenit: number;
   aktif: boolean;
   soalList: CBTQuestion[];
+  jenis_ujian?: string; // 'Sumatif Harian' | 'STS' | 'SAS' | 'Remedial' (strictly !== 'TKA')
+  kategori_modul?: 'CBT_REGULER' | 'TKA' | string; // strictly !== 'TKA'
+  tahunPelajaran?: string;
+  semester?: string;
 }
 
 export interface CBTExamResult {
@@ -410,6 +426,8 @@ export interface CBTExamResult {
   waktuSelesai: string;
   jawabanSiswa: Record<string, any>;
   category?: 'cbt' | 'tka';
+  jenis_ujian?: string;
+  kategori_modul?: 'CBT_REGULER' | 'TKA' | string;
   mapel?: string;
   judul?: string;
   paketName?: string;
@@ -1385,6 +1403,49 @@ export interface TkaSessionsDateDoc {
   updatedAt: string;
 }
 
+export const inferCbtJenisUjian = (
+  raw?: string
+): 'Sumatif Harian' | 'STS' | 'SAS' | 'Remedial' => {
+  const s = String(raw || '').toLowerCase();
+  if (s.includes('asts') || s.includes('tengah semester') || s.includes('sts')) return 'STS';
+  if (s.includes('asas') || s.includes('akhir semester') || s.includes('sas')) return 'SAS';
+  if (s.includes('remedial')) return 'Remedial';
+  return 'Sumatif Harian';
+};
 
-
-
+export const isNonTkaCbtExam = (
+  item?: {
+    id?: string;
+    judul?: string;
+    paketName?: string;
+    category?: string;
+    jenis_ujian?: string;
+    kategori_modul?: string;
+    jenisTka?: string;
+  } | null
+): boolean => {
+  if (!item) return false;
+  const kategoriModul = String(item.kategori_modul || '').trim().toUpperCase();
+  const jenisUjian = String(item.jenis_ujian || '').trim().toUpperCase();
+  const category = String(item.category || '').trim().toLowerCase();
+  if (kategoriModul === 'TKA' || jenisUjian === 'TKA' || category === 'tka') {
+    return false;
+  }
+  if (item.jenisTka && String(item.jenisTka).trim() !== '') {
+    return false;
+  }
+  const idLower = String(item.id || '').trim().toLowerCase();
+  if (idLower.startsWith('tka_')) {
+    return false;
+  }
+  const paketLower = String(item.paketName || '').trim().toLowerCase();
+  const judulLower = String(item.judul || '').trim().toLowerCase();
+  const isTkaTitle = (val: string) =>
+    /^simulasi\s*\d/i.test(val) ||
+    /^try\s*out\s*(?:tka\s*)?\d/i.test(val) ||
+    /^tryout\s*tka/i.test(val) ||
+    /\btka\b/i.test(val);
+  if (paketLower && isTkaTitle(paketLower)) return false;
+  if (judulLower && isTkaTitle(judulLower)) return false;
+  return true;
+};
