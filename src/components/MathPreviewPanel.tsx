@@ -5,6 +5,7 @@ import { MathRenderer, MathFontFamily, MixedFractionMode, MATH_FONT_CONFIGS } fr
 import { PosisiGambar } from '../utils/questionFormat';
 import { BenarSalahItem, MenjodohkanData } from '../types';
 import { BenarSalahTableView, MenjodohkanColumnsView } from './StructuredQuestionViews';
+import { splitTkaQuestionParts } from '../utils/tkaSplitContent';
 
 interface PreviewOptionItem {
   key: 'A' | 'B' | 'C' | 'D';
@@ -26,6 +27,7 @@ interface MathPreviewPanelProps {
   kunciText?: string;
   pembahasan?: string;
   accentTheme?: 'rose' | 'indigo';
+  splitLayout?: boolean;
 }
 
 export const MathPreviewPanel: React.FC<MathPreviewPanelProps> = ({
@@ -41,6 +43,7 @@ export const MathPreviewPanel: React.FC<MathPreviewPanelProps> = ({
   kunciText,
   pembahasan,
   accentTheme = 'indigo',
+  splitLayout = false,
 }) => {
   const [isOpen, setIsOpen] = useState(true);
   const [previewFont, setPreviewFont] = useState<MathFontFamily>('plus-jakarta');
@@ -167,6 +170,152 @@ export const MathPreviewPanel: React.FC<MathPreviewPanelProps> = ({
                 />
               </div>
             </div>
+          ) : splitLayout ? (
+            (() => {
+              const splitParts = splitTkaQuestionParts(pertanyaan, judulTeks);
+              const hasLeftVisual = Boolean(
+                splitParts.leftText || splitParts.leftJudul || gambarUrl || gambarUrl2
+              );
+              return (
+                <div className="p-4 rounded-xl bg-white border border-slate-200 space-y-3 shadow-2xs">
+                  <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
+                    {/* Panel Kiri: Gambar & Teks Bacaan */}
+                    <div className="md:col-span-6 bg-slate-50/70 p-3.5 rounded-xl border border-slate-200 space-y-2.5">
+                      <div className="text-[10px] font-black uppercase tracking-wider text-slate-500">
+                        Panel Kiri: Gambar &amp; Teks Bacaan
+                      </div>
+                      {hasLeftVisual ? (
+                        <QuestionContent
+                          pertanyaan={splitParts.leftText}
+                          judulTeks={splitParts.leftJudul}
+                          gambarUrl={gambarUrl}
+                          gambarUrl2={gambarUrl2}
+                          posisiGambar={posisiGambar}
+                          mathFont={previewFont}
+                          mixedFractionMode={mixedMode}
+                          compact
+                        />
+                      ) : (
+                        <p className="text-[11px] text-slate-400 italic py-2">
+                          Belum ada teks bacaan atau gambar stimulus terpisah pada soal ini.
+                        </p>
+                      )}
+                    </div>
+
+                    {/* Panel Kanan: Pertanyaan & Pilihan Jawaban Menurun */}
+                    <div className="md:col-span-6 bg-purple-50/40 p-3.5 rounded-xl border border-purple-200 space-y-3">
+                      <div className="text-[10px] font-black uppercase tracking-wider text-purple-700">
+                        Panel Kanan: Pertanyaan &amp; Pilihan Jawaban (Menurun)
+                      </div>
+                      {splitParts.rightPromptText.trim() ? (
+                        <div className="p-3 rounded-xl bg-white border border-purple-200/80">
+                          <QuestionContent
+                            pertanyaan={splitParts.rightPromptText}
+                            mathFont={previewFont}
+                            mixedFractionMode={mixedMode}
+                            compact
+                            bodyClassName="text-xs font-bold text-slate-900 leading-relaxed"
+                          />
+                        </div>
+                      ) : (
+                        <p className="text-[11px] text-slate-400 italic">
+                          (Teks pertanyaan masih kosong)
+                        </p>
+                      )}
+
+                      {(tipeSoal === 'pg' || tipeSoal === 'pg_kompleks') &&
+                        options.some((o) => o.text.trim() || o.imageUrl) && (
+                          <div className="flex flex-col gap-2 pt-1 text-xs">
+                            {options.map((opt) => (
+                              <div
+                                key={opt.key}
+                                className={`p-2.5 rounded-xl border flex flex-col gap-1.5 ${
+                                  opt.isKey
+                                    ? 'bg-emerald-50 border-emerald-400 text-emerald-950 font-bold'
+                                    : 'bg-white border-slate-200 text-slate-700'
+                                }`}
+                              >
+                                <div className="flex items-start gap-2">
+                                  <span className="font-mono font-black text-[11px] w-4 shrink-0 mt-0.5">
+                                    {opt.key}.
+                                  </span>
+                                  <span className="flex-1 whitespace-pre-wrap leading-relaxed">
+                                    {opt.text.trim() ? (
+                                      <MathRenderer
+                                        text={opt.text}
+                                        fontFamily={previewFont}
+                                        mixedFractionMode={mixedMode}
+                                      />
+                                    ) : (
+                                      <span className="text-slate-400 italic">(kosong)</span>
+                                    )}
+                                  </span>
+                                  {opt.isKey && (
+                                    <span className="text-[9px] uppercase font-black bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded shrink-0">
+                                      Kunci
+                                    </span>
+                                  )}
+                                </div>
+                                {opt.imageUrl && (
+                                  <img
+                                    src={opt.imageUrl}
+                                    alt={`Pratinjau Opsi ${opt.key}`}
+                                    className="h-12 w-auto object-contain rounded border border-slate-200 bg-white ml-6"
+                                  />
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                      {tipeSoal === 'benar_salah' && validBsItems.length > 0 && (
+                        <BenarSalahTableView
+                          items={validBsItems}
+                          showKeys
+                          mathFont={previewFont}
+                          accentTheme={accentTheme}
+                        />
+                      )}
+
+                      {tipeSoal === 'menjodohkan' && menjodohkanData && hasMenjodohkanContent && (
+                        <MenjodohkanColumnsView
+                          data={{
+                            kolomKiri: menjodohkanData.kolomKiri.filter((v) => v.trim()),
+                            kolomKanan: menjodohkanData.kolomKanan.filter((v) => v.trim()),
+                            pasangan: menjodohkanData.pasangan || {},
+                          }}
+                          showKeys
+                          mathFont={previewFont}
+                          accentTheme={accentTheme}
+                        />
+                      )}
+
+                      {(tipeSoal === 'isian' || tipeSoal === 'uraian') && kunciText?.trim() && (
+                        <div className="p-2.5 rounded-xl bg-emerald-50/70 border border-emerald-200 text-xs">
+                          <span className="font-bold text-emerald-900">Pratinjau Kunci Jawaban: </span>
+                          <MathRenderer
+                            text={kunciText}
+                            fontFamily={previewFont}
+                            mixedFractionMode={mixedMode}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {pembahasan?.trim() && (
+                    <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-600 whitespace-pre-wrap">
+                      <span className="font-bold text-slate-700 mr-1">Pembahasan:</span>
+                      <MathRenderer
+                        text={pembahasan}
+                        fontFamily={previewFont}
+                        mixedFractionMode={mixedMode}
+                      />
+                    </div>
+                  )}
+                </div>
+              );
+            })()
           ) : (
             <div className="p-4 rounded-xl bg-white border border-slate-200 space-y-3 shadow-2xs">
               {/* Butir Soal + Judul + Gambar + Jarak Paragraf */}

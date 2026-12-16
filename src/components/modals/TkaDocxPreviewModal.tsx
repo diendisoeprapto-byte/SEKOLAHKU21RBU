@@ -22,6 +22,8 @@ import {
   normalizeTkaTipeSoal,
 } from '../../utils/tkaDocxImporter';
 import { MathRenderer } from '../MathRenderer';
+import { QuestionContent } from '../QuestionContent';
+import { splitTkaQuestionParts } from '../../utils/tkaSplitContent';
 
 interface TkaDocxPreviewModalProps {
   isOpen: boolean;
@@ -843,138 +845,144 @@ export const TkaDocxPreviewModal: React.FC<TkaDocxPreviewModalProps> = ({
                     )}
                   </div>
                 ) : (
-                  /* Read-Only Preview Body */
-                  <div className="space-y-3">
-                    {q.judulTeks && (
-                      <div className="px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-800">
-                        Judul Bacaan: {q.judulTeks}
-                      </div>
-                    )}
-
-                    <div className="text-xs sm:text-sm text-slate-900 whitespace-pre-line leading-relaxed">
-                      <MathRenderer text={q.pertanyaan} />
-                    </div>
-
-                    {/* Extracted Media Images */}
-                    {(q.gambarUrl || q.gambarUrl2) && (
-                      <div className="flex flex-wrap items-center gap-3">
-                        {q.gambarUrl && (
-                          <div className="p-2 rounded-xl border border-slate-200 bg-slate-50 flex items-center gap-2">
-                            <img
-                              src={q.gambarUrl}
-                              alt="Gambar 1"
-                              className="w-20 h-16 object-contain rounded-lg bg-white"
-                            />
-                            <span className="text-[11px] font-bold text-slate-600 inline-flex items-center gap-1">
-                              <ImageIcon className="w-3.5 h-3.5" /> Gambar 1 ({q.posisiGambar || 'bawah_judul'})
-                            </span>
+                  /* Read-Only Preview Body (Split Layout: Gambar & Bacaan di Kiri, Pertanyaan & Jawaban Menurun di Kanan) */
+                  (() => {
+                    const splitParts = splitTkaQuestionParts(q.pertanyaan, q.judulTeks);
+                    const hasLeftVisual = Boolean(
+                      splitParts.leftText || splitParts.leftJudul || q.gambarUrl || q.gambarUrl2
+                    );
+                    return (
+                      <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
+                        {/* Kiri: Gambar & Teks Bacaan */}
+                        <div className="md:col-span-6 p-3.5 rounded-2xl bg-slate-50/80 border border-slate-200 space-y-2.5">
+                          <div className="text-[10px] font-black uppercase tracking-wider text-slate-500">
+                            Panel Kiri: Gambar &amp; Teks Bacaan
                           </div>
-                        )}
-                        {q.gambarUrl2 && (
-                          <div className="p-2 rounded-xl border border-slate-200 bg-slate-50 flex items-center gap-2">
-                            <img
-                              src={q.gambarUrl2}
-                              alt="Gambar 2"
-                              className="w-20 h-16 object-contain rounded-lg bg-white"
+                          {hasLeftVisual ? (
+                            <QuestionContent
+                              pertanyaan={splitParts.leftText}
+                              judulTeks={splitParts.leftJudul}
+                              gambarUrl={q.gambarUrl}
+                              gambarUrl2={q.gambarUrl2}
+                              posisiGambar={q.posisiGambar}
+                              compact
+                              titleClassName="text-xs sm:text-sm font-display font-black text-slate-900"
+                              bodyClassName="text-xs text-slate-800 leading-relaxed"
                             />
-                            <span className="text-[11px] font-bold text-slate-600 inline-flex items-center gap-1">
-                              <ImageIcon className="w-3.5 h-3.5" /> Gambar 2
-                            </span>
-                          </div>
-                        )}
-                      </div>
-                    )}
+                          ) : (
+                            <p className="text-[11px] text-slate-400 italic py-2">
+                              Tidak ada gambar atau teks bacaan terpisah pada soal ini.
+                            </p>
+                          )}
+                        </div>
 
-                    {/* Type-Specific Summary */}
-                    {(q.tipe === 'pg' || q.tipe === 'pg_kompleks') && Array.isArray(q.opsi) && (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-xs">
-                        {q.opsi.map((opt, idx) => {
-                          const letter = String.fromCharCode(65 + idx);
-                          const isKey = Array.isArray(q.kunciJawaban)
-                            ? q.kunciJawaban.includes(letter)
-                            : String(q.kunciJawaban).toUpperCase() === letter;
-                          return (
-                            <div
-                              key={letter}
-                              className={`px-3 py-1.5 rounded-xl border ${
-                                isKey
-                                  ? 'bg-emerald-50 border-emerald-300 font-bold text-emerald-950'
-                                  : 'bg-slate-50 border-slate-200 text-slate-700'
-                              }`}
-                            >
-                              <span className="font-black mr-1.5">{letter}.</span>
-                              <MathRenderer text={opt} />
+                        {/* Kanan: Pertanyaan & Pilihan Jawaban Menurun */}
+                        <div className="md:col-span-6 p-3.5 rounded-2xl bg-indigo-50/40 border border-indigo-200 space-y-3">
+                          <div className="text-[10px] font-black uppercase tracking-wider text-indigo-700">
+                            Panel Kanan: Pertanyaan &amp; Pilihan Jawaban (Menurun)
+                          </div>
+                          <div className="p-3 rounded-xl bg-white border border-indigo-200/80">
+                            <QuestionContent
+                              pertanyaan={splitParts.rightPromptText}
+                              compact
+                              bodyClassName="text-xs sm:text-sm font-bold text-slate-900 leading-relaxed"
+                            />
+                          </div>
+
+                          {(q.tipe === 'pg' || q.tipe === 'pg_kompleks') && Array.isArray(q.opsi) && (
+                            <div className="flex flex-col gap-1.5 text-xs">
+                              {q.opsi.map((opt, idx) => {
+                                const letter = String.fromCharCode(65 + idx);
+                                const isKey = Array.isArray(q.kunciJawaban)
+                                  ? q.kunciJawaban.includes(letter)
+                                  : String(q.kunciJawaban).toUpperCase() === letter;
+                                return (
+                                  <div
+                                    key={letter}
+                                    className={`px-3 py-2 rounded-xl border flex items-start gap-2 ${
+                                      isKey
+                                        ? 'bg-emerald-50 border-emerald-300 font-bold text-emerald-950'
+                                        : 'bg-white border-slate-200 text-slate-700'
+                                    }`}
+                                  >
+                                    <span className="font-black shrink-0">{letter}.</span>
+                                    <span className="flex-1 whitespace-pre-wrap leading-relaxed">
+                                      <MathRenderer text={opt} />
+                                    </span>
+                                  </div>
+                                );
+                              })}
                             </div>
-                          );
-                        })}
-                      </div>
-                    )}
+                          )}
 
-                    {q.tipe === 'isian' && (
-                      <div className="px-3.5 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-950">
-                        <span className="font-bold">Kunci Isian (alternatif |): </span>
-                        <span className="font-black">{String(q.kunciJawaban || '-')}</span>
-                      </div>
-                    )}
+                          {q.tipe === 'isian' && (
+                            <div className="px-3.5 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-950">
+                              <span className="font-bold">Kunci Isian (alternatif |): </span>
+                              <span className="font-black">{String(q.kunciJawaban || '-')}</span>
+                            </div>
+                          )}
 
-                    {q.tipe === 'benar_salah' && Array.isArray(q.benarSalahItems) && (
-                      <div className="rounded-xl border border-slate-200 overflow-hidden text-xs">
-                        {q.benarSalahItems.map((bs, idx) => (
-                          <div
-                            key={bs.id}
-                            className="px-3 py-1.5 flex items-center justify-between gap-3 border-b last:border-b-0 border-slate-200 bg-white"
-                          >
-                            <span className="text-slate-800">
-                              <strong className="mr-1.5 tabular-nums">{idx + 1}.</strong>
-                              <MathRenderer text={bs.pernyataan} />
-                            </span>
-                            <span
-                              className={`font-display font-black shrink-0 ${
-                                bs.kunci === 'Benar' ? 'text-emerald-700' : 'text-rose-700'
-                              }`}
-                            >
-                              {bs.kunci}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
+                          {q.tipe === 'benar_salah' && Array.isArray(q.benarSalahItems) && (
+                            <div className="rounded-xl border border-slate-200 overflow-hidden text-xs">
+                              {q.benarSalahItems.map((bs, idx) => (
+                                <div
+                                  key={bs.id}
+                                  className="px-3 py-1.5 flex items-center justify-between gap-3 border-b last:border-b-0 border-slate-200 bg-white"
+                                >
+                                  <span className="text-slate-800">
+                                    <strong className="mr-1.5 tabular-nums">{idx + 1}.</strong>
+                                    <MathRenderer text={bs.pernyataan} />
+                                  </span>
+                                  <span
+                                    className={`font-display font-black shrink-0 ${
+                                      bs.kunci === 'Benar' ? 'text-emerald-700' : 'text-rose-700'
+                                    }`}
+                                  >
+                                    {bs.kunci}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
 
-                    {q.tipe === 'menjodohkan' && q.menjodohkanData && (
-                      <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-2">
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                          <div>
-                            <span className="font-extrabold text-slate-700 block mb-1">Premis (Kiri):</span>
-                            {q.menjodohkanData.kolomKiri.map((k, idx) => (
-                              <div key={idx} className="text-slate-800">
-                                <strong className="tabular-nums">{idx + 1}.</strong> {k}
+                          {q.tipe === 'menjodohkan' && q.menjodohkanData && (
+                            <div className="p-3 rounded-xl bg-white border border-slate-200 text-xs space-y-2">
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                <div>
+                                  <span className="font-extrabold text-slate-700 block mb-1">Premis (Kiri):</span>
+                                  {q.menjodohkanData.kolomKiri.map((k, idx) => (
+                                    <div key={idx} className="text-slate-800">
+                                      <strong className="tabular-nums">{idx + 1}.</strong> {k}
+                                    </div>
+                                  ))}
+                                </div>
+                                <div>
+                                  <span className="font-extrabold text-slate-700 block mb-1">Respon (Kanan):</span>
+                                  {q.menjodohkanData.kolomKanan.map((r, idx) => (
+                                    <div key={idx} className="text-slate-800">
+                                      <strong>{String.fromCharCode(65 + idx)}.</strong> {r}
+                                    </div>
+                                  ))}
+                                </div>
                               </div>
-                            ))}
-                          </div>
-                          <div>
-                            <span className="font-extrabold text-slate-700 block mb-1">Respon (Kanan):</span>
-                            {q.menjodohkanData.kolomKanan.map((r, idx) => (
-                              <div key={idx} className="text-slate-800">
-                                <strong>{String.fromCharCode(65 + idx)}.</strong> {r}
+                              <div className="pt-1 border-t border-slate-200 font-bold text-purple-900">
+                                Pasangan Kunci: {String(q.kunciJawaban)}
                               </div>
-                            ))}
-                          </div>
-                        </div>
-                        <div className="pt-1 border-t border-slate-200 font-bold text-purple-900">
-                          Pasangan Kunci: {String(q.kunciJawaban)}
-                        </div>
-                      </div>
-                    )}
+                            </div>
+                          )}
 
-                    {q.tipe === 'uraian' && (
-                      <div className="px-3.5 py-2.5 rounded-xl bg-rose-50/70 border border-rose-200 text-xs text-rose-950 space-y-0.5">
-                        <span className="font-extrabold block">
-                          Rubrik / Pedoman Penskoran ({q.bobot} Poin):
-                        </span>
-                        <p className="leading-relaxed">{String(q.rubrik || q.kunciJawaban || '-')}</p>
+                          {q.tipe === 'uraian' && (
+                            <div className="px-3.5 py-2.5 rounded-xl bg-rose-50/70 border border-rose-200 text-xs text-rose-950 space-y-0.5">
+                              <span className="font-extrabold block">
+                                Rubrik / Pedoman Penskoran ({q.bobot} Poin):
+                              </span>
+                              <p className="leading-relaxed">{String(q.rubrik || q.kunciJawaban || '-')}</p>
+                            </div>
+                          )}
+                        </div>
                       </div>
-                    )}
-                  </div>
+                    );
+                  })()
                 )}
               </div>
             );

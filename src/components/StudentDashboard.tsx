@@ -109,6 +109,7 @@ import { QuestionContent } from './QuestionContent';
 import { MathRenderer } from './MathRenderer';
 import { BenarSalahTableView, MenjodohkanColumnsView } from './StructuredQuestionViews';
 import { resolveBenarSalahItems, resolveMenjodohkanData } from '../utils/questionFormat';
+import { splitTkaQuestionParts } from '../utils/tkaSplitContent';
 import { StudentPerformanceStats } from './StudentPerformanceStats';
 import { saveHasilUjianToFirestore } from '../utils/sarahExamAccess';
 import {
@@ -3337,83 +3338,95 @@ export const StudentDashboard: React.FC<Props> = ({
 
       {/* TAHAP A: SAAT BELUM MULAI -> MENU PILIHAN JENIS SOAL & MAPEL; SAAT SUDAH MULAI -> DIGANTIKAN NAVIGASI NOMOR SOAL */}
       <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-sm space-y-5">
-        {isExamRunning && activeExamObj ? (
-          <div className="p-4 sm:p-5 rounded-2xl bg-slate-50/70 border border-slate-200 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 pb-3">
-              <div>
-                <div className="flex flex-wrap items-center gap-1.5 mb-1">
-                  <span
-                    className={`text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full ${
-                      viewMode === 'tka' ? 'bg-purple-100 text-purple-800' : 'bg-rose-100 text-rose-800'
-                    }`}
-                  >
-                    {activeExamObj.paketName}
+        {isExamRunning && activeExamObj ? (() => {
+          const isTkaSplitNav = !isInclusiveExamMode && (viewMode === 'tka' || activeExamObj.category === 'tka');
+          return (
+            <div className="p-4 sm:p-5 rounded-2xl bg-slate-50/70 border border-slate-200 space-y-3">
+              <div className={`flex flex-wrap items-center justify-between gap-2 ${isTkaSplitNav ? '' : 'border-b border-slate-200/70 pb-3'}`}>
+                <div>
+                  <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                    <span
+                      className={`text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full ${
+                        viewMode === 'tka' ? 'bg-purple-100 text-purple-800' : 'bg-rose-100 text-rose-800'
+                      }`}
+                    >
+                      {activeExamObj.paketName}
+                    </span>
+                    <span className="text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full bg-slate-200/70 text-slate-700">
+                      {activeExamObj.mapel}
+                    </span>
+                    {isTkaSplitNav && (
+                      <span className="text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full bg-indigo-100 text-indigo-800">
+                        Layar Split TKA (Kiri: Soal · Kanan: Soal &amp; Jawaban)
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-xs sm:text-sm font-display font-black text-slate-800">
+                      {isTkaSplitNav
+                        ? `Progres Pengerjaan (${countAnsweredQuestions(answers)} / ${activeExamSoalList.length} Terjawab)`
+                        : `Navigasi Nomor Soal (${countAnsweredQuestions(answers)} / ${activeExamSoalList.length} Terjawab)`}
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => setIsInclusiveExamMode((prev) => !prev)}
+                      className={`px-3 py-1 rounded-xl text-xs font-black transition cursor-pointer flex items-center gap-1.5 ${
+                        isInclusiveExamMode
+                          ? 'bg-amber-600 text-white shadow-sm'
+                          : 'bg-amber-100 text-amber-900 border border-amber-300 hover:bg-amber-200'
+                      }`}
+                    >
+                      <span>🌟 Mode Ramah Baca {isInclusiveExamMode ? '(Aktif)' : ''}</span>
+                    </button>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500 font-bold">
+                  <span className="flex items-center gap-1">
+                    <span className="w-3 h-3 rounded bg-emerald-500 inline-block"></span> Terjawab
                   </span>
-                  <span className="text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full bg-slate-200/70 text-slate-700">
-                    {activeExamObj.mapel}
+                  <span className="flex items-center gap-1">
+                    <span
+                      className={`w-3 h-3 rounded inline-block ${
+                        viewMode === 'tka' ? 'bg-purple-600' : 'bg-rose-600'
+                      }`}
+                    ></span>{' '}
+                    Sedang Dibuka
+                  </span>
+                  <span className="flex items-center gap-1">
+                    <span className="w-3 h-3 rounded bg-slate-200 inline-block"></span> Belum Dijawab
                   </span>
                 </div>
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="text-xs sm:text-sm font-display font-black text-slate-800">
-                    Navigasi Nomor Soal ({countAnsweredQuestions(answers)} / {activeExamSoalList.length} Terjawab)
-                  </h3>
-                  <button
-                    type="button"
-                    onClick={() => setIsInclusiveExamMode((prev) => !prev)}
-                    className={`px-3 py-1 rounded-xl text-xs font-black transition cursor-pointer flex items-center gap-1.5 ${
-                      isInclusiveExamMode
-                        ? 'bg-amber-600 text-white shadow-sm'
-                        : 'bg-amber-100 text-amber-900 border border-amber-300 hover:bg-amber-200'
-                    }`}
-                  >
-                    <span>🌟 Mode Ramah Baca {isInclusiveExamMode ? '(Aktif)' : ''}</span>
-                  </button>
-                </div>
               </div>
-              <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500 font-bold">
-                <span className="flex items-center gap-1">
-                  <span className="w-3 h-3 rounded bg-emerald-500 inline-block"></span> Terjawab
-                </span>
-                <span className="flex items-center gap-1">
-                  <span
-                    className={`w-3 h-3 rounded inline-block ${
-                      viewMode === 'tka' ? 'bg-purple-600' : 'bg-rose-600'
-                    }`}
-                  ></span>{' '}
-                  Sedang Dibuka
-                </span>
-                <span className="flex items-center gap-1">
-                  <span className="w-3 h-3 rounded bg-slate-200 inline-block"></span> Belum Dijawab
-                </span>
-              </div>
-            </div>
 
-            <div className="flex flex-wrap gap-2 max-h-44 overflow-y-auto p-0.5">
-              {activeExamSoalList.map((item, idx) => {
-                const isAnswered = isQuestionAnswerFilled(answers[item.id]);
-                const isCurrent = idx === currentQIndex;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => setCurrentQIndex(idx)}
-                    className={`w-9 h-9 rounded-xl font-mono text-xs font-black transition cursor-pointer ${
-                      isCurrent
-                        ? viewMode === 'tka'
-                          ? 'bg-purple-600 text-white ring-2 ring-purple-300 shadow-sm scale-105'
-                          : 'bg-rose-600 text-white ring-2 ring-rose-300 shadow-sm scale-105'
-                        : isAnswered
-                        ? 'bg-emerald-500 text-white hover:bg-emerald-600'
-                        : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
-                    }`}
-                  >
-                    {idx + 1}
-                  </button>
-                );
-              })}
+              {!isTkaSplitNav && (
+                <div className="flex flex-wrap gap-2 max-h-44 overflow-y-auto p-0.5">
+                  {activeExamSoalList.map((item, idx) => {
+                    const isAnswered = isQuestionAnswerFilled(answers[item.id]);
+                    const isCurrent = idx === currentQIndex;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => setCurrentQIndex(idx)}
+                        className={`w-9 h-9 rounded-xl font-mono text-xs font-black transition cursor-pointer ${
+                          isCurrent
+                            ? viewMode === 'tka'
+                              ? 'bg-purple-600 text-white ring-2 ring-purple-300 shadow-sm scale-105'
+                              : 'bg-rose-600 text-white ring-2 ring-rose-300 shadow-sm scale-105'
+                            : isAnswered
+                            ? 'bg-emerald-500 text-white hover:bg-emerald-600'
+                            : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        {idx + 1}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
-          </div>
-        ) : !examResult ? (
+          );
+        })() : !examResult ? (
           <div className="space-y-4">
             <div>
               <h3 className="font-display font-black text-sm text-slate-800 flex items-center gap-2">
@@ -3691,11 +3704,376 @@ export const StudentDashboard: React.FC<Props> = ({
               </div>
             )}
 
-            {/* Butir Soal & Pilihan Jawaban (Mendukung Mode Ramah Inklusi / Single-Card Focus & TTS) */}
+            {/* Butir Soal & Pilihan Jawaban (TKA Split Layout: Kiri Soal, Kanan Soal & Jawaban Menurun) */}
             {(() => {
               const q = activeExamSoalList[currentQIndex];
               if (!q) return null;
               const selectedAnswer = answers[q.id];
+              const isTkaSplitLayout =
+                !isInclusiveExamMode && (viewMode === 'tka' || activeExamObj.category === 'tka');
+              const splitParts = isTkaSplitLayout
+                ? splitTkaQuestionParts(q.pertanyaan, q.judulTeks)
+                : null;
+
+              const tipeLabel =
+                q.tipe === 'pg'
+                  ? 'Pilihan Ganda'
+                  : q.tipe === 'pg_kompleks'
+                  ? 'PG Kompleks'
+                  : q.tipe === 'benar_salah'
+                  ? 'Benar / Salah'
+                  : q.tipe === 'isian'
+                  ? 'Isian Singkat'
+                  : q.tipe === 'menjodohkan'
+                  ? 'Menjodohkan'
+                  : 'Uraian';
+
+              const renderAnswerChoices = () => (
+                <div className="flex flex-col gap-2.5">
+                  {q.tipe === 'pg_kompleks' && q.opsi && q.opsi.length > 0 ? (
+                    <div className="flex flex-col gap-2.5">
+                      <p className="text-[11px] font-bold text-slate-500">
+                        ✓ Pilih satu atau lebih jawaban yang benar:
+                      </p>
+                      {q.opsi.map((opsi, oIdx) => {
+                        const optKey = String.fromCharCode(65 + oIdx);
+                        const selectedArr: string[] = Array.isArray(selectedAnswer) ? selectedAnswer : [];
+                        const isChosen = selectedArr.includes(opsi) || selectedArr.includes(optKey);
+                        const optImg = q.opsiGambar?.[optKey];
+
+                        return (
+                          <div
+                            key={oIdx}
+                            onClick={() => {
+                              const updated = isChosen
+                                ? selectedArr.filter((v) => v !== opsi && v !== optKey)
+                                : [...selectedArr, opsi];
+                              setAnswers((prev) => ({
+                                ...prev,
+                                [q.id]: updated,
+                              }));
+                            }}
+                            className={`w-full p-4 rounded-2xl border-2 transition cursor-pointer flex flex-col gap-2 ${
+                              isChosen
+                                ? viewMode === 'tka'
+                                  ? 'border-purple-600 bg-purple-50 text-purple-950 font-bold shadow-xs'
+                                  : 'border-rose-600 bg-rose-50 text-rose-950 font-bold shadow-xs'
+                                : 'border-slate-200 hover:border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                            }`}
+                          >
+                            <div className="flex items-start gap-3">
+                              <input
+                                type="checkbox"
+                                checked={isChosen}
+                                onChange={() => {}}
+                                className="w-4 h-4 rounded cursor-pointer mt-1 shrink-0"
+                              />
+                              <span className="w-7 h-7 rounded-lg font-mono font-black text-xs flex items-center justify-center shrink-0 bg-slate-100 text-slate-700 border border-slate-200">
+                                {optKey}
+                              </span>
+                              <span className="text-xs leading-relaxed whitespace-pre-wrap flex-1">
+                                <MathRenderer text={opsi} fontFamily="plus-jakarta" />
+                              </span>
+                            </div>
+                            {optImg && (
+                              <img
+                                src={optImg}
+                                alt={`Gambar Opsi ${optKey}`}
+                                className="h-20 w-auto object-contain rounded-lg border border-slate-200 bg-white ml-11"
+                              />
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : q.tipe === 'benar_salah' ? (
+                    <BenarSalahTableView
+                      items={resolveBenarSalahItems(q)}
+                      interactive
+                      value={selectedAnswer}
+                      onChange={(nextMap) =>
+                        setAnswers((prev) => ({
+                          ...prev,
+                          [q.id]: nextMap,
+                        }))
+                      }
+                      accentTheme={viewMode === 'tka' ? 'purple' : 'rose'}
+                    />
+                  ) : q.tipe === 'menjodohkan' ? (
+                    (() => {
+                      const matchData = resolveMenjodohkanData(q);
+                      return matchData ? (
+                        <MenjodohkanColumnsView
+                          data={matchData}
+                          interactive
+                          value={selectedAnswer}
+                          onChange={(nextMap) =>
+                            setAnswers((prev) => ({
+                              ...prev,
+                              [q.id]: nextMap,
+                            }))
+                          }
+                          accentTheme={viewMode === 'tka' ? 'purple' : 'rose'}
+                        />
+                      ) : (
+                        <textarea
+                          rows={3}
+                          value={typeof selectedAnswer === 'string' ? selectedAnswer : ''}
+                          onChange={(e) => {
+                            setAnswers((prev) => ({
+                              ...prev,
+                              [q.id]: e.target.value,
+                            }));
+                          }}
+                          placeholder="Tuliskan pasangan jawaban Anda di sini..."
+                          className="w-full p-3 rounded-2xl border border-slate-300 text-xs font-medium outline-none focus:border-rose-500"
+                        />
+                      );
+                    })()
+                  ) : q.tipe !== 'isian' && q.tipe !== 'uraian' && q.opsi && q.opsi.length > 0 ? (
+                    <div className="flex flex-col gap-2.5">
+                      {q.opsi.map((opsi, oIdx) => {
+                        const optKey = String.fromCharCode(65 + oIdx); // 'A', 'B', 'C', 'D'
+                        const optImg = q.opsiGambar?.[optKey];
+                        const isChosen =
+                          selectedAnswer === opsi ||
+                          selectedAnswer === optKey ||
+                          (typeof selectedAnswer === 'object' &&
+                            (selectedAnswer?.text === opsi || selectedAnswer?.key === optKey));
+
+                        return (
+                          <div
+                            key={oIdx}
+                            onClick={() => {
+                              setAnswers((prev) => ({
+                                ...prev,
+                                [q.id]: { key: optKey, text: opsi },
+                              }));
+                            }}
+                            className={`w-full p-4 rounded-2xl border-2 transition cursor-pointer flex flex-col gap-2 ${
+                              isChosen
+                                ? viewMode === 'tka'
+                                  ? 'border-purple-600 bg-purple-50 text-purple-950 font-bold shadow-xs'
+                                  : 'border-rose-600 bg-rose-50 text-rose-950 font-bold shadow-xs'
+                                : 'border-slate-200 hover:border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                            }`}
+                          >
+                            <div className="flex items-start gap-3">
+                              <span
+                                className={`w-8 h-8 rounded-xl font-mono font-black text-xs flex items-center justify-center shrink-0 border ${
+                                  isChosen
+                                    ? viewMode === 'tka'
+                                      ? 'bg-purple-600 text-white border-purple-600'
+                                      : 'bg-rose-600 text-white border-rose-600'
+                                    : 'bg-slate-100 text-slate-700 border-slate-200'
+                                }`}
+                              >
+                                {optKey}
+                              </span>
+                              <span className="text-xs sm:text-sm leading-relaxed whitespace-pre-wrap flex-1 pt-0.5">
+                                <MathRenderer text={opsi} fontFamily="plus-jakarta" />
+                              </span>
+                            </div>
+                            {optImg && (
+                              <img
+                                src={optImg}
+                                alt={`Gambar Opsi ${optKey}`}
+                                className="h-20 w-auto object-contain rounded-lg border border-slate-200 bg-white ml-11"
+                              />
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <textarea
+                      rows={3}
+                      value={typeof selectedAnswer === 'string' ? selectedAnswer : ''}
+                      onChange={(e) => {
+                        setAnswers((prev) => ({
+                          ...prev,
+                          [q.id]: e.target.value,
+                        }));
+                      }}
+                      placeholder="Tuliskan jawaban Anda di sini..."
+                      className="w-full p-3 rounded-2xl border border-slate-300 text-xs font-medium outline-none focus:border-purple-500"
+                    />
+                  )}
+                </div>
+              );
+
+              const renderNavFooter = () => (
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-slate-100">
+                  <button
+                    type="button"
+                    disabled={currentQIndex === 0}
+                    onClick={() => setCurrentQIndex((prev) => Math.max(0, prev - 1))}
+                    className="px-5 py-2.5 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-display font-extrabold text-xs disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1.5 transition cursor-pointer"
+                  >
+                    <ArrowLeft className="w-4 h-4" />
+                    <span>Sebelumnya</span>
+                  </button>
+
+                  <div className="flex items-center gap-2">
+                    {currentQIndex < activeExamSoalList.length - 1 ? (
+                      <button
+                        type="button"
+                        onClick={() => setCurrentQIndex((prev) => prev + 1)}
+                        className={`px-6 py-2.5 rounded-2xl text-white font-display font-extrabold text-xs flex items-center gap-1.5 transition cursor-pointer shadow-md ${
+                          viewMode === 'tka' ? 'bg-purple-600 hover:bg-purple-700' : 'bg-rose-600 hover:bg-rose-700'
+                        }`}
+                      >
+                        <span>Selanjutnya</span>
+                        <ArrowRight className="w-4 h-4" />
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={isSavingSubmission}
+                        onClick={() => handleFinishExam(false)}
+                        className="px-6 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 disabled:cursor-not-allowed text-white font-display font-black text-xs flex items-center gap-1.5 transition cursor-pointer shadow-md shadow-emerald-600/20"
+                      >
+                        {isSavingSubmission ? (
+                          <>
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                            <span>Sedang menyimpan jawaban...</span>
+                          </>
+                        ) : (
+                          <>
+                            <Send className="w-4 h-4" />
+                            <span>Selesai &amp; Kumpulkan Jawaban</span>
+                          </>
+                        )}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+
+              if (isTkaSplitLayout && splitParts) {
+                return (
+                  <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-start">
+                    {/* SEBELAH KIRI: SOAL / STIMULUS / BACAAN & DAFTAR NOMOR SOAL */}
+                    <div className="md:col-span-6 space-y-4">
+                      <div className="bg-white p-5 sm:p-6 rounded-3xl border border-slate-200 shadow-sm space-y-4">
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="w-8 h-8 rounded-xl bg-purple-600 text-white flex items-center justify-center font-mono font-black text-xs">
+                              {currentQIndex + 1}
+                            </span>
+                            <span className="text-xs sm:text-sm font-display font-black text-slate-800">
+                              Naskah Soal #{currentQIndex + 1}
+                            </span>
+                            <span className="text-[10px] font-extrabold uppercase bg-purple-50 text-purple-800 border border-purple-200 px-2.5 py-0.5 rounded-lg">
+                              {tipeLabel}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => speakText(q.pertanyaan)}
+                            className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-black text-xs flex items-center gap-1.5 shadow-sm transition cursor-pointer"
+                          >
+                            <span>🔊 Dengarkan Soal</span>
+                          </button>
+                        </div>
+
+                        <div className="md:max-h-[58vh] md:overflow-y-auto pr-1 space-y-3">
+                          {splitParts.leftText ||
+                          splitParts.leftJudul ||
+                          q.gambarUrl ||
+                          q.gambarUrl2 ? (
+                            <QuestionContent
+                              pertanyaan={splitParts.leftText}
+                              judulTeks={splitParts.leftJudul}
+                              gambarUrl={q.gambarUrl}
+                              gambarUrl2={q.gambarUrl2}
+                              posisiGambar={q.posisiGambar}
+                              titleClassName="text-base sm:text-lg font-display font-black text-slate-900"
+                              bodyClassName="text-sm font-semibold text-slate-800 leading-relaxed"
+                            />
+                          ) : (
+                            <p className="text-xs text-slate-400 italic py-4 text-center">
+                              Soal ini tidak memiliki teks bacaan atau gambar stimulus terpisah. Silakan lihat pertanyaan &amp; pilih jawaban di sebelah kanan.
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Daftar Nomor Soal TKA di Bawah Soal Kiri */}
+                      <div className="bg-white p-4 sm:p-5 rounded-3xl border border-slate-200 shadow-sm space-y-3">
+                        <div className="flex items-center justify-between">
+                          <h4 className="font-display font-black text-xs text-slate-800 uppercase tracking-wide">
+                            Daftar Nomor Soal ({countAnsweredQuestions(answers)}/{activeExamSoalList.length} Terjawab)
+                          </h4>
+                          <span className="text-[11px] font-bold text-slate-500">
+                            Soal {currentQIndex + 1} dari {activeExamSoalList.length}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto p-0.5">
+                          {activeExamSoalList.map((item, idx) => {
+                            const isAnswered = isQuestionAnswerFilled(answers[item.id]);
+                            const isCurrent = idx === currentQIndex;
+                            return (
+                              <button
+                                key={item.id}
+                                type="button"
+                                onClick={() => setCurrentQIndex(idx)}
+                                className={`w-9 h-9 rounded-xl font-mono text-xs font-black transition cursor-pointer ${
+                                  isCurrent
+                                    ? 'bg-purple-600 text-white ring-2 ring-purple-300 shadow-sm scale-105'
+                                    : isAnswered
+                                    ? 'bg-emerald-500 text-white hover:bg-emerald-600'
+                                    : 'bg-slate-50 border border-slate-200 text-slate-700 hover:bg-slate-100'
+                                }`}
+                              >
+                                {idx + 1}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* SEBELAH KANAN: PERTANYAAN SOAL & PILIHAN JAWABAN MENURUN */}
+                    <div className="md:col-span-6 md:sticky md:top-20 bg-white p-5 sm:p-6 rounded-3xl border-2 border-purple-200 shadow-sm space-y-5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3.5">
+                        <div>
+                          <span className="text-[10px] font-black uppercase tracking-wider text-purple-700 bg-purple-50 px-2.5 py-0.5 rounded-full border border-purple-200">
+                            Soal &amp; Jawaban (#{currentQIndex + 1})
+                          </span>
+                          <h4 className="font-display font-black text-sm text-slate-900 mt-1">
+                            Pertanyaan &amp; Pilihan Jawaban
+                          </h4>
+                        </div>
+                        {Number(q.bobot) > 0 && (
+                          <span className="text-xs font-bold bg-slate-100 text-slate-700 px-3 py-1 rounded-xl">
+                            Bobot: {q.bobot} Poin
+                          </span>
+                        )}
+                      </div>
+
+                      {/* Teks Pertanyaan Soal di Sebelah Kanan (tepat di atas pilihan jawaban menurun) */}
+                      <div className="p-4 rounded-2xl bg-purple-50/60 border border-purple-200/80">
+                        <QuestionContent
+                          pertanyaan={splitParts.rightPromptText}
+                          compact
+                          bodyClassName="text-sm font-bold text-slate-900 leading-relaxed"
+                        />
+                      </div>
+
+                      {/* Pilihan Jawaban Menurun (1 Kolom Vertikal) */}
+                      <div className="space-y-2">
+                        <div className="text-[11px] font-black uppercase tracking-wide text-slate-500">
+                          Pilihan Jawaban:
+                        </div>
+                        {renderAnswerChoices()}
+                      </div>
+
+                      {renderNavFooter()}
+                    </div>
+                  </div>
+                );
+              }
 
               return (
                 <div className={`space-y-6 ${isInclusiveExamMode ? 'bg-amber-50/50 dark:bg-slate-900 border-2 border-amber-300/80 p-6 md:p-10 rounded-3xl shadow-xl max-w-4xl mx-auto' : 'bg-white p-6 rounded-3xl border border-slate-200 shadow-sm'}`}>
@@ -3756,17 +4134,7 @@ export const StudentDashboard: React.FC<Props> = ({
                         <span>🔊 Dengarkan Soal</span>
                       </button>
                       <span className="text-[10px] font-extrabold uppercase bg-slate-100 text-slate-700 px-2.5 py-0.5 rounded-lg">
-                        {q.tipe === 'pg'
-                          ? 'Pilihan Ganda'
-                          : q.tipe === 'pg_kompleks'
-                          ? 'PG Kompleks'
-                          : q.tipe === 'benar_salah'
-                          ? 'Benar / Salah'
-                          : q.tipe === 'isian'
-                          ? 'Isian Singkat'
-                          : q.tipe === 'menjodohkan'
-                          ? 'Menjodohkan'
-                          : 'Uraian'}
+                        {tipeLabel}
                       </span>
                     </div>
                     {Number(q.bobot) > 0 && (
@@ -3788,220 +4156,10 @@ export const StudentDashboard: React.FC<Props> = ({
                   />
 
                   {/* Pilihan Opsi Jawaban sesuai Tipe Soal */}
-                  <div className="space-y-2.5">
-                    {q.tipe === 'pg_kompleks' && q.opsi && q.opsi.length > 0 ? (
-                      <>
-                        <p className="text-[11px] font-bold text-slate-500">
-                          ✓ Pilih satu atau lebih jawaban yang benar:
-                        </p>
-                        {q.opsi.map((opsi, oIdx) => {
-                          const optKey = String.fromCharCode(65 + oIdx);
-                          const selectedArr: string[] = Array.isArray(selectedAnswer) ? selectedAnswer : [];
-                          const isChosen = selectedArr.includes(opsi) || selectedArr.includes(optKey);
-                          const optImg = q.opsiGambar?.[optKey];
-
-                          return (
-                            <div
-                              key={oIdx}
-                              onClick={() => {
-                                const updated = isChosen
-                                  ? selectedArr.filter((v) => v !== opsi && v !== optKey)
-                                  : [...selectedArr, opsi];
-                                setAnswers((prev) => ({
-                                  ...prev,
-                                  [q.id]: updated,
-                                }));
-                              }}
-                              className={`p-4 rounded-2xl border-2 transition cursor-pointer flex flex-col gap-2 ${
-                                isChosen
-                                  ? viewMode === 'tka'
-                                    ? 'border-purple-600 bg-purple-50 text-purple-950 font-bold shadow-xs'
-                                    : 'border-rose-600 bg-rose-50 text-rose-950 font-bold shadow-xs'
-                                  : 'border-slate-200 hover:border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
-                              }`}
-                            >
-                              <div className="flex items-center gap-3.5">
-                                <input
-                                  type="checkbox"
-                                  checked={isChosen}
-                                  onChange={() => {}}
-                                  className="w-4 h-4 rounded cursor-pointer"
-                                />
-                                <span className="w-7 h-7 rounded-lg font-mono font-black text-xs flex items-center justify-center shrink-0 bg-slate-100 text-slate-700 border border-slate-200">
-                                  {optKey}
-                                </span>
-                                <span className="text-xs leading-relaxed whitespace-pre-wrap">
-                                  <MathRenderer text={opsi} fontFamily="plus-jakarta" />
-                                </span>
-                              </div>
-                              {optImg && (
-                                <img
-                                  src={optImg}
-                                  alt={`Gambar Opsi ${optKey}`}
-                                  className="h-20 w-auto object-contain rounded-lg border border-slate-200 bg-white ml-11"
-                                />
-                              )}
-                            </div>
-                          );
-                        })}
-                      </>
-                    ) : q.tipe === 'benar_salah' ? (
-                      <BenarSalahTableView
-                        items={resolveBenarSalahItems(q)}
-                        interactive
-                        value={selectedAnswer}
-                        onChange={(nextMap) =>
-                          setAnswers((prev) => ({
-                            ...prev,
-                            [q.id]: nextMap,
-                          }))
-                        }
-                        accentTheme={viewMode === 'tka' ? 'purple' : 'rose'}
-                      />
-                    ) : q.tipe === 'menjodohkan' ? (
-                      (() => {
-                        const matchData = resolveMenjodohkanData(q);
-                        return matchData ? (
-                          <MenjodohkanColumnsView
-                            data={matchData}
-                            interactive
-                            value={selectedAnswer}
-                            onChange={(nextMap) =>
-                              setAnswers((prev) => ({
-                                ...prev,
-                                [q.id]: nextMap,
-                              }))
-                            }
-                            accentTheme={viewMode === 'tka' ? 'purple' : 'rose'}
-                          />
-                        ) : (
-                          <textarea
-                            rows={3}
-                            value={typeof selectedAnswer === 'string' ? selectedAnswer : ''}
-                            onChange={(e) => {
-                              setAnswers((prev) => ({
-                                ...prev,
-                                [q.id]: e.target.value,
-                              }));
-                            }}
-                            placeholder="Tuliskan pasangan jawaban Anda di sini..."
-                            className="w-full p-3 rounded-2xl border border-slate-300 text-xs font-medium outline-none focus:border-rose-500"
-                          />
-                        );
-                      })()
-                    ) : q.tipe !== 'isian' && q.tipe !== 'uraian' && q.opsi && q.opsi.length > 0 ? (
-                      q.opsi.map((opsi, oIdx) => {
-                        const optKey = String.fromCharCode(65 + oIdx); // 'A', 'B', 'C', 'D'
-                        const optImg = q.opsiGambar?.[optKey];
-                        const isChosen =
-                          selectedAnswer === opsi ||
-                          selectedAnswer === optKey ||
-                          (typeof selectedAnswer === 'object' &&
-                            (selectedAnswer?.text === opsi || selectedAnswer?.key === optKey));
-
-                        return (
-                          <div
-                            key={oIdx}
-                            onClick={() => {
-                              setAnswers((prev) => ({
-                                ...prev,
-                                [q.id]: { key: optKey, text: opsi },
-                              }));
-                            }}
-                            className={`p-4 rounded-2xl border-2 transition cursor-pointer flex flex-col gap-2 ${
-                              isChosen
-                                ? viewMode === 'tka'
-                                  ? 'border-purple-600 bg-purple-50 text-purple-950 font-bold shadow-xs'
-                                  : 'border-rose-600 bg-rose-50 text-rose-950 font-bold shadow-xs'
-                                : 'border-slate-200 hover:border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
-                            }`}
-                          >
-                            <div className="flex items-center gap-3.5">
-                              <span className={`w-8 h-8 rounded-xl font-mono font-black text-xs flex items-center justify-center shrink-0 border ${
-                                isChosen
-                                  ? viewMode === 'tka'
-                                    ? 'bg-purple-600 text-white border-purple-600'
-                                    : 'bg-rose-600 text-white border-rose-600'
-                                  : 'bg-slate-100 text-slate-700 border-slate-200'
-                              }`}>
-                                {optKey}
-                              </span>
-                              <span className="text-xs leading-relaxed whitespace-pre-wrap">
-                                <MathRenderer text={opsi} fontFamily="plus-jakarta" />
-                              </span>
-                            </div>
-                            {optImg && (
-                              <img
-                                src={optImg}
-                                alt={`Gambar Opsi ${optKey}`}
-                                className="h-20 w-auto object-contain rounded-lg border border-slate-200 bg-white ml-11"
-                              />
-                            )}
-                          </div>
-                        );
-                      })
-                    ) : (
-                      <textarea
-                        rows={3}
-                        value={typeof selectedAnswer === 'string' ? selectedAnswer : ''}
-                        onChange={(e) => {
-                          setAnswers((prev) => ({
-                            ...prev,
-                            [q.id]: e.target.value,
-                          }));
-                        }}
-                        placeholder="Tuliskan jawaban Anda di sini..."
-                        className="w-full p-3 rounded-2xl border border-slate-300 text-xs font-medium outline-none focus:border-rose-500"
-                      />
-                    )}
-                  </div>
+                  {renderAnswerChoices()}
 
                   {/* Navigasi Soal: Sebelumnya, Selanjutnya, Selesai */}
-                  <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-slate-100">
-                    <button
-                      type="button"
-                      disabled={currentQIndex === 0}
-                      onClick={() => setCurrentQIndex((prev) => Math.max(0, prev - 1))}
-                      className="px-5 py-2.5 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-display font-extrabold text-xs disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1.5 transition cursor-pointer"
-                    >
-                      <ArrowLeft className="w-4 h-4" />
-                      <span>Sebelumnya</span>
-                    </button>
-
-                    <div className="flex items-center gap-2">
-                      {currentQIndex < activeExamSoalList.length - 1 ? (
-                        <button
-                          type="button"
-                          onClick={() => setCurrentQIndex((prev) => prev + 1)}
-                          className={`px-6 py-2.5 rounded-2xl text-white font-display font-extrabold text-xs flex items-center gap-1.5 transition cursor-pointer shadow-md ${
-                            viewMode === 'tka' ? 'bg-purple-600 hover:bg-purple-700' : 'bg-rose-600 hover:bg-rose-700'
-                          }`}
-                        >
-                          <span>Selanjutnya</span>
-                          <ArrowRight className="w-4 h-4" />
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={isSavingSubmission}
-                          onClick={() => handleFinishExam(false)}
-                          className="px-6 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 disabled:cursor-not-allowed text-white font-display font-black text-xs flex items-center gap-1.5 transition cursor-pointer shadow-md shadow-emerald-600/20"
-                        >
-                          {isSavingSubmission ? (
-                            <>
-                              <Loader2 className="w-4 h-4 animate-spin" />
-                              <span>Sedang menyimpan jawaban...</span>
-                            </>
-                          ) : (
-                            <>
-                              <Send className="w-4 h-4" />
-                              <span>Selesai &amp; Kumpulkan Jawaban</span>
-                            </>
-                          )}
-                        </button>
-                      )}
-                    </div>
-                  </div>
+                  {renderNavFooter()}
                 </div>
               );
             })()}

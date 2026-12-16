@@ -41,59 +41,65 @@ if (typeof window !== 'undefined' && 'caches' in window) {
 }
 
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
-  let hasTriggeredReload = false;
-  const hadControllerOnBoot = Boolean(navigator.serviceWorker.controller);
+  if (import.meta.env.DEV) {
+    // Di mode development, bersihkan service worker dev-sw agar tidak mengganggu fetch modul ESM dinamis Vite.
+    void navigator.serviceWorker.getRegistrations().then((registrations) => {
+      registrations.forEach((registration) => {
+        void registration.unregister();
+      });
+    }).catch(() => {});
+  } else {
+    let hasTriggeredReload = false;
+    const hadControllerOnBoot = Boolean(navigator.serviceWorker.controller);
 
-  navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (!hadControllerOnBoot || hasTriggeredReload) return;
-    try {
-      const reloadKey = 'serbu21_sw_reloaded_v60';
-      if (window.sessionStorage.getItem(reloadKey)) return;
-      window.sessionStorage.setItem(reloadKey, '1');
-    } catch {
-      // ignore sessionStorage failure
-    }
-    hasTriggeredReload = true;
-    window.location.reload();
-  });
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadControllerOnBoot || hasTriggeredReload) return;
+      try {
+        const reloadKey = 'serbu21_sw_reloaded_v60';
+        if (window.sessionStorage.getItem(reloadKey)) return;
+        window.sessionStorage.setItem(reloadKey, '1');
+      } catch {
+        // ignore sessionStorage failure
+      }
+      hasTriggeredReload = true;
+      window.location.reload();
+    });
 
-  registerSW({
-    immediate: true,
-    onRegisteredSW(swUrl, registration) {
-      if (!registration) return;
-      // Di mode development/preview AI Studio, hindari memicu registration.update() berulang pada /dev-sw.js
-      // agar tidak terjadi Unhandled Rejection 502 saat server dev sedang restart/cold-start.
-      if (import.meta.env.DEV) return;
+    registerSW({
+      immediate: true,
+      onRegisteredSW(swUrl, registration) {
+        if (!registration) return;
 
-      let lastUpdateCheck = Date.now();
-      const safeUpdate = async () => {
-        if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-        const now = Date.now();
-        if (now - lastUpdateCheck < 60_000) return;
-        lastUpdateCheck = now;
-        try {
-          if (swUrl) {
-            const probe = await fetch(swUrl, { method: 'HEAD', cache: 'no-store' });
-            if (!probe.ok) return;
+        let lastUpdateCheck = Date.now();
+        const safeUpdate = async () => {
+          if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+          const now = Date.now();
+          if (now - lastUpdateCheck < 60_000) return;
+          lastUpdateCheck = now;
+          try {
+            if (swUrl) {
+              const probe = await fetch(swUrl, { method: 'HEAD', cache: 'no-store' });
+              if (!probe.ok) return;
+            }
+            await registration.update();
+          } catch {
+            // Abaikan kegagalan pembaruan SW sementara (offline / 502 / 503)
           }
-          await registration.update();
-        } catch {
-          // Abaikan kegagalan pembaruan SW sementara (offline / 502 / 503)
-        }
-      };
+        };
 
-      const checkUpdate = () => {
-        if (document.visibilityState === 'visible') {
-          void safeUpdate();
-        }
-      };
-      document.addEventListener('visibilitychange', checkUpdate);
-      window.addEventListener('focus', checkUpdate);
-    },
-    onRegisterError(error) {
-      console.warn('[SERBU PWA] Service worker registration skipped/error:', error);
-    },
-  });
+        const checkUpdate = () => {
+          if (document.visibilityState === 'visible') {
+            void safeUpdate();
+          }
+        };
+        document.addEventListener('visibilitychange', checkUpdate);
+        window.addEventListener('focus', checkUpdate);
+      },
+      onRegisterError(error) {
+        console.warn('[SERBU PWA] Service worker registration skipped/error:', error);
+      },
+    });
+  }
 }
 
 createRoot(document.getElementById('root')!).render(<App />);

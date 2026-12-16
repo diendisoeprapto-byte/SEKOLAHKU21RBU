@@ -194,6 +194,25 @@ import { getLocalTodayStr } from './utils/dateUtils';
 import { ensureFirebaseSessionUser } from './utils/authSession';
 import { isEndiSoepraptoUser } from './utils/sarahAttachments';
 
+const retryDynamicImport = async <M,>(
+  loader: () => Promise<M>,
+  retries = 2,
+  delayMs = 350
+): Promise<M> => {
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= retries; attempt += 1) {
+    try {
+      return await loader();
+    } catch (error) {
+      lastError = error;
+      if (attempt < retries) {
+        await new Promise((resolve) => window.setTimeout(resolve, delayMs * (attempt + 1)));
+      }
+    }
+  }
+  throw lastError;
+};
+
 const lazyNamed = <
   M extends Record<string, any>,
   K extends keyof M
@@ -202,10 +221,63 @@ const lazyNamed = <
   exportName: K
 ) =>
   React.lazy(() =>
-    loader().then((m) => ({
+    retryDynamicImport(loader).then((m) => ({
       default: m[exportName] as M[K] extends React.ComponentType<any> ? M[K] : React.ComponentType<any>,
     }))
   );
+
+class ModuleLoadErrorBoundary extends React.Component<
+  { resetKey: string; children: React.ReactNode },
+  { hasError: boolean; errorMessage: string }
+> {
+  constructor(props: { resetKey: string; children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, errorMessage: '' };
+  }
+
+  static getDerivedStateFromError(error: unknown) {
+    const msg = error instanceof Error ? error.message : String(error || 'Gagal memuat modul.');
+    return { hasError: true, errorMessage: msg };
+  }
+
+  componentDidUpdate(prevProps: { resetKey: string }) {
+    if (prevProps.resetKey !== this.props.resetKey && this.state.hasError) {
+      this.setState({ hasError: false, errorMessage: '' });
+    }
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="bg-white rounded-3xl border border-rose-200 p-6 shadow-sm text-center space-y-3">
+          <h3 className="text-base font-display font-black text-rose-800">
+            Modul sedang diperbarui atau gagal dimuat
+          </h3>
+          <p className="text-xs text-slate-600 max-w-md mx-auto">
+            {this.state.errorMessage || 'Koneksi ke modul sempat terputus. Silakan coba muat ulang modul atau muat ulang halaman.'}
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => this.setState({ hasError: false, errorMessage: '' })}
+              className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold cursor-pointer transition"
+            >
+              Coba Lagi
+            </button>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer transition"
+            >
+              Muat Ulang Halaman
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 // Lazy-loaded Modals & Special Panels
 const EndiSuperAccessPanel = lazyNamed(() => import('./components/EndiSuperAccessPanel'), 'EndiSuperAccessPanel');
@@ -2203,6 +2275,7 @@ export default function App() {
                   </button>
                 </div>
               )}
+              <ModuleLoadErrorBoundary resetKey={`${activeTab}_${restoreTick}`}>
               <Suspense fallback={<TabLoadingFallback />}>
               <React.Fragment key={`restore_${restoreTick}`}>
               {/* Portal Siswa Khusus: Dashboard Cards, Alur Ujian (CBT & TKA), & Form Laporan 7 Kebiasaan */}
@@ -2785,6 +2858,7 @@ export default function App() {
                 />
               )}
               </Suspense>
+              </ModuleLoadErrorBoundary>
             </main>
           </div>
 

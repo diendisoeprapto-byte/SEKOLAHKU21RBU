@@ -63,10 +63,14 @@ export const Header: React.FC<Props> = ({
 
   useEffect(() => {
     const unsubConn = subscribeCloudConnectionStatus((state) => {
-      setCloudConnectionState(state);
+      queueMicrotask(() => {
+        setCloudConnectionState(state);
+      });
     });
     const unsubPending = subscribePendingSyncCount((count) => {
-      setPendingSyncCount(count);
+      queueMicrotask(() => {
+        setPendingSyncCount(count);
+      });
     });
     return () => {
       unsubConn();
