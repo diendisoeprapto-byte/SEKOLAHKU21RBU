@@ -70,7 +70,7 @@ import {
   subscribeToInklusiCurriculum,
 } from '../../utils/inklusiCurriculumFirestore';
 import { syncRaporSemesterToBukuInduk } from '../../utils/bukuIndukFirestore';
-import { classifyKktpScore, computeKktpIntervals } from '../../utils/kktpInterval';
+import { KktpCategoryCode, classifyKktpScore, computeKktpIntervals } from '../../utils/kktpInterval';
 import {
   InclusionKktpMap,
   KKTP_INKLUSI_UPDATED_EVENT,
@@ -87,11 +87,73 @@ import {
   SumatifTpStudentRecord,
   clearSumatifTpFromCloud,
   computeAverageOfTpScores,
+  deriveCategoriesFromLegacyTpLists,
+  deriveLegacyTpListsFromCategories,
   formatSumatifTpAutoDescription,
   loadSumatifTpFromCloud,
+  sanitizeDisjointTpPair,
+  sanitizeKktpCategoryMap,
   saveSumatifTpToCloud,
   subscribeToSumatifTpDoc,
 } from '../../utils/sumatifTpFirestore';
+
+const KKTP_CHECKLIST_CATEGORIES: Array<{
+  code: KktpCategoryCode;
+  label: string;
+  fullLabel: string;
+  badgeClass: string;
+  activeChipClass: string;
+  idleChipClass: string;
+  inputCellClass: string;
+}> = [
+  {
+    code: 'PI',
+    label: 'Kurang',
+    fullLabel: 'Kurang (Merah)',
+    badgeClass: 'bg-red-100 text-red-800 border-red-300',
+    activeChipClass: 'bg-red-600 text-white border-red-600 shadow-2xs',
+    idleChipClass:
+      'bg-white text-slate-700 border-slate-300 hover:border-red-400 hover:bg-red-50 hover:text-red-800',
+    inputCellClass: 'border-red-400 bg-red-50/75 text-red-900 focus:border-red-600',
+  },
+  {
+    code: 'C',
+    label: 'Cukup',
+    fullLabel: 'Cukup (Kuning)',
+    badgeClass: 'bg-yellow-100 text-yellow-900 border-yellow-400',
+    activeChipClass: 'bg-yellow-400 text-slate-950 border-yellow-500 shadow-2xs',
+    idleChipClass:
+      'bg-white text-slate-700 border-slate-300 hover:border-yellow-500 hover:bg-yellow-50 hover:text-yellow-900',
+    inputCellClass: 'border-yellow-400 bg-yellow-50/85 text-yellow-950 focus:border-yellow-600',
+  },
+  {
+    code: 'B',
+    label: 'Baik',
+    fullLabel: 'Baik (Biru)',
+    badgeClass: 'bg-blue-100 text-blue-800 border-blue-300',
+    activeChipClass: 'bg-blue-600 text-white border-blue-600 shadow-2xs',
+    idleChipClass:
+      'bg-white text-slate-700 border-slate-300 hover:border-blue-400 hover:bg-blue-50 hover:text-blue-800',
+    inputCellClass: 'border-blue-400 bg-blue-50/75 text-blue-900 focus:border-blue-600',
+  },
+  {
+    code: 'SB',
+    label: 'S. Baik',
+    fullLabel: 'Sangat Baik (Hijau)',
+    badgeClass: 'bg-emerald-100 text-emerald-800 border-emerald-300',
+    activeChipClass: 'bg-emerald-600 text-white border-emerald-600 shadow-2xs',
+    idleChipClass:
+      'bg-white text-slate-700 border-slate-300 hover:border-emerald-400 hover:bg-emerald-50 hover:text-emerald-800',
+    inputCellClass: 'border-emerald-400 bg-emerald-50/75 text-emerald-900 focus:border-emerald-600',
+  },
+];
+
+const KKTP_LABEL_BY_CODE: Record<KktpCategoryCode, string> = {
+  PI: 'Kurang (Merah)',
+  C: 'Cukup (Kuning)',
+  B: 'Baik (Biru)',
+  SB: 'Sangat Baik (Hijau)',
+};
 
 interface Props {
   profile: SchoolProfile;
@@ -164,6 +226,9 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
   const [gradesMap, setGradesMap] = useState<Record<string, FinalGradeItem>>({});
   const [tpScoresByStudentId, setTpScoresByStudentId] = useState<
     Record<string, Record<string, number | ''>>
+  >({});
+  const [sumatifKktpByStudentId, setSumatifKktpByStudentId] = useState<
+    Record<string, Record<string, KktpCategoryCode>>
   >({});
   const [sourceExamIdsByStudentId, setSourceExamIdsByStudentId] = useState<
     Record<string, string[]>
@@ -241,6 +306,7 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
     let active = true;
     hasUnsavedTpEditRef.current = false;
     setTpScoresByStudentId({});
+    setSumatifKktpByStudentId({});
     setSourceExamIdsByStudentId({});
     setLastCbtPullBanner('');
     setIsLoading(true);
@@ -270,12 +336,17 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
       setGradesMap(map);
       if (sumatifTpDoc?.itemsByStudentId && !hasUnsavedTpEditRef.current) {
         const nextTp: Record<string, Record<string, number | ''>> = {};
+        const nextCat: Record<string, Record<string, KktpCategoryCode>> = {};
         const nextSrc: Record<string, string[]> = {};
         Object.entries(sumatifTpDoc.itemsByStudentId).forEach(([stId, rec]) => {
           nextTp[stId] = rec.tpScores || {};
+          if (rec.tpKktpCategories) {
+            nextCat[stId] = sanitizeKktpCategoryMap(rec.tpKktpCategories);
+          }
           nextSrc[stId] = rec.sourceExamIds || [];
         });
         setTpScoresByStudentId(nextTp);
+        setSumatifKktpByStudentId(nextCat);
         setSourceExamIdsByStudentId(nextSrc);
       }
       setIsLoading(false);
@@ -310,12 +381,17 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
       onUpdate: (liveDoc) => {
         if (!active || !liveDoc?.itemsByStudentId || hasUnsavedTpEditRef.current) return;
         const nextTp: Record<string, Record<string, number | ''>> = {};
+        const nextCat: Record<string, Record<string, KktpCategoryCode>> = {};
         const nextSrc: Record<string, string[]> = {};
         Object.entries(liveDoc.itemsByStudentId).forEach(([stId, rec]) => {
           nextTp[stId] = rec.tpScores || {};
+          if (rec.tpKktpCategories) {
+            nextCat[stId] = sanitizeKktpCategoryMap(rec.tpKktpCategories);
+          }
           nextSrc[stId] = rec.sourceExamIds || [];
         });
         setTpScoresByStudentId(nextTp);
+        setSumatifKktpByStudentId(nextCat);
         setSourceExamIdsByStudentId(nextSrc);
       },
     });
@@ -392,6 +468,7 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
         nilaiAkhir: existing?.nilaiAkhir !== undefined ? existing.nilaiAkhir : '',
         tpTerbaik: existing?.tpTerbaik || [],
         tpKurang: existing?.tpKurang || [],
+        tpKktpCategories: existing?.tpKktpCategories || {},
         deskripsiManual: existing?.deskripsiManual || '',
         deskripsiOtomatis: existing?.deskripsiOtomatis || '',
       };
@@ -429,28 +506,92 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
     [studentRows]
   );
 
-  const [rowEdits, setRowEdits] = useState<
-    Record<
-      string,
-      { nilaiAkhir: number | ''; tpTerbaik: number[]; tpKurang: number[]; deskripsiManual?: string }
-    >
-  >({});
+  type RowEditItem = {
+    nilaiAkhir: number | '';
+    tpTerbaik: number[];
+    tpKurang: number[];
+    tpKktpCategories: Record<string, KktpCategoryCode>;
+    deskripsiManual?: string;
+  };
+
+  const [rowEdits, setRowEdits] = useState<Record<string, RowEditItem>>({});
+  const lastHydratedContextRef = useRef<string>('');
+  const activeFilterContextKey = `${selectedYear}__${selectedSemester}__${selectedClass}__${selectedSubjectId}`;
 
   useEffect(() => {
-    const nextEdits: Record<
-      string,
-      { nilaiAkhir: number | ''; tpTerbaik: number[]; tpKurang: number[]; deskripsiManual?: string }
-    > = {};
-    studentRows.forEach((r) => {
-      nextEdits[r.student.id] = {
-        nilaiAkhir: r.nilaiAkhir,
-        tpTerbaik: [...r.tpTerbaik],
-        tpKurang: [...r.tpKurang],
-        deskripsiManual: r.deskripsiManual || '',
-      };
+    const contextChanged = lastHydratedContextRef.current !== activeFilterContextKey;
+    if (contextChanged) {
+      lastHydratedContextRef.current = activeFilterContextKey;
+      hasUnsavedTpEditRef.current = false;
+    }
+
+    setRowEdits((prev) => {
+      const nextEdits: Record<string, RowEditItem> = {};
+
+      studentRows.forEach((r) => {
+        const stId = r.student.id;
+        if (!contextChanged && hasUnsavedTpEditRef.current && prev[stId]) {
+          const cleanCat = sanitizeKktpCategoryMap(prev[stId].tpKktpCategories);
+          const legacy = deriveLegacyTpListsFromCategories(cleanCat);
+          nextEdits[stId] = {
+            ...prev[stId],
+            tpKktpCategories: cleanCat,
+            tpTerbaik: legacy.tpTerbaik,
+            tpKurang: legacy.tpKurang,
+          };
+          return;
+        }
+
+        const studentTpScores = tpScoresByStudentId[stId] || {};
+        const hasNumericTp = Object.values(studentTpScores).some(
+          (v) => v !== '' && v !== null && v !== undefined && Number.isFinite(Number(v))
+        );
+
+        const storedSumatifCat = sanitizeKktpCategoryMap(sumatifKktpByStudentId[stId]);
+        const storedGradeCat = sanitizeKktpCategoryMap(r.tpKktpCategories);
+
+        let initialNilai = r.nilaiAkhir;
+        let initialCategories: Record<string, KktpCategoryCode> = {};
+
+        if (Object.keys(storedGradeCat).length > 0) {
+          initialCategories = storedGradeCat;
+        } else if (Object.keys(storedSumatifCat).length > 0) {
+          initialCategories = storedSumatifCat;
+        } else if (hasNumericTp) {
+          const autoDesc = formatSumatifTpAutoDescription({
+            student: r.student,
+            tpScores: studentTpScores,
+            tpDescriptions: r.adaptive.tps,
+            ambangKktp: r.adaptive.ambangKktp,
+          });
+          initialCategories = autoDesc.tpKktpCategories;
+        } else if (r.tpTerbaik.length > 0 || r.tpKurang.length > 0) {
+          initialCategories = deriveCategoriesFromLegacyTpLists({
+            tpTerbaik: r.tpTerbaik,
+            tpKurang: r.tpKurang,
+            tpScores: studentTpScores,
+            ambangKktp: r.adaptive.ambangKktp,
+            nilaiAkhir: initialNilai,
+          });
+        }
+
+        if (hasNumericTp && initialNilai === '') {
+          initialNilai = computeAverageOfTpScores(studentTpScores, r.adaptive.tps.length);
+        }
+
+        const legacy = deriveLegacyTpListsFromCategories(initialCategories);
+        nextEdits[stId] = {
+          nilaiAkhir: initialNilai,
+          tpTerbaik: legacy.tpTerbaik,
+          tpKurang: legacy.tpKurang,
+          tpKktpCategories: initialCategories,
+          deskripsiManual: r.deskripsiManual || '',
+        };
+      });
+
+      return nextEdits;
     });
-    setRowEdits(nextEdits);
-  }, [studentRows]);
+  }, [studentRows, tpScoresByStudentId, sumatifKktpByStudentId, activeFilterContextKey]);
 
   const getTpList = (): string[] => {
     if (effectiveSelectedSubject?.tujuanPembelajaran && effectiveSelectedSubject.tujuanPembelajaran.length > 0) {
@@ -483,36 +624,104 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
     student?: Student | null,
     deskripsiManual?: string,
     studentTpScores?: Record<string, number | ''>,
-    ambangKktp: number = 75
+    ambangKktp: number = 75,
+    tpKktpCategories?: Record<string, KktpCategoryCode>
   ): string => {
     if (deskripsiManual && deskripsiManual.trim()) {
       return deskripsiManual.trim();
     }
-    const hasNumericTpScores =
-      studentTpScores &&
-      Object.values(studentTpScores).some(
-        (v) => v !== '' && v !== null && v !== undefined && Number.isFinite(Number(v))
-      );
-    if (hasNumericTpScores && studentTpScores) {
+    const cleanCategories = sanitizeKktpCategoryMap(tpKktpCategories);
+    if (Object.keys(cleanCategories).length > 0) {
       return formatSumatifTpAutoDescription({
         student,
-        tpScores: studentTpScores,
+        tpScores: studentTpScores || {},
         tpDescriptions: studentTpList,
         ambangKktp,
+        overrideKktpCategories: cleanCategories,
+      }).deskripsi;
+    }
+    const sanitized = sanitizeDisjointTpPair(tpBest, tpWorst, 'best');
+    if (sanitized.tpTerbaik.length > 0 || sanitized.tpKurang.length > 0) {
+      return formatSumatifTpAutoDescription({
+        student,
+        tpScores: studentTpScores || {},
+        tpDescriptions: studentTpList,
+        ambangKktp,
+        overrideTpTerbaik: sanitized.tpTerbaik,
+        overrideTpKurang: sanitized.tpKurang,
       }).deskripsi;
     }
     return formatAutoRaporDescription({
       student,
-      tpTerbaik: tpBest,
-      tpKurang: tpWorst,
+      tpTerbaik: [],
+      tpKurang: [],
       tpList: studentTpList,
       deskripsiManual,
     });
   };
 
+  const handleToggleTpKktpCategory = (
+    studentId: string,
+    catCode: KktpCategoryCode,
+    tpNum: number
+  ) => {
+    if (isFormDisabled) {
+      showToast(
+        isReadOnlyUser
+          ? 'Mode Lihat Saja tidak diizinkan mengubah nilai.'
+          : 'Form Input Nilai Akhir terkunci oleh Administrator / Tata Usaha.',
+        'error'
+      );
+      return;
+    }
+
+    const tpKey = `TP_${tpNum}`;
+    const currentSnap = rowEdits[studentId];
+    const currentCode = currentSnap?.tpKktpCategories?.[tpKey];
+    if (currentCode && currentCode !== catCode) {
+      showToast(
+        `TP ${tpNum} sudah terisi di kategori ${KKTP_LABEL_BY_CODE[currentCode]} dan tidak boleh sama di kategori lain.`,
+        'error'
+      );
+      return;
+    }
+
+    hasUnsavedTpEditRef.current = true;
+
+    setRowEdits((prev) => {
+      const current: RowEditItem = prev[studentId] || {
+        nilaiAkhir: '',
+        tpTerbaik: [],
+        tpKurang: [],
+        tpKktpCategories: {},
+        deskripsiManual: '',
+      };
+      const nextCats = sanitizeKktpCategoryMap(current.tpKktpCategories);
+      const existing = nextCats[tpKey];
+      if (existing && existing !== catCode) {
+        return prev;
+      }
+      if (existing === catCode) {
+        delete nextCats[tpKey];
+      } else {
+        nextCats[tpKey] = catCode;
+      }
+      const legacy = deriveLegacyTpListsFromCategories(nextCats);
+      return {
+        ...prev,
+        [studentId]: {
+          ...current,
+          tpKktpCategories: nextCats,
+          tpTerbaik: legacy.tpTerbaik,
+          tpKurang: legacy.tpKurang,
+        },
+      };
+    });
+  };
+
   const handleFieldChange = (
     studentId: string,
-    field: 'nilaiAkhir' | 'tpTerbaik' | 'tpKurang' | 'deskripsiManual',
+    field: 'nilaiAkhir' | 'deskripsiManual',
     val: any
   ) => {
     if (isFormDisabled) {
@@ -525,34 +734,16 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
       return;
     }
 
+    hasUnsavedTpEditRef.current = true;
+
     setRowEdits((prev) => {
-      const current = prev[studentId] || {
+      const current: RowEditItem = prev[studentId] || {
         nilaiAkhir: '',
         tpTerbaik: [],
         tpKurang: [],
+        tpKktpCategories: {},
         deskripsiManual: '',
       };
-      let nextBest = [...current.tpTerbaik];
-      let nextWorst = [...current.tpKurang];
-
-      if (field === 'tpTerbaik') {
-        const tpNum = Number(val);
-        if (nextBest.includes(tpNum)) {
-          nextBest = nextBest.filter((n) => n !== tpNum);
-        } else {
-          nextBest.push(tpNum);
-          nextWorst = nextWorst.filter((n) => n !== tpNum); // auto uncheck from worst
-        }
-      } else if (field === 'tpKurang') {
-        const tpNum = Number(val);
-        if (nextWorst.includes(tpNum)) {
-          nextWorst = nextWorst.filter((n) => n !== tpNum);
-        } else {
-          nextWorst.push(tpNum);
-          nextBest = nextBest.filter((n) => n !== tpNum); // auto uncheck from best
-        }
-      }
-
       return {
         ...prev,
         [studentId]: {
@@ -562,11 +753,7 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
               ? val === ''
                 ? ''
                 : Math.max(0, Math.min(100, Number(val)))
-              : field === 'deskripsiManual'
-              ? String(val ?? '')
-              : field === 'tpTerbaik'
-              ? nextBest
-              : nextWorst,
+              : String(val ?? ''),
         },
       };
     });
@@ -584,13 +771,18 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
     }
 
     hasUnsavedTpEditRef.current = true;
+    const prevStudentTp = tpScoresByStudentId[studentId] || {};
+    const prevHadNumericTp = Object.values(prevStudentTp).some(
+      (v) => v !== '' && v !== null && v !== undefined && Number.isFinite(Number(v))
+    );
+
     const sanitizedVal: number | '' =
       rawVal.trim() === ''
         ? ''
         : Math.max(0, Math.min(100, Math.round(Number(rawVal))));
 
     const nextStudentTp: Record<string, number | ''> = {
-      ...(tpScoresByStudentId[studentId] || {}),
+      ...prevStudentTp,
       [tpKey]: sanitizedVal,
     };
 
@@ -602,7 +794,7 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
     const row = studentRows.find((r) => r.student.id === studentId);
     if (!row) return;
 
-    const avg = computeAverageOfTpScores(nextStudentTp, row.adaptive.tps.length);
+    const avg = computeAverageOfTpScores(nextStudentTp, Math.max(row.adaptive.tps.length, activeTpCount));
     const autoDesc = formatSumatifTpAutoDescription({
       student: row.student,
       tpScores: nextStudentTp,
@@ -611,18 +803,20 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
     });
 
     setRowEdits((prev) => {
-      const current = prev[studentId] || {
+      const current: RowEditItem = prev[studentId] || {
         nilaiAkhir: '',
         tpTerbaik: [],
         tpKurang: [],
+        tpKktpCategories: {},
         deskripsiManual: '',
       };
       return {
         ...prev,
         [studentId]: {
           ...current,
-          nilaiAkhir: avg !== '' ? avg : current.nilaiAkhir,
-          tpTerbaik: autoDesc.tpTerbaik.length > 0 ? autoDesc.tpTerbaik : current.tpTerbaik,
+          nilaiAkhir: avg !== '' ? avg : prevHadNumericTp ? '' : current.nilaiAkhir,
+          tpKktpCategories: autoDesc.tpKktpCategories,
+          tpTerbaik: autoDesc.tpTerbaik,
           tpKurang: autoDesc.tpKurang,
         },
       };
@@ -673,7 +867,7 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
     const nextTpByStudent: Record<string, Record<string, number | ''>> = {
       ...tpScoresByStudentId,
     };
-    const nextEdits = { ...rowEdits };
+    const nextEdits: Record<string, RowEditItem> = { ...rowEdits };
 
     studentRows.forEach((row) => {
       const pulledSlots = pullRes.tpScoresByStudentId[row.student.id];
@@ -693,16 +887,18 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
         ambangKktp: row.adaptive.ambangKktp,
       });
 
-      const currentEdit = nextEdits[row.student.id] || {
+      const currentEdit: RowEditItem = nextEdits[row.student.id] || {
         nilaiAkhir: '',
         tpTerbaik: [],
         tpKurang: [],
+        tpKktpCategories: {},
         deskripsiManual: '',
       };
 
       nextEdits[row.student.id] = {
         ...currentEdit,
         nilaiAkhir: avg !== '' ? avg : currentEdit.nilaiAkhir,
+        tpKktpCategories: autoDesc.tpKktpCategories,
         tpTerbaik: autoDesc.tpTerbaik,
         tpKurang: autoDesc.tpKurang,
       };
@@ -724,44 +920,86 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
     );
   };
 
+  const buildSuggestedCategoriesForRow = (
+    student: Student,
+    stTpScores: Record<string, number | ''>,
+    tps: string[],
+    ambangKktp: number,
+    nilaiAkhir: number | ''
+  ): Record<string, KktpCategoryCode> => {
+    const hasNumericTp = Object.values(stTpScores).some(
+      (v) => v !== '' && v !== null && v !== undefined && Number.isFinite(Number(v))
+    );
+    if (hasNumericTp) {
+      return formatSumatifTpAutoDescription({
+        student,
+        tpScores: stTpScores,
+        tpDescriptions: tps,
+        ambangKktp,
+      }).tpKktpCategories;
+    }
+
+    const score = nilaiAkhir === '' ? 80 : Number(nilaiAkhir);
+    const maxTp = tps.length;
+    const catCode = classifyKktpScore(score, ambangKktp).bracket.code;
+    const cats: Record<string, KktpCategoryCode> = {};
+
+    if (catCode === 'SB') {
+      if (maxTp >= 1) cats.TP_1 = 'SB';
+      if (maxTp >= 2) cats.TP_2 = 'SB';
+      if (maxTp >= 3) cats.TP_3 = 'B';
+    } else if (catCode === 'B') {
+      if (maxTp >= 1) cats.TP_1 = 'B';
+      if (maxTp >= 2) cats.TP_2 = 'B';
+      if (maxTp >= 3) cats.TP_3 = 'C';
+    } else if (catCode === 'C') {
+      if (maxTp >= 1) cats.TP_1 = 'C';
+      if (maxTp >= 2) cats.TP_2 = 'C';
+      if (maxTp >= 3) cats.TP_3 = 'PI';
+    } else {
+      if (maxTp >= 1) cats.TP_1 = 'C';
+      if (maxTp >= 2) cats.TP_2 = 'PI';
+      if (maxTp >= 3) cats.TP_3 = 'PI';
+    }
+    return cats;
+  };
+
   const handleAutoSuggestAllTp = () => {
     if (isFormDisabled) {
       showToast('Form nilai akhir terkunci.', 'error');
       return;
     }
-    const nextEdits = { ...rowEdits };
+    hasUnsavedTpEditRef.current = true;
+    const nextEdits: Record<string, RowEditItem> = { ...rowEdits };
     let updatedCount = 0;
 
     studentRows.forEach((r) => {
-      const current = nextEdits[r.student.id] || { nilaiAkhir: '', tpTerbaik: [], tpKurang: [] };
-      const score = current.nilaiAkhir === '' ? 80 : Number(current.nilaiAkhir);
-      const ambang = r.adaptive.ambangKktp;
-      const tps = r.adaptive.tps;
-      const maxTp = tps.length;
-
-      let nextBest: number[] = [];
-      let nextWorst: number[] = [];
-
-      if (score >= ambang + 10 || score >= 88) {
-        nextBest = [1, 2].filter((n) => n <= maxTp);
-      } else if (score >= ambang) {
-        nextBest = [1].filter((n) => n <= maxTp);
-        if (maxTp >= 3) nextWorst = [3];
-      } else {
-        nextBest = [1].filter((n) => n <= maxTp);
-        nextWorst = [2, 3].filter((n) => n <= maxTp);
-      }
-
+      const current: RowEditItem = nextEdits[r.student.id] || {
+        nilaiAkhir: '',
+        tpTerbaik: [],
+        tpKurang: [],
+        tpKktpCategories: {},
+      };
+      const stTpScores = tpScoresByStudentId[r.student.id] || {};
+      const nextCats = buildSuggestedCategoriesForRow(
+        r.student,
+        stTpScores,
+        r.adaptive.tps,
+        r.adaptive.ambangKktp,
+        current.nilaiAkhir
+      );
+      const legacy = deriveLegacyTpListsFromCategories(nextCats);
       nextEdits[r.student.id] = {
         ...current,
-        tpTerbaik: nextBest,
-        tpKurang: nextWorst,
+        tpKktpCategories: nextCats,
+        tpTerbaik: legacy.tpTerbaik,
+        tpKurang: legacy.tpKurang,
       };
       updatedCount += 1;
     });
 
     setRowEdits(nextEdits);
-    showToast(`Berhasil menyusun saran otomatis TP untuk ${updatedCount} peserta didik!`, 'success');
+    showToast(`Berhasil menyusun saran otomatis TP KKTP untuk ${updatedCount} peserta didik!`, 'success');
   };
 
   const handleAutoSuggestSingleStudent = (studentId: string) => {
@@ -769,46 +1007,68 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
     const r = studentRows.find((x) => x.student.id === studentId);
     if (!r) return;
 
-    const current = rowEdits[studentId] || { nilaiAkhir: '', tpTerbaik: [], tpKurang: [] };
-    const score = current.nilaiAkhir === '' ? 80 : Number(current.nilaiAkhir);
-    const ambang = r.adaptive.ambangKktp;
-    const tps = r.adaptive.tps;
-    const maxTp = tps.length;
-
-    let nextBest: number[] = [];
-    let nextWorst: number[] = [];
-
-    if (score >= ambang + 10 || score >= 88) {
-      nextBest = [1, 2].filter((n) => n <= maxTp);
-    } else if (score >= ambang) {
-      nextBest = [1].filter((n) => n <= maxTp);
-      if (maxTp >= 3) nextWorst = [3];
-    } else {
-      nextBest = [1].filter((n) => n <= maxTp);
-      nextWorst = [2, 3].filter((n) => n <= maxTp);
-    }
+    hasUnsavedTpEditRef.current = true;
+    const current: RowEditItem = rowEdits[studentId] || {
+      nilaiAkhir: '',
+      tpTerbaik: [],
+      tpKurang: [],
+      tpKktpCategories: {},
+    };
+    const stTpScores = tpScoresByStudentId[studentId] || {};
+    const nextCats = buildSuggestedCategoriesForRow(
+      r.student,
+      stTpScores,
+      r.adaptive.tps,
+      r.adaptive.ambangKktp,
+      current.nilaiAkhir
+    );
+    const legacy = deriveLegacyTpListsFromCategories(nextCats);
 
     setRowEdits((prev) => ({
       ...prev,
       [studentId]: {
         ...current,
-        tpTerbaik: nextBest,
-        tpKurang: nextWorst,
+        tpKktpCategories: nextCats,
+        tpTerbaik: legacy.tpTerbaik,
+        tpKurang: legacy.tpKurang,
       },
     }));
-    showToast(`Saran TP disesuaikan untuk ${r.student.nama}`, 'success');
+    showToast(`Saran TP KKTP disesuaikan untuk ${r.student.nama}`, 'success');
   };
 
-  const handleResetStudentTp = (studentId: string, which?: 'tpTerbaik' | 'tpKurang') => {
+  const handleResetStudentTp = (studentId: string, which?: 'all' | KktpCategoryCode) => {
     if (isFormDisabled) return;
+    hasUnsavedTpEditRef.current = true;
     setRowEdits((prev) => {
-      const current = prev[studentId] || { nilaiAkhir: '', tpTerbaik: [], tpKurang: [] };
+      const current: RowEditItem = prev[studentId] || {
+        nilaiAkhir: '',
+        tpTerbaik: [],
+        tpKurang: [],
+        tpKktpCategories: {},
+      };
+      if (!which || which === 'all') {
+        return {
+          ...prev,
+          [studentId]: {
+            ...current,
+            tpKktpCategories: {},
+            tpTerbaik: [],
+            tpKurang: [],
+          },
+        };
+      }
+      const nextCats = sanitizeKktpCategoryMap(current.tpKktpCategories);
+      Object.entries(nextCats).forEach(([k, code]) => {
+        if (code === which) delete nextCats[k];
+      });
+      const legacy = deriveLegacyTpListsFromCategories(nextCats);
       return {
         ...prev,
         [studentId]: {
           ...current,
-          tpTerbaik: which === 'tpKurang' ? current.tpTerbaik : [],
-          tpKurang: which === 'tpTerbaik' ? current.tpKurang : [],
+          tpKktpCategories: nextCats,
+          tpTerbaik: legacy.tpTerbaik,
+          tpKurang: legacy.tpKurang,
         },
       };
     });
@@ -888,16 +1148,22 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
         adaptiveByStudentId,
       });
 
-      const nextEdits: Record<
-        string,
-        { nilaiAkhir: number | ''; tpTerbaik: number[]; tpKurang: number[]; deskripsiManual?: string }
-      > = { ...rowEdits };
+      const nextEdits: Record<string, RowEditItem> = { ...rowEdits };
 
       Object.entries(res.parsedEdits).forEach(([stId, edit]) => {
+        const stRow = studentRows.find((r) => r.student.id === stId);
+        const sanitized = sanitizeDisjointTpPair(edit.tpTerbaik, edit.tpKurang, 'best');
+        const derivedCats = deriveCategoriesFromLegacyTpLists({
+          tpTerbaik: sanitized.tpTerbaik,
+          tpKurang: sanitized.tpKurang,
+          ambangKktp: stRow?.adaptive.ambangKktp || 75,
+          nilaiAkhir: edit.nilaiAkhir,
+        });
         nextEdits[stId] = {
           nilaiAkhir: edit.nilaiAkhir,
-          tpTerbaik: edit.tpTerbaik,
-          tpKurang: edit.tpKurang,
+          tpTerbaik: sanitized.tpTerbaik,
+          tpKurang: sanitized.tpKurang,
+          tpKktpCategories: derivedCats,
           deskripsiManual: edit.deskripsiManual ?? '',
         };
       });
@@ -919,12 +1185,21 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
         ) {
           return;
         }
+        const importedCats = deriveCategoriesFromLegacyTpLists({
+          tpTerbaik: importedEdit.tpTerbaik,
+          tpKurang: importedEdit.tpKurang,
+          ambangKktp: r.adaptive.ambangKktp,
+          nilaiAkhir: importedEdit.nilaiAkhir,
+        });
         const desc = generateAutoDescription(
           importedEdit.tpTerbaik,
           importedEdit.tpKurang,
           r.adaptive.tps,
           r.student,
-          importedEdit.deskripsiManual
+          importedEdit.deskripsiManual,
+          undefined,
+          r.adaptive.ambangKktp,
+          importedCats
         );
         const item: FinalGradeItem = {
           id: r.docKey,
@@ -936,6 +1211,7 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
           nilaiAkhir: importedEdit.nilaiAkhir,
           tpTerbaik: importedEdit.tpTerbaik,
           tpKurang: importedEdit.tpKurang,
+          tpKktpCategories: importedCats,
           deskripsiOtomatis: desc,
           ...(importedEdit.deskripsiManual
             ? { deskripsiManual: importedEdit.deskripsiManual }
@@ -1003,26 +1279,34 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
 
       const updatedStudentsForInduk: Student[] = [];
       studentRows.forEach((r) => {
-        const edit = rowEdits[r.student.id] || {
+        const edit: RowEditItem = rowEdits[r.student.id] || {
           nilaiAkhir: '',
           tpTerbaik: [],
           tpKurang: [],
+          tpKktpCategories: {},
           deskripsiManual: '',
         };
         const studentTpScores = tpScoresByStudentId[r.student.id] || {};
         const hasNumericTp = Object.values(studentTpScores).some(
           (v) => v !== '' && v !== null && v !== undefined && Number.isFinite(Number(v))
         );
+        const cleanCats = sanitizeKktpCategoryMap(edit.tpKktpCategories);
+        const hasCategoryChecks = Object.keys(cleanCats).length > 0;
 
         if (
           edit.nilaiAkhir === '' &&
           !hasNumericTp &&
+          !hasCategoryChecks &&
           edit.tpTerbaik.length === 0 &&
           edit.tpKurang.length === 0 &&
           !edit.deskripsiManual?.trim()
         ) {
           return;
         }
+
+        const sanitizedEditTp = hasCategoryChecks
+          ? deriveLegacyTpListsFromCategories(cleanCats)
+          : sanitizeDisjointTpPair(edit.tpTerbaik, edit.tpKurang, 'best');
 
         const computedFinalFromTp = hasNumericTp
           ? computeAverageOfTpScores(studentTpScores, r.adaptive.tps.length)
@@ -1031,13 +1315,14 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
           edit.nilaiAkhir !== '' ? edit.nilaiAkhir : computedFinalFromTp;
 
         const desc = generateAutoDescription(
-          edit.tpTerbaik,
-          edit.tpKurang,
+          sanitizedEditTp.tpTerbaik,
+          sanitizedEditTp.tpKurang,
           r.adaptive.tps,
           r.student,
           edit.deskripsiManual,
           studentTpScores,
-          r.adaptive.ambangKktp
+          r.adaptive.ambangKktp,
+          cleanCats
         );
 
         sumatifItemsByStudentId[r.student.id] = {
@@ -1046,8 +1331,9 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
           nisn: r.student.nisn || '',
           tpScores: studentTpScores,
           nilaiAkhir: finalScoreToSave,
-          tpTerbaik: edit.tpTerbaik,
-          tpKurang: edit.tpKurang,
+          tpTerbaik: sanitizedEditTp.tpTerbaik,
+          tpKurang: sanitizedEditTp.tpKurang,
+          tpKktpCategories: cleanCats,
           deskripsiRapor: desc,
           isInklusi: r.adaptive.isInklusi,
           ambangKktp: r.adaptive.ambangKktp,
@@ -1063,8 +1349,9 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
           academicYear: selectedYear,
           semester: selectedSemester,
           nilaiAkhir: finalScoreToSave,
-          tpTerbaik: edit.tpTerbaik,
-          tpKurang: edit.tpKurang,
+          tpTerbaik: sanitizedEditTp.tpTerbaik,
+          tpKurang: sanitizedEditTp.tpKurang,
+          tpKktpCategories: cleanCats,
           deskripsiOtomatis: desc,
           ...(edit.deskripsiManual?.trim()
             ? { deskripsiManual: edit.deskripsiManual.trim() }
@@ -1170,17 +1457,16 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
       hasUnsavedTpEditRef.current = false;
       setGradesMap({});
       setTpScoresByStudentId({});
+      setSumatifKktpByStudentId({});
       setSourceExamIdsByStudentId({});
       setLastCbtPullBanner('');
-      const resetEdits: Record<
-        string,
-        { nilaiAkhir: number | ''; tpTerbaik: number[]; tpKurang: number[]; deskripsiManual?: string }
-      > = {};
+      const resetEdits: Record<string, RowEditItem> = {};
       studentRows.forEach((r) => {
         resetEdits[r.student.id] = {
           nilaiAkhir: '',
           tpTerbaik: [],
           tpKurang: [],
+          tpKktpCategories: {},
           deskripsiManual: '',
         };
       });
@@ -1519,17 +1805,36 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
                     </th>
                   ))}
                   <th className="p-3.5 text-center w-36">Nilai Akhir (0–100)</th>
-                  <th className="p-3.5 min-w-[200px]">Ceklis TP Terbaik (Pilih TP)</th>
-                  <th className="p-3.5 min-w-[200px]">Ceklis TP Kurang (Pilih TP)</th>
+                  <th className="p-3.5 min-w-[320px]">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span>Ceklis TP Sesuai Kriteria KKTP</span>
+                      <span className="text-[10px] font-bold text-indigo-700">(Bisa &gt; 1 TP, Tidak Boleh Sama)</span>
+                    </div>
+                    <div className="mt-1.5 flex flex-wrap gap-1.5 text-[9.5px] font-extrabold">
+                      <span className="px-2 py-0.5 rounded bg-red-100 text-red-800 border border-red-300">
+                        Merah: Kurang
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-yellow-100 text-yellow-900 border border-yellow-400">
+                        Kuning: Cukup
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-blue-100 text-blue-800 border border-blue-300">
+                        Biru: Baik
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-300">
+                        Hijau: Sangat Baik
+                      </span>
+                    </div>
+                  </th>
                   <th className="p-3.5 min-w-[240px]">Pratinjau Deskripsi Otomatis</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {studentRows.map((row, index) => {
-                  const edit = rowEdits[row.student.id] || {
+                  const edit: RowEditItem = rowEdits[row.student.id] || {
                     nilaiAkhir: '',
                     tpTerbaik: [],
                     tpKurang: [],
+                    tpKktpCategories: {},
                     deskripsiManual: '',
                   };
                   const studentTpScores = tpScoresByStudentId[row.student.id] || {};
@@ -1542,11 +1847,13 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
                     row.student,
                     edit.deskripsiManual,
                     studentTpScores,
-                    row.adaptive.ambangKktp
+                    row.adaptive.ambangKktp,
+                    edit.tpKktpCategories
                   );
                   const numericScore = edit.nilaiAkhir === '' ? null : Number(edit.nilaiAkhir);
                   const kktpResult =
                     numericScore !== null ? classifyKktpScore(numericScore, row.adaptive.ambangKktp) : null;
+                  const studentIntervals = computeKktpIntervals(row.adaptive.ambangKktp);
 
                   // Check regular assessment status
                   const assessmentKey = `${selectedYear}_${selectedSemester}_${selectedClass}_${selectedSubjectId}`;
@@ -1598,7 +1905,12 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
                           rawCell !== undefined &&
                           rawCell !== null &&
                           Number.isFinite(Number(rawCell));
-                        const isCellPass = hasCellNum && Number(rawCell) >= row.adaptive.ambangKktp;
+                        const cellBracket = hasCellNum
+                          ? classifyKktpScore(Number(rawCell), row.adaptive.ambangKktp).bracket
+                          : null;
+                        const cellMeta = cellBracket
+                          ? KKTP_CHECKLIST_CATEGORIES.find((m) => m.code === cellBracket.code)
+                          : null;
                         return (
                           <td
                             key={`${row.student.id}_${tpKey}`}
@@ -1615,13 +1927,11 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
                                   onChange={(e) =>
                                     handleTpScoreChange(row.student.id, tpKey, e.target.value)
                                   }
-                                  title={`${row.adaptive.isInklusi ? `TP-Ad ${tpIdx + 1}` : tpKey}: ${tpDescForStudent || ''}`}
+                                  title={`${row.adaptive.isInklusi ? `TP-Ad ${tpIdx + 1}` : tpKey}: ${tpDescForStudent || ''}${cellBracket ? ` (${cellBracket.label})` : ''}`}
                                   placeholder="-"
                                   className={`w-16 text-center px-1.5 py-1.5 rounded-lg border font-mono font-black text-xs tabular-nums outline-none disabled:bg-slate-100 ${
-                                    hasCellNum
-                                      ? isCellPass
-                                        ? 'border-emerald-300 bg-emerald-50/60 text-emerald-900 focus:border-emerald-600'
-                                        : 'border-rose-300 bg-rose-50/60 text-rose-900 focus:border-rose-600'
+                                    cellMeta
+                                      ? cellMeta.inputCellClass
                                       : 'border-slate-300 bg-white text-slate-800 focus:border-teal-600'
                                   }`}
                                 />
@@ -1649,15 +1959,32 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
                           className="w-24 text-center px-3 py-2 rounded-xl border-2 border-slate-300 focus:border-indigo-600 font-display font-black text-sm text-slate-900 outline-none disabled:bg-slate-100 tabular-nums"
                         />
                         {kktpResult && (
-                          <div className={`mt-1 text-[10px] font-black ${kktpResult.bracket.isTuntas ? 'text-emerald-700' : 'text-rose-700'}`}>
-                            {kktpResult.bracket.code} ({kktpResult.bracket.min}–{kktpResult.bracket.max}) • {kktpResult.bracket.isTuntas ? 'Tuntas' : 'Perlu Intervensi'}
+                          <div
+                            className={`mt-1 text-[10px] font-black ${
+                              kktpResult.bracket.code === 'SB'
+                                ? 'text-emerald-700'
+                                : kktpResult.bracket.code === 'B'
+                                ? 'text-blue-700'
+                                : kktpResult.bracket.code === 'C'
+                                ? 'text-yellow-700'
+                                : 'text-red-700'
+                            }`}
+                          >
+                            {kktpResult.bracket.code} ({kktpResult.bracket.min}–{kktpResult.bracket.max}) •{' '}
+                            {kktpResult.bracket.code === 'SB'
+                              ? 'Sangat Baik'
+                              : kktpResult.bracket.code === 'B'
+                              ? 'Baik'
+                              : kktpResult.bracket.code === 'C'
+                              ? 'Cukup'
+                              : 'Kurang'}
                           </div>
                         )}
                         {!isFormDisabled && (
                           <button
                             type="button"
                             onClick={() => handleAutoSuggestSingleStudent(row.student.id)}
-                            title="Beri saran TP terbaik & kurang otomatis untuk siswa ini"
+                            title="Beri saran TP sesuai kriteria KKTP otomatis untuk siswa ini"
                             className="mt-1.5 px-2 py-0.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-black inline-flex items-center gap-1 cursor-pointer transition"
                           >
                             <Sparkles className="w-2.5 h-2.5 text-amber-600" />
@@ -1665,121 +1992,78 @@ export const InputNilaiAkhirTab: React.FC<Props> = ({
                           </button>
                         )}
                       </td>
-                      <td className="p-3.5">
-                        <div className="flex flex-wrap gap-1.5">
-                          {rowTps.map((tpText, tpIdx) => {
-                            const tpNum = tpIdx + 1;
-                            const isChecked = edit.tpTerbaik.includes(tpNum);
+                      <td className="p-3">
+                        <div className="space-y-1.5">
+                          {KKTP_CHECKLIST_CATEGORIES.map((cat) => {
+                            const bracket = studentIntervals.brackets.find((b) => b.code === cat.code);
+                            const rangeText = bracket ? `${bracket.min}–${bracket.max}` : '';
                             return (
-                              <label
-                                key={tpNum}
-                                title={tpText}
-                                className={`px-2 py-1 rounded-lg border text-[11px] font-bold flex items-center gap-1 select-none transition ${
-                                  isFormDisabled ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
-                                } ${
-                                  isChecked
-                                    ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
-                                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
-                                }`}
-                              >
-                                <input
-                                  type="checkbox"
-                                  disabled={isFormDisabled}
-                                  checked={isChecked}
-                                  onChange={() => handleFieldChange(row.student.id, 'tpTerbaik', tpNum)}
-                                  className="hidden"
-                                />
-                                <span>{row.adaptive.isInklusi ? `TP-Ad ${tpNum}` : `TP ${tpNum}`}</span>
-                              </label>
+                              <div key={cat.code} className="flex items-center gap-1.5">
+                                <span
+                                  title={`${cat.fullLabel} (${rangeText})`}
+                                  className={`w-[68px] shrink-0 text-center px-1.5 py-1 rounded-lg border text-[10px] font-black ${cat.badgeClass}`}
+                                >
+                                  {cat.label}
+                                </span>
+                                <div className="flex flex-wrap gap-1 flex-1">
+                                  {rowTps.map((tpText, tpIdx) => {
+                                    const tpNum = tpIdx + 1;
+                                    const tpKey = `TP_${tpNum}`;
+                                    const assignedCode = edit.tpKktpCategories?.[tpKey];
+                                    const isChecked = assignedCode === cat.code;
+                                    const isBlockedByOther = Boolean(
+                                      assignedCode && assignedCode !== cat.code
+                                    );
+                                    const isChipDisabled = isFormDisabled || isBlockedByOther;
+                                    const tpLabel = row.adaptive.isInklusi
+                                      ? `TP-Ad ${tpNum}`
+                                      : `TP ${tpNum}`;
+                                    return (
+                                      <button
+                                        key={tpNum}
+                                        type="button"
+                                        disabled={isChipDisabled}
+                                        onClick={() =>
+                                          handleToggleTpKktpCategory(row.student.id, cat.code, tpNum)
+                                        }
+                                        title={
+                                          isBlockedByOther && assignedCode
+                                            ? `${tpLabel} sudah terisi di kategori ${KKTP_LABEL_BY_CODE[assignedCode]} (tidak boleh sama)`
+                                            : `${tpLabel} (${cat.fullLabel} ${rangeText}): ${tpText}`
+                                        }
+                                        className={`px-2 py-0.5 rounded-lg border text-[10.5px] font-bold select-none transition ${
+                                          isChipDisabled ? 'cursor-not-allowed' : 'cursor-pointer'
+                                        } ${
+                                          isChecked
+                                            ? cat.activeChipClass
+                                            : isBlockedByOther
+                                            ? 'bg-slate-100 text-slate-400 border-slate-200 opacity-45 line-through'
+                                            : isFormDisabled
+                                            ? 'bg-white text-slate-700 border-slate-300 opacity-60'
+                                            : cat.idleChipClass
+                                        }`}
+                                      >
+                                        {isChecked ? '✓ ' : ''}
+                                        {tpLabel}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
                             );
                           })}
-                        </div>
-                        {/* Dropdown pemilih teks lengkap TP Terbaik */}
-                        <div className="mt-1.5 flex items-center gap-1">
-                          <select
-                            disabled={isFormDisabled}
-                            value=""
-                            onChange={(e) => {
-                              if (e.target.value) handleFieldChange(row.student.id, 'tpTerbaik', Number(e.target.value));
-                            }}
-                            className="w-full text-[10.5px] font-semibold py-1 px-2 rounded-lg border border-slate-200 bg-white text-slate-700 outline-none cursor-pointer"
-                          >
-                            <option value="">+ Tambah TP Terbaik (Teks Lengkap)...</option>
-                            {rowTps.map((tText, tIdx) => (
-                              <option key={tIdx} value={tIdx + 1}>
-                                {edit.tpTerbaik.includes(tIdx + 1) ? '✓ ' : ''}
-                                {row.adaptive.isInklusi ? `[TP-Ad ${tIdx + 1}]` : `[TP ${tIdx + 1}]`} {tText.slice(0, 55)}...
-                              </option>
-                            ))}
-                          </select>
-                          {edit.tpTerbaik.length > 0 && !isFormDisabled && (
-                            <button
-                              type="button"
-                              onClick={() => handleResetStudentTp(row.student.id, 'tpTerbaik')}
-                              title="Kosongkan pilihan TP Terbaik"
-                              className="p-1 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 text-[10px] cursor-pointer"
-                            >
-                              <RotateCcw className="w-3 h-3" />
-                            </button>
-                          )}
-                        </div>
-                      </td>
-                      <td className="p-3.5">
-                        <div className="flex flex-wrap gap-1.5">
-                          {rowTps.map((tpText, tpIdx) => {
-                            const tpNum = tpIdx + 1;
-                            const isChecked = edit.tpKurang.includes(tpNum);
-                            return (
-                              <label
-                                key={tpNum}
-                                title={tpText}
-                                className={`px-2 py-1 rounded-lg border text-[11px] font-bold flex items-center gap-1 select-none transition ${
-                                  isFormDisabled ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
-                                } ${
-                                  isChecked
-                                    ? 'bg-amber-600 text-white border-amber-600 shadow-2xs'
-                                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
-                                }`}
+                          {Object.keys(edit.tpKktpCategories || {}).length > 0 && !isFormDisabled && (
+                            <div className="pt-0.5 flex items-center justify-end">
+                              <button
+                                type="button"
+                                onClick={() => handleResetStudentTp(row.student.id, 'all')}
+                                title="Kosongkan semua ceklis TP siswa ini"
+                                className="text-[10px] font-bold text-slate-500 hover:text-red-600 inline-flex items-center gap-1 cursor-pointer"
                               >
-                                <input
-                                  type="checkbox"
-                                  disabled={isFormDisabled}
-                                  checked={isChecked}
-                                  onChange={() => handleFieldChange(row.student.id, 'tpKurang', tpNum)}
-                                  className="hidden"
-                                />
-                                <span>{row.adaptive.isInklusi ? `TP-Ad ${tpNum}` : `TP ${tpNum}`}</span>
-                              </label>
-                            );
-                          })}
-                        </div>
-                        {/* Dropdown pemilih teks lengkap TP Perlu Bimbingan */}
-                        <div className="mt-1.5 flex items-center gap-1">
-                          <select
-                            disabled={isFormDisabled}
-                            value=""
-                            onChange={(e) => {
-                              if (e.target.value) handleFieldChange(row.student.id, 'tpKurang', Number(e.target.value));
-                            }}
-                            className="w-full text-[10.5px] font-semibold py-1 px-2 rounded-lg border border-slate-200 bg-white text-slate-700 outline-none cursor-pointer"
-                          >
-                            <option value="">+ Tambah TP Kurang (Teks Lengkap)...</option>
-                            {rowTps.map((tText, tIdx) => (
-                              <option key={tIdx} value={tIdx + 1}>
-                                {edit.tpKurang.includes(tIdx + 1) ? '✓ ' : ''}
-                                {row.adaptive.isInklusi ? `[TP-Ad ${tIdx + 1}]` : `[TP ${tIdx + 1}]`} {tText.slice(0, 55)}...
-                              </option>
-                            ))}
-                          </select>
-                          {edit.tpKurang.length > 0 && !isFormDisabled && (
-                            <button
-                              type="button"
-                              onClick={() => handleResetStudentTp(row.student.id, 'tpKurang')}
-                              title="Kosongkan pilihan TP Perlu Bimbingan"
-                              className="p-1 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 text-[10px] cursor-pointer"
-                            >
-                              <RotateCcw className="w-3 h-3" />
-                            </button>
+                                <RotateCcw className="w-3 h-3" />
+                                <span>Reset Ceklis TP</span>
+                              </button>
+                            </div>
                           )}
                         </div>
                       </td>

@@ -18,6 +18,7 @@ import {
 import { getActiveSchoolNpsn } from './examAnswerKeyFirestore';
 import { getStudentNickname, stripTpPrefix } from './finalGradeImportExport';
 import { Student } from '../types';
+import { KktpCategoryCode, classifyKktpScore, computeKktpIntervals } from './kktpInterval';
 
 export const SUMATIF_TP_COLLECTION = 'penilaian_sumatif_tp';
 
@@ -29,6 +30,7 @@ export interface SumatifTpStudentRecord {
   nilaiAkhir: number | '';
   tpTerbaik: number[];
   tpKurang: number[];
+  tpKktpCategories?: Record<string, KktpCategoryCode>;
   deskripsiRapor: string;
   isInklusi: boolean;
   ambangKktp: number;
@@ -71,88 +73,248 @@ export function buildSumatifTpDocId(
   );
 }
 
+export function sanitizeDisjointTpPair(
+  best: number[],
+  worst: number[],
+  priority: 'best' | 'worst' = 'best'
+): { tpTerbaik: number[]; tpKurang: number[] } {
+  const cleanList = (arr: number[]) =>
+    Array.from(
+      new Set(
+        (Array.isArray(arr) ? arr : [])
+          .map((n) => Number(n))
+          .filter((n) => Number.isInteger(n) && n >= 1)
+      )
+    ).sort((a, b) => a - b);
+
+  const uniqueBest = cleanList(best);
+  const uniqueWorst = cleanList(worst);
+
+  if (priority === 'worst') {
+    const worstSet = new Set(uniqueWorst);
+    return {
+      tpTerbaik: uniqueBest.filter((n) => !worstSet.has(n)),
+      tpKurang: uniqueWorst,
+    };
+  }
+
+  const bestSet = new Set(uniqueBest);
+  return {
+    tpTerbaik: uniqueBest,
+    tpKurang: uniqueWorst.filter((n) => !bestSet.has(n)),
+  };
+}
+
+export function sanitizeKktpCategoryMap(
+  rawMap?: Record<string, KktpCategoryCode | string> | null
+): Record<string, KktpCategoryCode> {
+  const clean: Record<string, KktpCategoryCode> = {};
+  if (!rawMap || typeof rawMap !== 'object') return clean;
+  Object.entries(rawMap).forEach(([k, v]) => {
+    const m = /^(?:TP_)?(\d+)$/i.exec(String(k).trim());
+    if (!m) return;
+    const tpNum = Number(m[1]);
+    if (!Number.isInteger(tpNum) || tpNum < 1) return;
+    if (v === 'PI' || v === 'C' || v === 'B' || v === 'SB') {
+      clean[`TP_${tpNum}`] = v;
+    }
+  });
+  return clean;
+}
+
+export function deriveLegacyTpListsFromCategories(
+  categories: Record<string, KktpCategoryCode>
+): { tpTerbaik: number[]; tpKurang: number[] } {
+  const best: number[] = [];
+  const worst: number[] = [];
+  Object.entries(sanitizeKktpCategoryMap(categories)).forEach(([k, code]) => {
+    const tpNum = Number(k.replace(/^TP_/, ''));
+    if (!Number.isInteger(tpNum) || tpNum < 1) return;
+    if (code === 'SB' || code === 'B') {
+      best.push(tpNum);
+    } else if (code === 'PI') {
+      worst.push(tpNum);
+    }
+  });
+  return sanitizeDisjointTpPair(best, worst, 'best');
+}
+
+export function deriveCategoriesFromLegacyTpLists(params: {
+  tpTerbaik?: number[];
+  tpKurang?: number[];
+  tpScores?: Record<string, number | ''>;
+  ambangKktp?: number;
+  nilaiAkhir?: number | '';
+}): Record<string, KktpCategoryCode> {
+  const { tpTerbaik = [], tpKurang = [], tpScores = {}, ambangKktp = 75, nilaiAkhir = '' } = params;
+  const result: Record<string, KktpCategoryCode> = {};
+  const intervals = computeKktpIntervals(ambangKktp);
+  const sbMin = intervals.brackets[3].min;
+  const sanitized = sanitizeDisjointTpPair(tpTerbaik, tpKurang, 'best');
+
+  sanitized.tpKurang.forEach((n) => {
+    result[`TP_${n}`] = 'PI';
+  });
+  sanitized.tpTerbaik.forEach((n) => {
+    const numNilai = nilaiAkhir !== '' && Number.isFinite(Number(nilaiAkhir)) ? Number(nilaiAkhir) : null;
+    result[`TP_${n}`] = numNilai !== null && numNilai >= sbMin ? 'SB' : 'B';
+  });
+
+  // Nilai TP numerik selalu menentukan kategori KKTP yang presisi
+  Object.entries(tpScores || {}).forEach(([k, rawVal]) => {
+    const m = /^TP_(\d+)$/i.exec(k);
+    if (!m) return;
+    if (rawVal === '' || rawVal === undefined || rawVal === null) return;
+    const num = Number(rawVal);
+    if (!Number.isFinite(num)) return;
+    result[`TP_${Number(m[1])}`] = classifyKktpScore(num, ambangKktp).bracket.code;
+  });
+
+  return result;
+}
+
 /**
- * Menyusun deskripsi Rapor Merdeka otomatis dari nilai masing-masing TP:
- * - TP tertinggi -> "Menunjukkan penguasaan yang baik dalam..."
- * - TP terendah -> "Perlu pendampingan lebih lanjut dalam..."
+ * Menyusun deskripsi Rapor Merdeka otomatis dari 4 kategori KKTP masing-masing TP:
+ * - SB (Sangat Baik / Hijau)
+ * - B (Baik / Biru)
+ * - C (Cukup / Kuning)
+ * - PI (Kurang / Merah)
+ * Setiap nomor TP hanya dapat masuk tepat 1 kategori (disjoint mutlak).
  */
 export function formatSumatifTpAutoDescription(params: {
   student?: Pick<Student, 'nama'> & { namaPanggilan?: string } | null;
   tpScores: Record<string, number | ''>;
   tpDescriptions: string[];
   ambangKktp?: number;
+  overrideTpTerbaik?: number[];
+  overrideTpKurang?: number[];
+  overrideKktpCategories?: Record<string, KktpCategoryCode>;
 }): {
   deskripsi: string;
   tpTerbaik: number[];
   tpKurang: number[];
+  tpKktpCategories: Record<string, KktpCategoryCode>;
 } {
-  const { student, tpScores, tpDescriptions, ambangKktp = 75 } = params;
+  const {
+    student,
+    tpScores,
+    tpDescriptions,
+    ambangKktp = 75,
+    overrideTpTerbaik,
+    overrideTpKurang,
+    overrideKktpCategories,
+  } = params;
   const nickname = getStudentNickname(student);
   const subjectPrefix = nickname ? `Ananda ${nickname}` : 'Ananda';
 
-  const scoredEntries: Array<{ idx: number; score: number; text: string }> = [];
-  tpDescriptions.forEach((rawTp, i) => {
+  const allEntriesByIdx = new Map<number, { idx: number; score: number | null; text: string }>();
+  const totalSlots = Math.max(
+    tpDescriptions.length,
+    ...Object.keys(tpScores || {}).map((k) => {
+      const m = /^TP_(\d+)$/i.exec(k);
+      return m ? Number(m[1]) : 0;
+    }),
+    ...Object.keys(overrideKktpCategories || {}).map((k) => {
+      const m = /^(?:TP_)?(\d+)$/i.exec(k);
+      return m ? Number(m[1]) : 0;
+    }),
+    0
+  );
+
+  for (let i = 0; i < totalSlots; i++) {
     const idx = i + 1;
     const key = `TP_${idx}`;
-    const rawVal = tpScores[key];
-    if (rawVal === '' || rawVal === undefined || rawVal === null) return;
-    const num = Number(rawVal);
-    if (!Number.isFinite(num)) return;
-    const clean = stripTpPrefix(rawTp);
-    if (clean) {
-      scoredEntries.push({ idx, score: num, text: clean });
-    }
-  });
-
-  if (scoredEntries.length === 0) {
-    return {
-      deskripsi: `${subjectPrefix} menunjukkan keaktifan dan pemahaman yang baik dalam pencapaian kompetensi semester ini.`,
-      tpTerbaik: [],
-      tpKurang: [],
-    };
+    const rawTp = tpDescriptions[i] || `Tujuan Pembelajaran ${idx}`;
+    const clean = stripTpPrefix(rawTp) || `Tujuan Pembelajaran ${idx}`;
+    const rawVal = tpScores?.[key];
+    const hasNum =
+      rawVal !== '' &&
+      rawVal !== undefined &&
+      rawVal !== null &&
+      Number.isFinite(Number(rawVal));
+    const num = hasNum ? Number(rawVal) : null;
+    allEntriesByIdx.set(idx, { idx, score: num, text: clean });
   }
 
-  const maxScore = Math.max(...scoredEntries.map((e) => e.score));
-  const minScore = Math.min(...scoredEntries.map((e) => e.score));
+  let effectiveCategories: Record<string, KktpCategoryCode> = {};
 
-  const bestEntries = scoredEntries.filter((e) => e.score === maxScore);
-  const bestIdxList = bestEntries.map((e) => e.idx);
-
-  // TP terendah dipilih jika berbeda dari TP tertinggi, atau di bawah KKTP
-  const worstEntries = scoredEntries.filter((e) =>
-    scoredEntries.length === 1
-      ? e.score < ambangKktp
-      : e.score === minScore && (e.score < maxScore || e.score < ambangKktp)
-  );
-  const worstIdxList = worstEntries.map((e) => e.idx);
+  if (overrideKktpCategories !== undefined) {
+    effectiveCategories = sanitizeKktpCategoryMap(overrideKktpCategories);
+  } else if (overrideTpTerbaik !== undefined || overrideTpKurang !== undefined) {
+    effectiveCategories = deriveCategoriesFromLegacyTpLists({
+      tpTerbaik: overrideTpTerbaik,
+      tpKurang: overrideTpKurang,
+      tpScores: {},
+      ambangKktp,
+    });
+  } else {
+    allEntriesByIdx.forEach((entry) => {
+      if (entry.score !== null) {
+        effectiveCategories[`TP_${entry.idx}`] = classifyKktpScore(
+          entry.score,
+          ambangKktp
+        ).bracket.code;
+      }
+    });
+  }
 
   const lowerFirstChar = (text: string) =>
     text.length > 1 ? text.charAt(0).toLowerCase() + text.slice(1) : text.toLowerCase();
 
+  const sbTexts: string[] = [];
+  const bTexts: string[] = [];
+  const cTexts: string[] = [];
+  const piTexts: string[] = [];
+
+  for (let idx = 1; idx <= totalSlots; idx++) {
+    const code = effectiveCategories[`TP_${idx}`];
+    if (!code) continue;
+    const entry = allEntriesByIdx.get(idx);
+    const txt = lowerFirstChar(entry?.text || `tujuan pembelajaran ${idx}`);
+    if (code === 'SB') sbTexts.push(txt);
+    else if (code === 'B') bTexts.push(txt);
+    else if (code === 'C') cTexts.push(txt);
+    else if (code === 'PI') piTexts.push(txt);
+  }
+
   const parts: string[] = [];
-  if (bestEntries.length > 0 && maxScore >= ambangKktp) {
-    const bestTexts = bestEntries.map((e) => lowerFirstChar(e.text));
+  if (sbTexts.length > 0) {
+    parts.push(`${subjectPrefix} menunjukkan penguasaan yang sangat baik dalam ${sbTexts.join(', ')}.`);
+  }
+  if (bTexts.length > 0) {
     parts.push(
-      `${subjectPrefix} menunjukkan penguasaan yang baik dalam ${bestTexts.join(', ')}.`
+      parts.length > 0
+        ? `Menunjukkan penguasaan yang baik dalam ${bTexts.join(', ')}.`
+        : `${subjectPrefix} menunjukkan penguasaan yang baik dalam ${bTexts.join(', ')}.`
     );
-  } else if (bestEntries.length > 0) {
-    const bestTexts = bestEntries.map((e) => lowerFirstChar(e.text));
+  }
+  if (cTexts.length > 0) {
     parts.push(
-      `${subjectPrefix} menunjukkan usaha dalam ${bestTexts.join(', ')}.`
+      parts.length > 0
+        ? `Menunjukkan pemahaman yang cukup dalam ${cTexts.join(', ')}.`
+        : `${subjectPrefix} menunjukkan pemahaman yang cukup dalam ${cTexts.join(', ')}.`
+    );
+  }
+  if (piTexts.length > 0) {
+    parts.push(
+      parts.length > 0
+        ? `Perlu pendampingan lebih lanjut dalam ${piTexts.join(', ')}.`
+        : `${subjectPrefix} perlu pendampingan lebih lanjut dalam ${piTexts.join(', ')}.`
+    );
+  }
+  if (parts.length === 0) {
+    parts.push(
+      `${subjectPrefix} menunjukkan keaktifan dan pemahaman yang baik dalam pencapaian kompetensi semester ini.`
     );
   }
 
-  if (worstEntries.length > 0) {
-    const worstTexts = worstEntries.map((e) => lowerFirstChar(e.text));
-    parts.push(
-      `Perlu pendampingan lebih lanjut dalam ${worstTexts.join(', ')}.`
-    );
-  }
+  const legacy = deriveLegacyTpListsFromCategories(effectiveCategories);
 
   return {
     deskripsi: parts.join(' '),
-    tpTerbaik: bestIdxList,
-    tpKurang: worstIdxList,
+    tpTerbaik: legacy.tpTerbaik,
+    tpKurang: legacy.tpKurang,
+    tpKktpCategories: effectiveCategories,
   };
 }
 

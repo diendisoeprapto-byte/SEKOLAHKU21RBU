@@ -36,6 +36,7 @@ import { getCatatanWaliOtomatisByRank } from '../components/tabs/CatatanWaliTab'
 import { isDateInSemester, isSemesterOneLabel } from './semesterUtils';
 import { resolveKepalaSekolah, resolveWaliKelas } from './teacherSync';
 import { stripTpPrefix } from './finalGradeImportExport';
+import { computeKktpIntervals } from './kktpInterval';
 
 export type MerdekaPrintMode = 'ringkasan' | 'rapor' | 'keduanya';
 
@@ -725,11 +726,22 @@ export function buildMerdekaRaporModel(params: {
 
     if (!hasPerTpSource && manualFinalScore !== null && Number.isFinite(manualFinalScore)) {
       const base = Math.max(0, Math.min(100, Math.round(manualFinalScore)));
+      const catMap = fgItem?.tpKktpCategories || studentSumatifRec?.tpKktpCategories;
+      const intervals = computeKktpIntervals(ambangKktp);
       const bestSet = new Set(fgItem?.tpTerbaik || []);
       const lowSet = new Set(fgItem?.tpKurang || []);
       for (let tIdx = 0; tIdx < effectiveTpLabels.length; tIdx++) {
         const tpNum = tIdx + 1;
-        if (bestSet.has(tpNum)) {
+        const catCode = catMap?.[`TP_${tpNum}`];
+        if (catCode === 'PI') {
+          rawScorePerTpIndex[tIdx] = Math.max(0, Math.min(intervals.ambang - 1, Math.round(intervals.ambang - 5)));
+        } else if (catCode === 'C') {
+          rawScorePerTpIndex[tIdx] = Math.round((intervals.brackets[1].min + intervals.brackets[1].max) / 2);
+        } else if (catCode === 'B') {
+          rawScorePerTpIndex[tIdx] = Math.round((intervals.brackets[2].min + intervals.brackets[2].max) / 2);
+        } else if (catCode === 'SB') {
+          rawScorePerTpIndex[tIdx] = Math.round((intervals.brackets[3].min + intervals.brackets[3].max) / 2);
+        } else if (bestSet.has(tpNum)) {
           rawScorePerTpIndex[tIdx] = Math.min(100, base + 2);
         } else if (lowSet.has(tpNum)) {
           rawScorePerTpIndex[tIdx] = Math.max(0, base - 4);

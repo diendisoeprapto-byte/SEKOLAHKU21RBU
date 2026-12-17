@@ -26,6 +26,7 @@ import {
 } from './firebase';
 import { getActiveSchoolNpsn } from './examAnswerKeyFirestore';
 import { Subject } from '../types';
+import { KktpCategoryCode } from './kktpInterval';
 import { getStoredAssessments, getAssessmentCount, runWithoutStorageSync } from './storage';
 import {
   IMMUTABLE_LOCAL_KEYS,
@@ -45,6 +46,7 @@ export interface FinalGradeItem {
   nilaiAkhir: number | '';
   tpTerbaik: number[]; // e.g. [1, 2]
   tpKurang: number[]; // e.g. [3]
+  tpKktpCategories?: Record<string, KktpCategoryCode>; // e.g. { TP_1: 'SB', TP_2: 'B', TP_3: 'C', TP_4: 'PI' }
   deskripsiOtomatis: string;
   deskripsiManual?: string;
   inputMode: 'manual_final';
