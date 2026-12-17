@@ -1196,3 +1196,21 @@ export const getDefaultSubjectsForGrade = (grade: number, kelasName: string): Su
       ];
   }
 };
+
+export const getBlankSubjectsForGrade = (
+  grade: number,
+  kelasName: string,
+  academicYear?: string,
+  semester?: string
+): Subject[] => {
+  return getDefaultSubjectsForGrade(grade, kelasName).map((sub) => ({
+    ...sub,
+    kktp: 75,
+    description: '',
+    tujuanPembelajaran: [],
+    kelas: kelasName,
+    ...(academicYear ? { tahun_ajaran: academicYear } : {}),
+    ...(semester ? { semester } : {}),
+  }));
+};
+

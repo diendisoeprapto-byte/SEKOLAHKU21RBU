@@ -21,6 +21,7 @@ import {
 import { doesRecordMatchTerm } from './semesterUtils';
 import { isTkaResultEntry } from './storage';
 import { areSubjectsEquivalent } from './subjectNormalization';
+import { KktpCategoryCode, classifyKktpScore } from './kktpInterval';
 
 export interface TpCatalogOption {
   key: string; // unique option value e.g. "reg::TP_1" or "ink::TP-BI-INK-1"
@@ -49,6 +50,15 @@ export interface TpAnalysisSummaryRow {
   belumTuntasCount: number;
   evaluatedStudentCount: number;
   statusDayaSerap: 'Tuntas/Baik' | 'Cukup' | 'Perlu Remedial';
+  categoryCode: KktpCategoryCode | 'BELUM';
+  countsByCategory: Record<KktpCategoryCode, number>;
+  kurangStudents: Array<{
+    studentId: string;
+    nama: string;
+    kelas: string;
+    score: number;
+    ambangKktp: number;
+  }>;
 }
 
 export interface StudentTpMatrixRow {
@@ -458,6 +468,7 @@ export function computeCbtTpAnalysis(params: {
   const examMap = new Map<string, CBTExam>();
   (exams || []).forEach((ex) => {
     if (!isNonTkaCbtExam(ex)) return;
+    if (!doesRecordMatchTerm(ex, activeYear, activeSemester)) return;
     if (!Array.isArray(ex.soalList) || ex.soalList.length === 0) return;
     if (doesExamMatchMapelAndClass(ex, selectedMapel, selectedClass, selectedPaket)) {
       examMap.set(ex.id, ex);
@@ -726,22 +737,51 @@ export function computeCbtTpAnalysis(params: {
     let evalStudents = 0;
     let tuntasCount = 0;
     let belumTuntasCount = 0;
+    const countsByCategory: Record<KktpCategoryCode, number> = {
+      PI: 0,
+      C: 0,
+      B: 0,
+      SB: 0,
+    };
+    const kurangStudents: Array<{
+      studentId: string;
+      nama: string;
+      kelas: string;
+      score: number;
+      ambangKktp: number;
+    }> = [];
 
     matrixRows.forEach((row) => {
       const val = row.scoresByTpKode[kode];
       if (val !== null && val !== undefined) {
         sumPct += val;
         evalStudents += 1;
-        if (val >= row.ambangKktp) tuntasCount += 1;
-        else belumTuntasCount += 1;
+        const cat = classifyKktpScore(val, row.ambangKktp).bracket.code;
+        countsByCategory[cat] += 1;
+        if (val >= row.ambangKktp) {
+          tuntasCount += 1;
+        } else {
+          belumTuntasCount += 1;
+          kurangStudents.push({
+            studentId: row.student.id,
+            nama: row.student.nama,
+            kelas: row.student.kelas || '-',
+            score: val,
+            ambangKktp: row.ambangKktp,
+          });
+        }
       }
     });
 
+    kurangStudents.sort((a, b) => a.score - b.score || a.nama.localeCompare(b.nama, 'id'));
+
     const avgPercent = evalStudents > 0 ? Math.round(sumPct / evalStudents) : 0;
+    const categoryCode: KktpCategoryCode | 'BELUM' =
+      evalStudents > 0 ? classifyKktpScore(avgPercent, safeRegularKkm).bracket.code : 'BELUM';
     const statusDayaSerap: TpAnalysisSummaryRow['statusDayaSerap'] =
-      avgPercent >= 75
+      categoryCode === 'SB' || categoryCode === 'B'
         ? 'Tuntas/Baik'
-        : avgPercent >= 60
+        : categoryCode === 'C'
         ? 'Cukup'
         : 'Perlu Remedial';
 
@@ -758,6 +798,9 @@ export function computeCbtTpAnalysis(params: {
       belumTuntasCount,
       evaluatedStudentCount: evalStudents,
       statusDayaSerap,
+      categoryCode,
+      countsByCategory,
+      kurangStudents,
     };
   });
 
@@ -802,6 +845,16 @@ export function exportAnalisisTpToExcel(params: {
     'Rata-rata Skor Kelas (%)': row.avgPercent,
     'Siswa Tuntas': row.tuntasCount,
     'Siswa Belum Tuntas': row.belumTuntasCount,
+    'Kategori KKTP':
+      row.categoryCode === 'SB'
+        ? 'Sangat Baik (Hijau)'
+        : row.categoryCode === 'B'
+        ? 'Baik (Biru)'
+        : row.categoryCode === 'C'
+        ? 'Cukup (Kuning)'
+        : row.categoryCode === 'PI'
+        ? 'Kurang (Merah)'
+        : 'Belum Diuji',
     'Status Daya Serap': row.statusDayaSerap,
   }));
 

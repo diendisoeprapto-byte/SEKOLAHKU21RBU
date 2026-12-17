@@ -1,5 +1,5 @@
 import React, { useMemo, useEffect, useState, useRef } from 'react';
-import { Menu, Calendar, Clock, GraduationCap, Power, KeyRound, Lock, Camera, MapPin, Compass, ChevronDown, Palette, Sun, Moon, Info, Cloud, CloudOff, RefreshCw } from 'lucide-react';
+import { Menu, Calendar, Clock, GraduationCap, Power, KeyRound, Lock, Camera, MapPin, Compass, ChevronDown, Palette, Sun, Moon, Info, Cloud, CloudOff, RefreshCw, Copy } from 'lucide-react';
 import { SchoolProfile, ActiveUser, ActiveExamHeaderStatus, canUseDarkLightMode, hasAdminMenuAccess, isReadOnlyRole } from '../types';
 import { ACADEMIC_YEARS, CLASSES_LIST } from '../utils/storage';
 import {

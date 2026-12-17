@@ -15,7 +15,12 @@ import {
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { Student } from '../../types';
-import { notifyStorageMutation, runWithoutStorageSync } from '../../utils/storage';
+import {
+  StoredEkskulEntry,
+  getStoredEkskulListForTerm,
+  notifyStorageMutation,
+  runWithoutStorageSync,
+} from '../../utils/storage';
 import { savePenilaianEkskulForTermToCloud } from '../../utils/akademikMetaFirestore';
 import { isSemesterOneLabel } from '../../utils/semesterUtils';
 
@@ -101,37 +106,13 @@ export const PenilaianEkskulTab: React.FC<Props> = ({
   showToast,
   onOpenZoom,
 }) => {
-  // Load ekskul list
-  const [ekskulList, setEkskulList] = useState<
-    Array<{
-      id?: string;
-      nama: string;
-      pembina: string;
-      hari: string;
-      waktu: string;
-      anggotaIds?: string[];
-    }>
-  >(() => {
-    try {
-      const saved = localStorage.getItem('sekolahku_ekskul_list');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      }
-    } catch (e) {
-      console.error(e);
-    }
-    return [
-      { id: 'ek_1', nama: 'Pramuka Siaga / Penggalang', pembina: 'Budi Santoso, M.Pd.', hari: 'Jumat', waktu: '13.00 - 15.00 WIB', anggotaIds: [] },
-      { id: 'ek_2', nama: 'Seni Tari Tradisional Betawi', pembina: 'Hj. Siti Aminah, S.Pd.', hari: 'Sabtu', waktu: '08.00 - 10.00 WIB', anggotaIds: [] },
-      { id: 'ek_3', nama: 'Dokter Kecil / PMR SD', pembina: 'Dewi Lestari, S.Pd.', hari: 'Sabtu', waktu: '10.00 - 11.30 WIB', anggotaIds: [] },
-      { id: 'ek_4', nama: 'Futsal & Olahraga Atletik', pembina: 'Budi Santoso, M.Pd.', hari: 'Selasa', waktu: '15.00 - 17.00 WIB', anggotaIds: [] },
-      { id: 'ek_5', nama: 'Seni Musik & Marawis', pembina: 'Ahmad Fauzi, S.Pd.I', hari: 'Kamis', waktu: '14.00 - 15.30 WIB', anggotaIds: [] },
-    ];
-  });
+  // Load ekskul list per active term
+  const [ekskulList, setEkskulList] = useState<StoredEkskulEntry[]>(() =>
+    getStoredEkskulListForTerm(activeYear, activeSemester)
+  );
 
   const [selectedEkskulId, setSelectedEkskulId] = useState<string>(
-    ekskulList[0]?.id || 'ek_1'
+    ekskulList[0]?.id || ''
   );
   const [penilaianStore, setPenilaianStore] = useState<PenilaianEkskulStore>(() =>
     getStoredPenilaianEkskul(activeYear, activeSemester)
@@ -141,21 +122,22 @@ export const PenilaianEkskulTab: React.FC<Props> = ({
   const autoSaveTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
+    const nextEkskulList = getStoredEkskulListForTerm(activeYear, activeSemester);
+    setEkskulList(nextEkskulList);
+    setSelectedEkskulId((prev) =>
+      nextEkskulList.some((ek) => ek.id === prev) ? prev : nextEkskulList[0]?.id || ''
+    );
     const loaded = getStoredPenilaianEkskul(activeYear, activeSemester);
     storeRef.current = loaded;
     dirtyTermRef.current = null;
     setPenilaianStore(loaded);
 
     const handleMetaSync = () => {
-      try {
-        const savedEkskul = localStorage.getItem('sekolahku_ekskul_list');
-        if (savedEkskul) {
-          const parsedEkskul = JSON.parse(savedEkskul);
-          if (Array.isArray(parsedEkskul) && parsedEkskul.length > 0) {
-            setEkskulList(parsedEkskul);
-          }
-        }
-      } catch {}
+      const syncedList = getStoredEkskulListForTerm(activeYear, activeSemester);
+      setEkskulList(syncedList);
+      setSelectedEkskulId((prev) =>
+        syncedList.some((ek) => ek.id === prev) ? prev : syncedList[0]?.id || ''
+      );
       if (!dirtyTermRef.current) {
         const latest = getStoredPenilaianEkskul(activeYear, activeSemester);
         storeRef.current = latest;
@@ -163,10 +145,12 @@ export const PenilaianEkskulTab: React.FC<Props> = ({
       }
     };
 
+    window.addEventListener('sekolahku-ekskul-list-updated', handleMetaSync);
     window.addEventListener('sekolahku-akademik-meta-updated', handleMetaSync);
     window.addEventListener('sekolahku-cloud-sync-updated', handleMetaSync);
 
     return () => {
+      window.removeEventListener('sekolahku-ekskul-list-updated', handleMetaSync);
       window.removeEventListener('sekolahku-akademik-meta-updated', handleMetaSync);
       window.removeEventListener('sekolahku-cloud-sync-updated', handleMetaSync);
       if (autoSaveTimerRef.current !== null) {

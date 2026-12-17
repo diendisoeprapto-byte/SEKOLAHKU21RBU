@@ -44,6 +44,7 @@ import {
   Briefcase,
   CheckCircle2,
   Sliders,
+  Copy,
 } from 'lucide-react';
 import {
   ActiveExamHeaderStatus,
@@ -59,6 +60,7 @@ import {
   hasAdminMenuAccess,
   isAbkExcludedFromTka,
   isKepalaSekolahUser,
+  isReadOnlyRole,
 } from '../types';
 import { isEndiSoepraptoUser } from '../utils/sarahAttachments';
 import { APP_VERSION, APP_VERSION_FOOTER_TEXT } from '../utils/appVersion';
@@ -140,6 +142,7 @@ interface Props {
   onLogout?: () => void;
   isExamActive?: boolean;
   onOpenChangelog?: () => void;
+  onOpenCopyTermModal?: () => void;
 }
 
 export const Sidebar: React.FC<Props> = ({
@@ -157,6 +160,7 @@ export const Sidebar: React.FC<Props> = ({
   onLogout,
   isExamActive = false,
   onOpenChangelog,
+  onOpenCopyTermModal,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
@@ -1383,6 +1387,16 @@ export const Sidebar: React.FC<Props> = ({
                     >
                       <Database className="w-4 h-4" />
                       <span>2 Logo & Backup Data</span>
+                    </button>
+                  )}
+                  {!isReadOnlyRole(activeUser.role) && activeUser.role !== 'siswa' && onOpenCopyTermModal && (!searchQuery || 'salin data semester transisi ganjil genap s1 s2 kktp bank soal rapor'.includes(searchQuery.toLowerCase())) && (
+                    <button
+                      type="button"
+                      onClick={onOpenCopyTermModal}
+                      className="w-full px-3 py-2 rounded-xl font-display font-extrabold text-xs flex items-center gap-2.5 text-left transition text-rose-800 bg-rose-50/80 hover:bg-rose-100 border border-rose-200 cursor-pointer"
+                    >
+                      <Copy className="w-4 h-4 text-rose-600 shrink-0" />
+                      <span>Salin Data Semester</span>
                     </button>
                   )}
                   {(!searchQuery || 'tema dinamis wallpaper warna gelap terang anoa zosterops v1 v26'.includes(searchQuery)) && (

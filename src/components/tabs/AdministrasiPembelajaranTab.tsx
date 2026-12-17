@@ -36,6 +36,11 @@ import {
   getStoredSubjectsForClass,
 } from '../../utils/storage';
 import {
+  doesRecordMatchTerm,
+  isDefaultInitialTerm,
+  normalizeSemesterLabel,
+} from '../../utils/semesterUtils';
+import {
   LearningAdminDoc,
   LearningDocStatus,
   LearningDocType,
@@ -66,6 +71,7 @@ interface Props {
   attendanceRecords?: Record<string, AttendanceRecordItem>;
   subjects?: Subject[];
   activeYear: string;
+  activeSemester?: string;
   activeClass: string;
   showToast: (msg: string, type?: 'success' | 'error') => void;
   onUpdateSchoolProfile?: (updated: Partial<SchoolProfile>) => void;
@@ -157,6 +163,7 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
   attendanceRecords,
   subjects,
   activeYear,
+  activeSemester = 'Semester 1',
   activeClass,
   showToast,
   onUpdateSchoolProfile,
@@ -164,6 +171,7 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
   const [subTab, setSubTab] = useState<LearningAdminSubTab>('repositori');
   const npsnKey = cleanSchoolNpsn(profile?.npsn);
   const defaultYear = activeYear || '2026/2027';
+  const defaultSemester = normalizeSemesterLabel(activeSemester || 'Semester 1');
   const defaultClass = activeClass || CLASSES_LIST[0] || 'Kelas 6A';
 
   // Local cache & seeded marker keys (per NPSN tenant)
@@ -180,7 +188,7 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
         const parsed = JSON.parse(cached);
         if (Array.isArray(parsed)) return parsed;
       }
-      if (localStorage.getItem(DOCS_SEEDED_KEY) === 'true') {
+      if (localStorage.getItem(DOCS_SEEDED_KEY) === 'true' || !isDefaultInitialTerm(defaultYear, defaultSemester)) {
         return [];
       }
     } catch {
@@ -191,7 +199,8 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
         id: 'doc_init_1',
         teacherId: 't_endi',
         teacherName: 'Endi Soeprapto, S.Pd., Gr.',
-        academicYear: defaultYear,
+        academicYear: '2026/2027',
+        semester: 'Semester 1',
         kelas: defaultClass,
         type: 'modul_ajar',
         title: 'Modul Ajar Bahasa Indonesia - Teks Eksplanasi & Pesan Moral',
@@ -205,7 +214,8 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
         id: 'doc_init_2',
         teacherId: 't_endi',
         teacherName: 'Endi Soeprapto, S.Pd., Gr.',
-        academicYear: defaultYear,
+        academicYear: '2026/2027',
+        semester: 'Semester 1',
         kelas: defaultClass,
         type: 'atp',
         title: 'ATP Bahasa Indonesia Fase C Kelas 6',
@@ -223,7 +233,7 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
         const parsed = JSON.parse(cached);
         if (Array.isArray(parsed)) return parsed;
       }
-      if (localStorage.getItem(JOURNALS_SEEDED_KEY) === 'true') {
+      if (localStorage.getItem(JOURNALS_SEEDED_KEY) === 'true' || !isDefaultInitialTerm(defaultYear, defaultSemester)) {
         return [];
       }
     } catch {
@@ -234,9 +244,10 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
         id: 'jrn_init_1',
         teacherId: 't_endi',
         teacherName: 'Endi Soeprapto, S.Pd., Gr.',
-        academicYear: defaultYear,
+        academicYear: '2026/2027',
+        semester: 'Semester 1',
         kelas: defaultClass,
-        date: getLocalTodayStr(),
+        date: '2026-11-20',
         mapel: 'Bahasa Indonesia',
         tpCode: 'TP 1',
         tpText: 'Mengidentifikasi informasi penting dalam teks eksplanasi ilmiah.',
@@ -377,18 +388,50 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
       item.teacherId === currentTeacherId ||
       item.teacherName === currentTeacherName);
 
-  // Scoped by active academic year
+  // Scoped strictly by active academic year & active semester
   const yearFilteredDocs = useMemo(() => {
-    return docs.filter((d) => !d.academicYear || !activeYear || d.academicYear === activeYear);
-  }, [docs, activeYear]);
+    return docs.filter((d) =>
+      doesRecordMatchTerm(
+        {
+          tahunPelajaran: d.academicYear,
+          semester: d.semester,
+          updatedAt: d.updatedAt,
+        },
+        defaultYear,
+        defaultSemester
+      )
+    );
+  }, [docs, defaultYear, defaultSemester]);
 
   const yearFilteredJournals = useMemo(() => {
-    return journals.filter((j) => !j.academicYear || !activeYear || j.academicYear === activeYear);
-  }, [journals, activeYear]);
+    return journals.filter((j) =>
+      doesRecordMatchTerm(
+        {
+          tahunPelajaran: j.academicYear,
+          semester: j.semester,
+          date: j.date,
+          updatedAt: j.createdAt,
+        },
+        defaultYear,
+        defaultSemester
+      )
+    );
+  }, [journals, defaultYear, defaultSemester]);
 
   const yearFilteredRemedials = useMemo(() => {
-    return remedials.filter((r) => !r.academicYear || !activeYear || r.academicYear === activeYear);
-  }, [remedials, activeYear]);
+    return remedials.filter((r) =>
+      doesRecordMatchTerm(
+        {
+          tahunPelajaran: r.academicYear,
+          semester: r.semester,
+          date: r.date,
+          updatedAt: r.createdAt,
+        },
+        defaultYear,
+        defaultSemester
+      )
+    );
+  }, [remedials, defaultYear, defaultSemester]);
 
   // Repositori filters & Modals state
   const [docFilterType, setDocFilterType] = useState<string>('all');
@@ -402,6 +445,7 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
     contentDraft: '',
     kelas: defaultClass,
     academicYear: defaultYear,
+    semester: defaultSemester,
   });
   const [shareToKkg, setShareToKkg] = useState(false);
   const [sharingKkgDocId, setSharingKkgDocId] = useState<string | null>(null);
@@ -424,6 +468,7 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
     achievement: 'Tercapai' as TeachingJournal['achievement'],
     reflection: '',
     academicYear: defaultYear,
+    semester: defaultSemester,
     manualPresent: 0,
     manualSakit: 0,
     manualIzin: 0,
@@ -433,10 +478,10 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
   });
   const [attendanceRefreshTick, setAttendanceRefreshTick] = useState(0);
 
-  // Subjects available for the selected class in Journal modal
+  // Subjects available for the selected class in Journal modal (term-scoped)
   const journalClassSubjects = useMemo(() => {
-    return getStoredSubjectsForClass(journalForm.kelas || defaultClass);
-  }, [journalForm.kelas, defaultClass, subjects]);
+    return getStoredSubjectsForClass(journalForm.kelas || defaultClass, defaultYear, defaultSemester);
+  }, [journalForm.kelas, defaultClass, defaultYear, defaultSemester, subjects]);
 
   const selectedJournalSubject = useMemo(() => {
     return (
@@ -569,6 +614,7 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
     date: getLocalTodayStr(),
     kelas: defaultClass,
     academicYear: defaultYear,
+    semester: defaultSemester,
   });
 
   // Supervisor modal
@@ -625,6 +671,7 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
       contentDraft: '',
       kelas: defaultClass,
       academicYear: defaultYear,
+      semester: defaultSemester,
     });
     setShareToKkg(false);
     setShowAddDocModal(true);
@@ -640,6 +687,7 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
       contentDraft: item.contentDraft || '',
       kelas: item.kelas || defaultClass,
       academicYear: item.academicYear || defaultYear,
+      semester: normalizeSemesterLabel(item.semester || defaultSemester),
     });
     setShareToKkg(false);
     setShowAddDocModal(true);
@@ -694,6 +742,7 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
       teacherId: existingDoc?.teacherId || currentTeacherId,
       teacherName: existingDoc?.teacherName || currentTeacherName,
       academicYear: docForm.academicYear || defaultYear,
+      semester: docForm.semester || existingDoc?.semester || defaultSemester,
       kelas: docForm.kelas || defaultClass,
       type: docForm.type,
       title: docForm.title.trim(),
@@ -796,7 +845,7 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
 
   // Open Journal Modal with synced defaults
   const handleOpenAddJournalModal = () => {
-    const initialSubjects = getStoredSubjectsForClass(defaultClass);
+    const initialSubjects = getStoredSubjectsForClass(defaultClass, defaultYear, defaultSemester);
     const initialMapel = initialSubjects[0]?.name || 'Bahasa Indonesia';
     setAttendanceRefreshTick((t) => t + 1);
     setJournalForm({
@@ -810,6 +859,7 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
       achievement: 'Tercapai',
       reflection: '',
       academicYear: defaultYear,
+      semester: defaultSemester,
       manualPresent: 0,
       manualSakit: 0,
       manualIzin: 0,
@@ -821,7 +871,7 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
   };
 
   const handleJournalClassChange = (newKelas: string) => {
-    const classSubjects = getStoredSubjectsForClass(newKelas);
+    const classSubjects = getStoredSubjectsForClass(newKelas, defaultYear, defaultSemester);
     const hasCurrentMapel = classSubjects.some(
       (s) => s.name.toLowerCase() === (journalForm.mapel || '').toLowerCase()
     );
@@ -913,6 +963,7 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
       teacherId: currentTeacherId,
       teacherName: currentTeacherName,
       academicYear: journalForm.academicYear || defaultYear,
+      semester: journalForm.semester || defaultSemester,
       kelas: journalForm.kelas || defaultClass,
       date: journalForm.date,
       mapel: journalForm.mapel,
@@ -981,6 +1032,7 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
       teacherId: currentTeacherId,
       teacherName: currentTeacherName,
       academicYear: remedialForm.academicYear || defaultYear,
+      semester: remedialForm.semester || defaultSemester,
       kelas: remedialForm.kelas || defaultClass,
       studentName: remedialForm.studentName.trim(),
       subject: remedialForm.subject,
@@ -1001,6 +1053,7 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
       date: getLocalTodayStr(),
       kelas: defaultClass,
       academicYear: defaultYear,
+      semester: defaultSemester,
     });
     try {
       await saveStudentRemedialToFirestore(npsnKey, item);
@@ -1313,7 +1366,7 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
               <div>
                 <h2 className="font-display font-black text-lg text-slate-800">Repositori Perangkat Ajar Guru</h2>
                 <p className="text-xs text-slate-500">
-                  Unggah dan kelola ATP, Prota, Promes, Modul Ajar, dan PPI Inklusi Anda per tahun ajaran ({defaultYear}).
+                  Unggah dan kelola ATP, Prota, Promes, Modul Ajar, dan PPI Inklusi Anda per periode ({defaultYear} • {defaultSemester}).
                 </p>
               </div>
               {!isReadOnly && (
@@ -1373,14 +1426,32 @@ export const AdministrasiPembelajaranTab: React.FC<Props> = ({
           </div>
 
           {visibleDocs.length === 0 ? (
-            <div className="bg-white rounded-3xl border border-slate-200 p-10 text-center space-y-2">
+            <div className="bg-white rounded-3xl border border-slate-200 p-10 text-center space-y-3">
               <FileText className="w-10 h-10 text-slate-300 mx-auto" />
               <div className="font-display font-bold text-sm text-slate-700">
-                Belum ada perangkat ajar yang sesuai filter
+                Belum ada perangkat ajar pada {defaultYear} • {defaultSemester}
               </div>
-              <p className="text-xs text-slate-500">
+              <p className="text-xs text-slate-500 max-w-md mx-auto">
                 Klik tombol &ldquo;Upload Perangkat Ajar&rdquo; untuk menambahkan Modul Ajar, ATP, Prota, Promes, atau PPI.
               </p>
+              {!isReadOnly && !isDefaultInitialTerm(defaultYear, defaultSemester) && yearFilteredDocs.length === 0 && (
+                <div className="pt-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      window.dispatchEvent(
+                        new CustomEvent('serbu21-open-copy-term-modal', {
+                          detail: { initialModule: 'learning_docs' },
+                        })
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-bold cursor-pointer transition"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Gunakan / Salin Perangkat Ajar dari Semester Lain</span>
+                  </button>
+                </div>
+              )}
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">

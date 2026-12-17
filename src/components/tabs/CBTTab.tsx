@@ -180,7 +180,15 @@ import {
   CbtReportExportOptions,
   CbtReportRecordInput,
 } from '../../utils/cbtReportExport';
-import { doesRecordMatchTerm } from '../../utils/semesterUtils';
+import {
+  doesRecordMatchTerm,
+  isDefaultInitialTerm,
+  makeTermSegment,
+} from '../../utils/semesterUtils';
+import {
+  saveCbtActivePackagesForTermToCloud,
+  saveCbtDurationsForTermToCloud,
+} from '../../utils/akademikMetaFirestore';
 import { ManualCbtModalSeed, ManualCbtScoreModal } from './ManualCbtScoreModal';
 import {
   UnlockScoreModal,
@@ -234,17 +242,21 @@ export const CBTTab: React.FC<Props> = ({
   onUpdateSubjects,
   showToast,
 }) => {
-  const [exams, setExams] = useState<CBTExam[]>(() =>
+  const [allExams, setAllExams] = useState<CBTExam[]>(() =>
     getStoredCBTExams().filter((ex) => isNonTkaCbtExam(ex))
+  );
+  const exams = useMemo(
+    () => allExams.filter((ex) => doesRecordMatchTerm(ex, activeYear, activeSemester)),
+    [allExams, activeYear, activeSemester]
   );
   const [inklusiItems, setInklusiItems] = useState<InklusiCpTpItem[]>(() =>
     getLocalInklusiCpTpItems()
   );
   const [cbtDurations, setCbtDurations] = useState<Record<string, number>>(() =>
-    getStoredCBTDurations()
+    getStoredCBTDurations(activeYear, activeSemester)
   );
   const [cbtActivePackages, setCbtActivePackages] = useState<Record<string, boolean>>(() =>
-    getStoredCBTActivePackages()
+    getStoredCBTActivePackages(activeYear, activeSemester)
   );
   const [isExamRunning, setIsExamRunning] = useState(false);
   const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
@@ -283,22 +295,26 @@ export const CBTTab: React.FC<Props> = ({
 
   useEffect(() => {
     const syncExams = () => {
-      setExams(getStoredCBTExams().filter((ex) => isNonTkaCbtExam(ex)));
-      setCbtDurations(getStoredCBTDurations());
-      setCbtActivePackages(getStoredCBTActivePackages());
+      setAllExams(getStoredCBTExams().filter((ex) => isNonTkaCbtExam(ex)));
+      setCbtDurations(getStoredCBTDurations(activeYear, activeSemester));
+      setCbtActivePackages(getStoredCBTActivePackages(activeYear, activeSemester));
     };
-    const syncDurations = () => setCbtDurations(getStoredCBTDurations());
+    const syncDurations = () =>
+      setCbtDurations(getStoredCBTDurations(activeYear, activeSemester));
+    syncExams();
     window.addEventListener('sekolahku-cbt-exams-updated', syncExams);
     window.addEventListener('sekolahku-cbt-durations-updated', syncDurations);
+    window.addEventListener('sekolahku-akademik-meta-updated', syncExams);
     window.addEventListener('sekolahku-cloud-sync-updated', syncExams);
     window.addEventListener('storage', syncExams);
     return () => {
       window.removeEventListener('sekolahku-cbt-exams-updated', syncExams);
       window.removeEventListener('sekolahku-cbt-durations-updated', syncDurations);
+      window.removeEventListener('sekolahku-akademik-meta-updated', syncExams);
       window.removeEventListener('sekolahku-cloud-sync-updated', syncExams);
       window.removeEventListener('storage', syncExams);
     };
-  }, []);
+  }, [activeYear, activeSemester]);
 
   useEffect(() => {
     const unsub = subscribeToInklusiCurriculum(
@@ -400,7 +416,7 @@ export const CBTTab: React.FC<Props> = ({
   const [subPaketList, setSubPaketList] = useState<string[]>(['Paket 1', 'Paket 2', 'Paket 3']);
   const [selectedSubPaket, setSelectedSubPaket] = useState<string>('Paket 1');
   const [examDurationMinutes, setExamDurationMinutes] = useState<number>(() =>
-    getCBTDurationMinutes(getStoredCBTDurations(), {
+    getCBTDurationMinutes(getStoredCBTDurations(activeYear, activeSemester), {
       paket: 'Sumatif 1 (AS 1)',
       mapel: 'Pendidikan Agama Islam',
       fallback: 60,
@@ -409,7 +425,7 @@ export const CBTTab: React.FC<Props> = ({
   const [durPanelPaket, setDurPanelPaket] = useState<string>('Sumatif 1 (AS 1)');
   const [durPanelMapel, setDurPanelMapel] = useState<string>('all');
   const [durPanelMinutes, setDurPanelMinutes] = useState<number>(() =>
-    getCBTDurationMinutes(getStoredCBTDurations(), {
+    getCBTDurationMinutes(getStoredCBTDurations(activeYear, activeSemester), {
       paket: 'Sumatif 1 (AS 1)',
       mapel: 'all',
       fallback: 60,
@@ -510,10 +526,10 @@ export const CBTTab: React.FC<Props> = ({
     [effectiveTargetClass]
   );
 
-  // Dynamic class-based subjects (synchronized per jenjang across parallel rombels)
+  // Dynamic class-based subjects (synchronized per jenjang across parallel rombels & term)
   const classSubjects = useMemo(() => {
-    return getStoredSubjectsForClass(effectiveTargetClass);
-  }, [subjects, effectiveTargetClass, cpRefreshTick]);
+    return getStoredSubjectsForClass(effectiveTargetClass, activeYear, activeSemester);
+  }, [subjects, effectiveTargetClass, cpRefreshTick, activeYear, activeSemester]);
 
   const extraCustomMapelNames = useMemo(() => {
     const extras: string[] = [];
@@ -712,7 +728,10 @@ export const CBTTab: React.FC<Props> = ({
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, '_')
         .replace(/^_+|_+$/g, '');
-    return `cbt_${slug(paket)}_${slug(subPaket)}_${slug(mapel)}_${slug(kelas)}`;
+    const base = `cbt_${slug(paket)}_${slug(subPaket)}_${slug(mapel)}_${slug(kelas)}`;
+    return isDefaultInitialTerm(activeYear, activeSemester)
+      ? base
+      : `${base}__${makeTermSegment(activeYear, activeSemester)}`;
   };
 
   const upsertExamInList = (list: CBTExam[], updated: CBTExam): CBTExam[] => {
@@ -815,11 +834,11 @@ export const CBTTab: React.FC<Props> = ({
   ];
 
   const syncCbtActivationToCloud = (nextActiveMap: Record<string, boolean>) => {
-    pushAllDataToCloud(
-      {
-        cbtActivePackages: nextActiveMap,
-      },
-      activeUser?.name || 'admin'
+    void saveCbtActivePackagesForTermToCloud(
+      activeYear,
+      activeSemester,
+      nextActiveMap,
+      profile?.npsn
     );
   };
 
@@ -837,15 +856,18 @@ export const CBTTab: React.FC<Props> = ({
       nextDurations[explicitExamId] = safeMins;
     } else {
       nextDurations[getCBTDurationKey(paket, mapel)] = safeMins;
-      SAMPLE_CBT_DEFAULTS_META.forEach((smp) => {
-        if (smp.paket === paket && (!mapel || mapel === 'all' || smp.mapel === mapel)) {
-          nextDurations[smp.id] = safeMins;
-        }
-      });
+      if (isDefaultInitialTerm(activeYear, activeSemester)) {
+        SAMPLE_CBT_DEFAULTS_META.forEach((smp) => {
+          if (smp.paket === paket && (!mapel || mapel === 'all' || smp.mapel === mapel)) {
+            nextDurations[smp.id] = safeMins;
+          }
+        });
+      }
     }
 
     const updatedMatchingExams: CBTExam[] = [];
-    const newExams = exams.map((ex) => {
+    const nextAllExams = allExams.map((ex) => {
+      if (!doesRecordMatchTerm(ex, activeYear, activeSemester)) return ex;
       const matchesById = explicitExamId && ex.id === explicitExamId;
       const matchesByPaket =
         !explicitExamId &&
@@ -861,23 +883,23 @@ export const CBTTab: React.FC<Props> = ({
     });
 
     if (updatedMatchingExams.length > 0) {
-      setExams(newExams);
-      saveStoredCBTExams(newExams);
+      setAllExams(nextAllExams);
+      saveStoredCBTExams(nextAllExams);
       saveCbtExamsBatchToFirestore(updatedMatchingExams).catch(() => {});
     }
 
     setCbtDurations(nextDurations);
-    saveStoredCBTDurations(nextDurations);
-    pushAllDataToCloud(
-      {
-        cbtDurations: nextDurations,
-      },
-      activeUser?.name || 'admin'
+    saveStoredCBTDurations(nextDurations, activeYear, activeSemester);
+    void saveCbtDurationsForTermToCloud(
+      activeYear,
+      activeSemester,
+      nextDurations,
+      profile?.npsn
     );
 
     if (!silent) {
       showToast(
-        `Waktu pengerjaan CBT ${paket}${mapel && mapel !== 'all' ? ` (${mapel})` : ' (Semua Mapel)'} diatur menjadi ${safeMins} menit!`,
+        `Waktu pengerjaan CBT ${paket}${mapel && mapel !== 'all' ? ` (${mapel})` : ' (Semua Mapel)'} [${activeSemester} • ${activeYear}] diatur menjadi ${safeMins} menit!`,
         'success'
       );
     }
@@ -899,21 +921,23 @@ export const CBTTab: React.FC<Props> = ({
       ...targetExam,
       paketName: targetExam.paketName || inferPaketFromExam(targetExam),
       subPaket: targetExam.subPaket || 'Paket 1',
+      tahunPelajaran: targetExam.tahunPelajaran || activeYear,
+      semester: targetExam.semester || activeSemester,
       aktif: nextState,
     };
-    const newExams = upsertExamInList(exams, updatedExam);
+    const nextAllExams = upsertExamInList(allExams, updatedExam);
     const nextMap = { ...cbtActivePackages, [updatedExam.id]: nextState };
-    setExams(newExams);
+    setAllExams(nextAllExams);
     setCbtActivePackages(nextMap);
-    saveStoredCBTExams(newExams);
-    saveStoredCBTActivePackages(nextMap);
+    saveStoredCBTExams(nextAllExams);
+    saveStoredCBTActivePackages(nextMap, activeYear, activeSemester);
     saveCbtExamToFirestore(updatedExam).catch(() => {});
     syncCbtActivationToCloud(nextMap);
 
     showToast(
       nextState
-        ? `Paket "${targetExam.paketName || targetExam.judul} • ${targetExam.mapel}" DIAKTIFKAN dan kini muncul di dashboard siswa!`
-        : `Paket "${targetExam.paketName || targetExam.judul} • ${targetExam.mapel}" DINONAKTIFKAN (belum muncul di siswa).`,
+        ? `Paket "${targetExam.paketName || targetExam.judul} • ${targetExam.mapel}" DIAKTIFKAN untuk ${activeSemester} (${activeYear})!`
+        : `Paket "${targetExam.paketName || targetExam.judul} • ${targetExam.mapel}" DINONAKTIFKAN.`,
       'success'
     );
   };
@@ -924,30 +948,37 @@ export const CBTTab: React.FC<Props> = ({
       return;
     }
     const nextMap = { ...cbtActivePackages };
-    const newExams = exams.map((ex) => {
-      if (Array.isArray(ex.soalList) && ex.soalList.length > 0) {
+    const updatedBatch: CBTExam[] = [];
+    const nextAllExams = allExams.map((ex) => {
+      if (
+        doesRecordMatchTerm(ex, activeYear, activeSemester) &&
+        Array.isArray(ex.soalList) &&
+        ex.soalList.length > 0
+      ) {
         nextMap[ex.id] = nextState;
-        return {
+        const updatedEx: CBTExam = {
           ...ex,
           paketName: ex.paketName || inferPaketFromExam(ex),
           subPaket: ex.subPaket || 'Paket 1',
+          tahunPelajaran: ex.tahunPelajaran || activeYear,
+          semester: ex.semester || activeSemester,
           aktif: nextState,
         };
+        updatedBatch.push(updatedEx);
+        return updatedEx;
       }
       return ex;
     });
-    setExams(newExams);
+    setAllExams(nextAllExams);
     setCbtActivePackages(nextMap);
-    saveStoredCBTExams(newExams);
-    saveStoredCBTActivePackages(nextMap);
-    saveCbtExamsBatchToFirestore(newExams.filter((ex) => Array.isArray(ex.soalList) && ex.soalList.length > 0)).catch(
-      () => {}
-    );
+    saveStoredCBTExams(nextAllExams);
+    saveStoredCBTActivePackages(nextMap, activeYear, activeSemester);
+    saveCbtExamsBatchToFirestore(updatedBatch).catch(() => {});
     syncCbtActivationToCloud(nextMap);
     showToast(
       nextState
-        ? `Semua ${savedExamBuckets.length} paket soal CBT tersimpan DIAKTIFKAN untuk siswa.`
-        : `Semua ${savedExamBuckets.length} paket soal CBT tersimpan DINONAKTIFKAN.`,
+        ? `Semua ${savedExamBuckets.length} paket soal CBT tersimpan (${activeSemester} • ${activeYear}) DIAKTIFKAN untuk siswa.`
+        : `Semua ${savedExamBuckets.length} paket soal CBT tersimpan (${activeSemester} • ${activeYear}) DINONAKTIFKAN.`,
       'success'
     );
   };
@@ -956,7 +987,7 @@ export const CBTTab: React.FC<Props> = ({
     const nextVal = !Boolean(cbtActivePackages[sampleId]);
     const nextMap = { ...cbtActivePackages, [sampleId]: nextVal };
     setCbtActivePackages(nextMap);
-    saveStoredCBTActivePackages(nextMap);
+    saveStoredCBTActivePackages(nextMap, activeYear, activeSemester);
     syncCbtActivationToCloud(nextMap);
     showToast(
       nextVal
@@ -1292,10 +1323,10 @@ export const CBTTab: React.FC<Props> = ({
       semester: activeSemester,
     });
 
-    const newExams = upsertExamInList(exams, updatedExam);
+    const newAllExams = upsertExamInList(allExams, updatedExam);
     invalidateAutoRecalculateCache();
-    setExams(newExams);
-    saveStoredCBTExams(newExams);
+    setAllExams(newAllExams);
+    saveStoredCBTExams(newAllExams);
     handleResetForm();
 
     const cloudOk = await saveCbtExamToFirestore(updatedExam);
@@ -1424,9 +1455,9 @@ export const CBTTab: React.FC<Props> = ({
       ...activeExam,
       soalList: activeExam.soalList.filter((q) => q.id !== qId),
     };
-    const newExams = upsertExamInList(exams, updatedExam);
-    setExams(newExams);
-    saveStoredCBTExams(newExams);
+    const newAllExams = upsertExamInList(allExams, updatedExam);
+    setAllExams(newAllExams);
+    saveStoredCBTExams(newAllExams);
     saveCbtExamToFirestore(updatedExam).catch(() => {});
     if (editingQuestionId === qId) {
       handleResetForm();
@@ -1518,9 +1549,9 @@ export const CBTTab: React.FC<Props> = ({
         semester: activeSemester,
       });
 
-      const newExams = upsertExamInList(exams, updatedExam);
-      setExams(newExams);
-      saveStoredCBTExams(newExams);
+      const newAllExams = upsertExamInList(allExams, updatedExam);
+      setAllExams(newAllExams);
+      saveStoredCBTExams(newAllExams);
       const cloudOk = await saveCbtExamToFirestore(updatedExam);
 
       const skippedCount = parsedQuestions.length - importedWithMeta.length;
@@ -1677,9 +1708,9 @@ export const CBTTab: React.FC<Props> = ({
         semester: activeSemester,
       });
 
-      const newExams = upsertExamInList(exams, updatedExam);
-      setExams(newExams);
-      saveStoredCBTExams(newExams);
+      const newAllExams = upsertExamInList(allExams, updatedExam);
+      setAllExams(newAllExams);
+      saveStoredCBTExams(newAllExams);
       const cloudOk = await saveCbtExamToFirestore(updatedExam);
       showToast(
         cloudOk
@@ -2105,6 +2136,32 @@ export const CBTTab: React.FC<Props> = ({
         {/* ============================================================== */}
         {subTab === 'bank-soal' && activeUser.role !== 'siswa' && !isExamRunning && (
           <div className="space-y-6">
+            {!isDefaultInitialTerm(activeYear, activeSemester) && savedExamBuckets.length === 0 && (
+              <div className="p-4 rounded-2xl bg-indigo-50 border border-indigo-200 flex flex-wrap items-center justify-between gap-3">
+                <div className="text-xs text-indigo-950">
+                  <div className="font-display font-black">
+                    Bank Soal CBT {activeSemester} ({activeYear}) masih kosong
+                  </div>
+                  <p className="text-[11px] text-indigo-800 mt-0.5">
+                    Buat soal baru untuk semester ini, atau salin bank soal dari semester sebelumnya jika diperlukan.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    window.dispatchEvent(
+                      new CustomEvent('serbu21-open-copy-term-modal', {
+                        detail: { initialModule: 'cbt_bank' },
+                      })
+                    )
+                  }
+                  className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-display font-black text-xs cursor-pointer shadow-xs transition"
+                >
+                  Gunakan / Salin Bank Soal
+                </button>
+              </div>
+            )}
+
             {/* Top Toolbar for Bank Soal: DOCX Import & Status */}
             <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 bg-slate-50 rounded-2xl border border-slate-200">
               <input
@@ -3641,49 +3698,51 @@ export const CBTTab: React.FC<Props> = ({
                 </div>
               )}
 
-              {/* Paket Contoh Bawaan CBT */}
-              <div className="pt-2 border-t border-sky-200/70 space-y-2">
-                <span className="text-[11px] font-bold text-slate-600 block">
-                  Paket Soal Contoh Bawaan (Default Nonaktif agar tidak muncul sebelum diaktifkan):
-                </span>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {SAMPLE_CBT_DEFAULTS_META.map((smp) => {
-                    const isSampleOn = Boolean(cbtActivePackages[smp.id]);
-                    const sampleMins = getCBTDurationMinutes(cbtDurations, {
-                      examId: smp.id,
-                      paket: smp.paket,
-                      mapel: smp.mapel,
-                      fallback: smp.defaultDurasi,
-                    });
-                    return (
-                      <div
-                        key={smp.id}
-                        className={`px-3 py-1.5 rounded-xl border flex items-center justify-between gap-2 text-[11px] ${
-                          isSampleOn
-                            ? 'bg-emerald-50/70 border-emerald-300'
-                            : 'bg-white/80 border-slate-200'
-                        }`}
-                      >
-                        <div className="min-w-0">
-                          <span className="font-semibold text-slate-700 truncate block">{smp.label}</span>
-                          <span className="text-[10px] font-bold text-amber-700">⏱ {sampleMins} Menit</span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => handleToggleSampleCbtActive(smp.id, smp.label)}
-                          className={`px-2.5 py-1 rounded-lg font-extrabold shrink-0 cursor-pointer transition ${
+              {/* Paket Contoh Bawaan CBT — hanya muncul pada TA 2026/2027 Semester 1 */}
+              {isDefaultInitialTerm(activeYear, activeSemester) && (
+                <div className="pt-2 border-t border-sky-200/70 space-y-2">
+                  <span className="text-[11px] font-bold text-slate-600 block">
+                    Paket Soal Contoh Bawaan (Default Nonaktif agar tidak muncul sebelum diaktifkan):
+                  </span>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {SAMPLE_CBT_DEFAULTS_META.map((smp) => {
+                      const isSampleOn = Boolean(cbtActivePackages[smp.id]);
+                      const sampleMins = getCBTDurationMinutes(cbtDurations, {
+                        examId: smp.id,
+                        paket: smp.paket,
+                        mapel: smp.mapel,
+                        fallback: smp.defaultDurasi,
+                      });
+                      return (
+                        <div
+                          key={smp.id}
+                          className={`px-3 py-1.5 rounded-xl border flex items-center justify-between gap-2 text-[11px] ${
                             isSampleOn
-                              ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                              : 'bg-slate-200 hover:bg-slate-300 text-slate-700'
+                              ? 'bg-emerald-50/70 border-emerald-300'
+                              : 'bg-white/80 border-slate-200'
                           }`}
                         >
-                          {isSampleOn ? 'Aktif ✓' : 'Nonaktif'}
-                        </button>
-                      </div>
-                    );
-                  })}
+                          <div className="min-w-0">
+                            <span className="font-semibold text-slate-700 truncate block">{smp.label}</span>
+                            <span className="text-[10px] font-bold text-amber-700">⏱ {sampleMins} Menit</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleToggleSampleCbtActive(smp.id, smp.label)}
+                            className={`px-2.5 py-1 rounded-lg font-extrabold shrink-0 cursor-pointer transition ${
+                              isSampleOn
+                                ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                                : 'bg-slate-200 hover:bg-slate-300 text-slate-700'
+                            }`}
+                          >
+                            {isSampleOn ? 'Aktif ✓' : 'Nonaktif'}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
 
             {/* 2. Setting Waktu Pengerjaan Ujian CBT (Auto-Submit) */}

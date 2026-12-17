@@ -42,6 +42,7 @@ import {
 import { getLocalTodayStr } from '../utils/dateUtils';
 import { TKA_MAPEL_LIST } from '../data/defaultData';
 import { formatNipLabel } from '../utils/teacherSync';
+import { doesRecordMatchTerm } from '../utils/semesterUtils';
 
 interface ExamCatalogMeta {
   id: string;
@@ -314,6 +315,7 @@ export const StudentPerformanceStats: React.FC<Props> = ({
     // 1. Riwayat hasil CBT & TKA dari pengerjaan ujian siswa (per paket + per mapel)
     const combinedRawResults = [...cbtResults, ...tkaResults];
     combinedRawResults.forEach((res, idx) => {
+      if (!doesRecordMatchTerm(res, activeYear, activeSemester)) return;
       if (!matchStudent(res.studentId, res.studentName, res.nisn)) return;
       const meta = inferExamMeta(res, examLookup);
       if (isExcludedFromTka && meta.category === 'TKA') return;
@@ -348,6 +350,7 @@ export const StudentPerformanceStats: React.FC<Props> = ({
     // 2. Rekap submission TKA: bongkar per mata pelajaran di dalam paket tes
     if (!isExcludedFromTka) {
       tkaSubmissions.forEach((sub, idx) => {
+        if (!doesRecordMatchTerm(sub, activeYear, activeSemester)) return;
         if (!matchStudent(sub.studentId, sub.studentName, sub.nisn)) return;
         const paketName = extractBaseTkaPaket(sub.paketDasar || sub.paket || `TKA ${idx + 1}`);
         const completedNormKeys = new Set(

@@ -17,6 +17,7 @@ export interface SchoolProfile {
   adminFotoUrl?: string;
   loginBackgroundUrl?: string;
   activeAcademicYear?: string;
+  activeSemester?: string;
   academicYears?: string[];
   proctorPin?: string;
   examLockEnabled?: boolean;
@@ -25,6 +26,7 @@ export interface SchoolProfile {
   raporTanggal?: string;
   raporTanggalSemester1?: string;
   raporTanggalSemester2?: string;
+  reportDate?: string | null;
   dynamicTheme?: DynamicThemeConfig;
 }
 
@@ -222,6 +224,19 @@ export interface Student {
   agama: ReligionType;
   kelas: string; // e.g. "Kelas 6A"
   tahunPelajaran: string; // e.g. "2026/2027"
+  semester?: string;
+  status?: 'active' | 'moved_out' | 'graduated';
+  isAlumni?: boolean;
+  isMBK?: boolean;
+  mbkType?: string;
+  stickerId?: string;
+  tkaCompleted?: boolean;
+  attendanceSummary?: {
+    sakit: number;
+    izin: number;
+    alpa: number;
+  };
+  updatedAt?: string;
   username: string;
   password: string;
   fotoUrl: string;
@@ -254,6 +269,7 @@ export interface Subject {
   tujuanPembelajaran?: string[];
   kelas?: string;
   tahun_ajaran?: string;
+  semester?: string;
 }
 
 export interface AssessmentData {
@@ -368,6 +384,8 @@ export interface TKACpTp {
   subKompetensi?: string;
   mataPelajaran?: string;
   jenjangKelas?: string;
+  tahunPelajaran?: string;
+  semester?: string;
   tpList: {
     id: string;
     kodeTp: string;
@@ -387,6 +405,12 @@ export interface TKAQuestion extends CBTQuestion {
   levelKognitif?: string;
   kompetensiTka?: string;
   waktuMenit?: number;
+  tahunPelajaran?: string;
+  semester?: string;
+  isPublished?: boolean;
+  aktif?: boolean;
+  completedBy?: string[];
+  scores?: Record<string, any>;
 }
 
 export interface TKAExam {
@@ -396,6 +420,9 @@ export interface TKAExam {
   mapel: string;
   durasiMenit: number;
   aktif: boolean;
+  isPublished?: boolean;
+  completedBy?: string[];
+  scores?: Record<string, any>;
   soalList: TKAQuestion[];
 }
 
@@ -408,6 +435,9 @@ export interface CBTExam {
   subPaket?: string;
   durasiMenit: number;
   aktif: boolean;
+  isPublished?: boolean;
+  completedBy?: string[];
+  scores?: Record<string, any>;
   soalList: CBTQuestion[];
   jenis_ujian?: string; // 'Sumatif Harian' | 'STS' | 'SAS' | 'Remedial' (strictly !== 'TKA')
   kategori_modul?: 'CBT_REGULER' | 'TKA' | string; // strictly !== 'TKA'

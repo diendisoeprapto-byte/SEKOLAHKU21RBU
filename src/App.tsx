@@ -39,6 +39,8 @@ import {
   getStoredSubjectsForClass,
   saveStoredSubjectsForClass,
   getStoredSubjectsByClass,
+  saveStoredSubjectsByClassForTerm,
+  saveStoredEkskulListForTerm,
   syncSubjectsByClassPerGrade,
   getStoredKaldik,
   saveStoredKaldik,
@@ -87,8 +89,14 @@ import {
 import { subscribeToAkademikMetaBundle } from './utils/akademikMetaFirestore';
 import {
   KKTP_INKLUSI_UPDATED_EVENT,
+  getInclusionKktpStorageKeyForTerm,
   normalizeInclusionKktpMap,
 } from './utils/kktpInklusiStorage';
+import {
+  isDefaultInitialTerm,
+  makeTermSegment,
+} from './utils/semesterUtils';
+import { CopyableTermModuleId } from './utils/termCarryOver';
 import { DEFAULT_SCHOOL_PROFILE, DEFAULT_TEACHERS, DEFAULT_STUDENTS, DEFAULT_SUBJECTS, DEFAULT_KALDIK_HOLIDAYS } from './data/defaultData';
 import { getGradeNumberFromClass } from './data/classCurriculumData';
 
@@ -289,6 +297,7 @@ const ChangePasswordModal = lazyNamed(() => import('./components/modals/ChangePa
 const AdminProfilePhotoModal = lazyNamed(() => import('./components/modals/AdminProfilePhotoModal'), 'AdminProfilePhotoModal');
 const OwnershipCertificateModal = lazyNamed(() => import('./components/modals/OwnershipCertificateModal'), 'OwnershipCertificateModal');
 const ChangelogModal = lazyNamed(() => import('./components/ChangelogModal'), 'ChangelogModal');
+const SalinDataSemesterModal = lazyNamed(() => import('./components/modals/SalinDataSemesterModal'), 'SalinDataSemesterModal');
 
 // Lazy-loaded Tabs & Student Portal
 const DashboardTab = lazyNamed(() => import('./components/tabs/DashboardTab'), 'DashboardTab');
@@ -434,7 +443,11 @@ export default function App() {
 
   const initialFilters = getActiveFilters();
   const activeClassRef = React.useRef<string>(initialFilters.kelas);
-  const [subjects, setSubjects] = useState<Subject[]>(() => getStoredSubjectsForClass(initialFilters.kelas));
+  const activeYearRef = React.useRef<string>(initialFilters.year);
+  const activeSemesterRef = React.useRef<string>(initialFilters.semester);
+  const [subjects, setSubjects] = useState<Subject[]>(() =>
+    getStoredSubjectsForClass(initialFilters.kelas, initialFilters.year, initialFilters.semester)
+  );
   const [kaldikDays, setKaldikDays] = useState<KaldikDay[]>(getStoredKaldik());
   const [attendanceRecords, setAttendanceRecords] = useState<Record<string, AttendanceRecordItem>>(
     getStoredAttendance()
@@ -655,6 +668,15 @@ export default function App() {
         storageKey.startsWith('serbu21_data_media_ajar_') ||
         storageKey.startsWith('serbu21_data_perpustakaan_') ||
         storageKey.startsWith('serbu21_student_incidents_') ||
+        storageKey.startsWith(STORAGE_KEYS.SUBJECTS_BY_CLASS) ||
+        storageKey.startsWith(STORAGE_KEYS.TKA_CP_TP) ||
+        storageKey.startsWith(STORAGE_KEYS.CBT_DURATIONS) ||
+        storageKey.startsWith(STORAGE_KEYS.CBT_ACTIVE_PACKAGES) ||
+        storageKey.startsWith(STORAGE_KEYS.TKA_DURATIONS) ||
+        storageKey.startsWith(STORAGE_KEYS.TKA_ACTIVE_PACKAGES) ||
+        storageKey.startsWith('sekolahku_ekskul_list') ||
+        storageKey.startsWith('serbu21_data_kktp_inklusi_settings') ||
+        storageKey.startsWith('sekolahku_kktp_inklusi_settings') ||
         storageKey.startsWith('serbu21_pending_') ||
         storageKey.startsWith('sekolahku_pending_') ||
         storageKey.includes('_pending_')
@@ -767,15 +789,29 @@ export default function App() {
           saveStoredStudents(sortedCloudStudents);
         }
         if (cloudData.subjectsByClass && !isEmptyCorePayload(cloudData.subjectsByClass)) {
-          const syncedByClass = syncSubjectsByClassPerGrade(cloudData.subjectsByClass);
-          safeSetLocalStorage(STORAGE_KEYS.SUBJECTS_BY_CLASS, JSON.stringify(syncedByClass));
-          const currentClassSubjects = getStoredSubjectsForClass(activeClassRef.current);
+          const syncedByClass = syncSubjectsByClassPerGrade(
+            cloudData.subjectsByClass,
+            '2026/2027',
+            'Semester 1'
+          );
+          saveStoredSubjectsByClassForTerm(syncedByClass, '2026/2027', 'Semester 1');
+          const currentClassSubjects = getStoredSubjectsForClass(
+            activeClassRef.current,
+            activeYearRef.current,
+            activeSemesterRef.current
+          );
           setSubjects(currentClassSubjects);
         } else if (Array.isArray(cloudData.subjects) && cloudData.subjects.length > 0) {
           setSubjects(cloudData.subjects);
           saveStoredSubjects(cloudData.subjects);
         } else if (didMutateFromRemote) {
-          setSubjects(getStoredSubjectsForClass(activeClassRef.current));
+          setSubjects(
+            getStoredSubjectsForClass(
+              activeClassRef.current,
+              activeYearRef.current,
+              activeSemesterRef.current
+            )
+          );
         }
         if (Array.isArray(cloudData.kaldikDays) && cloudData.kaldikDays.length > 0 && !kaldikDocLoadedRef.current) {
           setKaldikDays(cloudData.kaldikDays);
@@ -787,7 +823,7 @@ export default function App() {
           saveStoredAttendance(mergedCloudAtt);
         }
         if (cloudData.ekskulList) {
-          safeSetLocalStorage('sekolahku_ekskul_list', JSON.stringify(cloudData.ekskulList));
+          saveStoredEkskulListForTerm(cloudData.ekskulList, '2026/2027', 'Semester 1');
         }
         if (cloudData.penilaianEkskul) {
           safeSetLocalStorage('sekolahku_penilaian_ekskul', JSON.stringify(cloudData.penilaianEkskul));
@@ -808,16 +844,16 @@ export default function App() {
           safeSetLocalStorage('sekolahku_tka_acak_jawaban', String(cloudData.tkaAcakJawaban));
         }
         if (cloudData.tkaDurations && typeof cloudData.tkaDurations === 'object') {
-          saveStoredTKADurations(cloudData.tkaDurations);
+          saveStoredTKADurations(cloudData.tkaDurations, '2026/2027', 'Semester 1');
         }
         if (cloudData.cbtDurations && typeof cloudData.cbtDurations === 'object') {
-          saveStoredCBTDurations(cloudData.cbtDurations);
+          saveStoredCBTDurations(cloudData.cbtDurations, '2026/2027', 'Semester 1');
         }
         if (cloudData.cbtActivePackages && typeof cloudData.cbtActivePackages === 'object') {
-          saveStoredCBTActivePackages(cloudData.cbtActivePackages);
+          saveStoredCBTActivePackages(cloudData.cbtActivePackages, '2026/2027', 'Semester 1');
         }
         if (cloudData.tkaActivePackages && typeof cloudData.tkaActivePackages === 'object') {
-          saveStoredTKAActivePackages(cloudData.tkaActivePackages);
+          saveStoredTKAActivePackages(cloudData.tkaActivePackages, '2026/2027', 'Semester 1');
         }
         if (cloudData.examResultsResetMeta && typeof cloudData.examResultsResetMeta === 'object') {
           const mergedMeta = mergeExamResultsResetMeta(
@@ -1013,96 +1049,8 @@ export default function App() {
         }
       });
 
-      // Realtime listener dokumen bundled permanen CP & TP (Reguler) -> schools/{npsn}/bundled/cp_tp
-      const unsubCpTpBundle = subscribeToBundledDoc<{
-        subjectsByClass?: Record<string, Subject[]>;
-        cpClearedAt?: number;
-      }>({
-        bundleId: IMMUTABLE_BUNDLE_IDS.CP_TP,
-        npsn: getStoredProfile().npsn,
-        onData: (bundleData) => {
-          if (!isMounted) return;
-          const incomingByClass = bundleData?.subjectsByClass;
-          const cpClearedAt = Number(bundleData?.cpClearedAt || 0);
-          if (
-            incomingByClass &&
-            typeof incomingByClass === 'object' &&
-            (!isEmptyCorePayload(incomingByClass) || cpClearedAt > 0)
-          ) {
-            runWithoutStorageSync(() => {
-              const syncedByClass = syncSubjectsByClassPerGrade(incomingByClass);
-              safeSetLocalStorage(STORAGE_KEYS.SUBJECTS_BY_CLASS, JSON.stringify(syncedByClass));
-              setSubjects(getStoredSubjectsForClass(activeClassRef.current));
-            });
-            window.dispatchEvent(new Event('sekolahku-cloud-sync-updated'));
-          }
-        },
-      });
-
-      // Realtime listener koleksi terpisah CP & TP Reguler -> schools/{npsn}/cp_tp_reguler/[jenjang]_[kode_mapel]
-      const unsubCpTpReguler = subscribeToCpTpRegulerCollection(
-        getStoredProfile().npsn,
-        (syncedByClass) => {
-          if (!isMounted || !syncedByClass) return;
-          runWithoutStorageSync(() => {
-            setSubjects(getStoredSubjectsForClass(activeClassRef.current));
-          });
-          window.dispatchEvent(new Event('sekolahku-cloud-sync-updated'));
-        }
-      );
-
-      // Realtime listener dokumen bundled akademik_meta (catatan wali, ekskul, jumlah asesmen, tkaCpTp)
+      // Realtime listener dokumen bundled akademik_meta (catatan wali, ekskul, jumlah asesmen, tkaCpTp, durasi/aktif per term)
       const unsubAkademikMeta = subscribeToAkademikMetaBundle(getStoredProfile().npsn);
-
-      // Realtime listener dokumen bundled permanen KKTP -> schools/{npsn}/bundled/kktp_settings
-      const unsubKktpBundle = subscribeToBundledDoc<{
-        byClassAndSubject?: Record<string, { kelas?: string; subjectId?: string; kktp?: number }>;
-        inklusiByClassAndSubject?: Record<string, { kelas?: string; subjectId?: string; subjectName?: string; kktp?: number; updatedAt?: string; updatedBy?: string }>;
-      }>({
-        bundleId: IMMUTABLE_BUNDLE_IDS.KKTP_SETTINGS,
-        npsn: getStoredProfile().npsn,
-        onData: (bundleData) => {
-          if (!isMounted) return;
-          const kktpMap = bundleData?.byClassAndSubject;
-          if (kktpMap && typeof kktpMap === 'object' && !isEmptyCorePayload(kktpMap)) {
-            runWithoutStorageSync(() => {
-              writeImmutableLocalJson(IMMUTABLE_LOCAL_KEYS.KKTP_SETTINGS, kktpMap);
-              const currentByClass = getStoredSubjectsByClass();
-              let changed = false;
-              Object.values(kktpMap).forEach((entry) => {
-                if (!entry?.kelas || !entry?.subjectId || typeof entry.kktp !== 'number') return;
-                const list = currentByClass[entry.kelas];
-                if (!Array.isArray(list)) return;
-                currentByClass[entry.kelas] = list.map((subj) => {
-                  if (subj.id === entry.subjectId && subj.kktp !== entry.kktp) {
-                    changed = true;
-                    return { ...subj, kktp: entry.kktp! };
-                  }
-                  return subj;
-                });
-              });
-              if (changed) {
-                safeSetLocalStorage(
-                  STORAGE_KEYS.SUBJECTS_BY_CLASS,
-                  JSON.stringify(syncSubjectsByClassPerGrade(currentByClass))
-                );
-                setSubjects(getStoredSubjectsForClass(activeClassRef.current));
-              }
-            });
-          }
-
-          const rawInklusiKktp = bundleData?.inklusiByClassAndSubject;
-          if (rawInklusiKktp && typeof rawInklusiKktp === 'object' && !isEmptyCorePayload(rawInklusiKktp)) {
-            const normalizedInklusi = normalizeInclusionKktpMap(rawInklusiKktp);
-            if (!isEmptyCorePayload(normalizedInklusi)) {
-              runWithoutStorageSync(() => {
-                writeImmutableLocalJson(IMMUTABLE_LOCAL_KEYS.KKTP_INKLUSI_SETTINGS, normalizedInklusi);
-                window.dispatchEvent(new CustomEvent(KKTP_INKLUSI_UPDATED_EVENT));
-              });
-            }
-          }
-        },
-      });
 
       cleanupCloudListeners = () => {
         unsubscribe();
@@ -1110,10 +1058,7 @@ export default function App() {
         unsubTeachers();
         unsubUsers();
         unsubKaldik();
-        unsubCpTpBundle();
-        unsubCpTpReguler();
         unsubAkademikMeta();
-        unsubKktpBundle();
       };
 
       isDataLoadedRef.current = true;
@@ -1284,11 +1229,167 @@ export default function App() {
   const [activeSemester, setActiveSemester] = useState<string>(initialFilters.semester);
   const [activeClass, setActiveClass] = useState<string>(initialFilters.kelas);
 
-  // Sync subjects & activeClassRef whenever activeClass changes to ensure grade-specific CP & TP
+  // Sync subjects & refs whenever activeClass, activeYear, or activeSemester changes
   useEffect(() => {
     activeClassRef.current = activeClass;
-    setSubjects(getStoredSubjectsForClass(activeClass));
-  }, [activeClass]);
+    activeYearRef.current = activeYear;
+    activeSemesterRef.current = activeSemester;
+    setSubjects(getStoredSubjectsForClass(activeClass, activeYear, activeSemester));
+  }, [activeClass, activeYear, activeSemester]);
+
+  // Reactive term-scoped Cloud listeners for CP/TP Reguler & KKTP (re-binds when Tahun Ajaran / Semester changes)
+  useEffect(() => {
+    let mounted = true;
+    const isDefaultTerm = isDefaultInitialTerm(activeYear, activeSemester);
+    const termSeg = makeTermSegment(activeYear, activeSemester);
+    const npsn = profile.npsn || getStoredProfile().npsn;
+
+    const unsubCpTpBundle = subscribeToBundledDoc<{
+      subjectsByClass?: Record<string, Subject[]>;
+      subjectsByTerm?: Record<string, Record<string, Subject[]>>;
+      cpClearedAt?: number;
+    }>({
+      bundleId: IMMUTABLE_BUNDLE_IDS.CP_TP,
+      npsn,
+      onData: (bundleData) => {
+        if (!mounted || !bundleData) return;
+        const incomingByClass = isDefaultTerm
+          ? bundleData.subjectsByClass
+          : bundleData.subjectsByTerm?.[termSeg];
+        const cpClearedAt = Number(bundleData.cpClearedAt || 0);
+        if (
+          incomingByClass &&
+          typeof incomingByClass === 'object' &&
+          (!isEmptyCorePayload(incomingByClass) || cpClearedAt > 0)
+        ) {
+          runWithoutStorageSync(() => {
+            const syncedByClass = syncSubjectsByClassPerGrade(incomingByClass, activeYear, activeSemester);
+            saveStoredSubjectsByClassForTerm(syncedByClass, activeYear, activeSemester);
+            setSubjects(getStoredSubjectsForClass(activeClassRef.current, activeYear, activeSemester));
+          });
+          window.dispatchEvent(new Event('sekolahku-cloud-sync-updated'));
+        }
+      },
+    });
+
+    const unsubCpTpReguler = subscribeToCpTpRegulerCollection(
+      npsn,
+      (syncedByClass) => {
+        if (!mounted || !syncedByClass) return;
+        runWithoutStorageSync(() => {
+          setSubjects(getStoredSubjectsForClass(activeClassRef.current, activeYear, activeSemester));
+        });
+        window.dispatchEvent(new Event('sekolahku-cloud-sync-updated'));
+      },
+      activeYear,
+      activeSemester
+    );
+
+    const unsubKktpBundle = subscribeToBundledDoc<{
+      byClassAndSubject?: Record<string, { kelas?: string; subjectId?: string; kktp?: number }>;
+      inklusiByClassAndSubject?: Record<string, any>;
+      byTerm?: Record<string, any>;
+    }>({
+      bundleId: IMMUTABLE_BUNDLE_IDS.KKTP_SETTINGS,
+      npsn,
+      onData: (bundleData) => {
+        if (!mounted || !bundleData) return;
+
+        let regularKktpMap: Record<string, { kelas?: string; subjectId?: string; kktp?: number }> = {};
+        if (isDefaultTerm) {
+          if (bundleData.byClassAndSubject && typeof bundleData.byClassAndSubject === 'object') {
+            regularKktpMap = bundleData.byClassAndSubject;
+          }
+        } else if (bundleData.byTerm && typeof bundleData.byTerm === 'object') {
+          Object.entries(bundleData.byTerm).forEach(([k, val]) => {
+            if (
+              k.startsWith(`${termSeg}__`) &&
+              val &&
+              typeof val === 'object' &&
+              typeof (val as any).kktp === 'number'
+            ) {
+              regularKktpMap[k.slice(`${termSeg}__`.length)] = val as any;
+            }
+          });
+        }
+
+        if (!isEmptyCorePayload(regularKktpMap)) {
+          runWithoutStorageSync(() => {
+            const kktpLocalKey = isDefaultTerm
+              ? IMMUTABLE_LOCAL_KEYS.KKTP_SETTINGS
+              : `${IMMUTABLE_LOCAL_KEYS.KKTP_SETTINGS}__${termSeg}`;
+            writeImmutableLocalJson(kktpLocalKey, regularKktpMap);
+            const currentByClass = getStoredSubjectsByClass(activeYear, activeSemester);
+            let changed = false;
+            Object.values(regularKktpMap).forEach((entry) => {
+              if (!entry?.kelas || !entry?.subjectId || typeof entry.kktp !== 'number') return;
+              const list = currentByClass[entry.kelas];
+              if (!Array.isArray(list)) return;
+              currentByClass[entry.kelas] = list.map((subj) => {
+                if (subj.id === entry.subjectId && subj.kktp !== entry.kktp) {
+                  changed = true;
+                  return { ...subj, kktp: entry.kktp! };
+                }
+                return subj;
+              });
+            });
+            if (changed) {
+              saveStoredSubjectsByClassForTerm(
+                syncSubjectsByClassPerGrade(currentByClass, activeYear, activeSemester),
+                activeYear,
+                activeSemester
+              );
+              setSubjects(getStoredSubjectsForClass(activeClassRef.current, activeYear, activeSemester));
+            }
+          });
+        }
+
+        const rawInklusiKktp = isDefaultTerm
+          ? bundleData.inklusiByClassAndSubject
+          : bundleData.byTerm?.[termSeg];
+        if (
+          rawInklusiKktp &&
+          typeof rawInklusiKktp === 'object' &&
+          !Array.isArray(rawInklusiKktp) &&
+          typeof (rawInklusiKktp as any).kktp !== 'number' &&
+          !isEmptyCorePayload(rawInklusiKktp)
+        ) {
+          const normalizedInklusi = normalizeInclusionKktpMap(rawInklusiKktp);
+          if (!isEmptyCorePayload(normalizedInklusi)) {
+            runWithoutStorageSync(() => {
+              writeImmutableLocalJson(
+                getInclusionKktpStorageKeyForTerm(activeYear, activeSemester),
+                normalizedInklusi
+              );
+              window.dispatchEvent(new CustomEvent(KKTP_INKLUSI_UPDATED_EVENT));
+            });
+          }
+        }
+      },
+    });
+
+    return () => {
+      mounted = false;
+      unsubCpTpBundle();
+      unsubCpTpReguler();
+      unsubKktpBundle();
+    };
+  }, [activeYear, activeSemester, profile.npsn]);
+
+  // Refresh active-term subjects when background sync/copy completes
+  useEffect(() => {
+    const refreshSubjects = () => {
+      setSubjects(
+        getStoredSubjectsForClass(
+          activeClassRef.current,
+          activeYearRef.current,
+          activeSemesterRef.current
+        )
+      );
+    };
+    window.addEventListener('sekolahku-cloud-sync-updated', refreshSubjects);
+    return () => window.removeEventListener('sekolahku-cloud-sync-updated', refreshSubjects);
+  }, []);
 
   // Navigation State (Menu starts minimized when logged in)
   const [activeTab, setActiveTabState] = useState<TabId>(initialSession.tab);
@@ -1689,6 +1790,22 @@ export default function App() {
   const [isChangePasswordModalOpen, setIsChangePasswordModalOpen] = useState(false);
   const [isAdminProfileModalOpen, setIsAdminProfileModalOpen] = useState(false);
   const [isChangelogModalOpen, setIsChangelogModalOpen] = useState(false);
+  const [copyTermModalState, setCopyTermModalState] = useState<{
+    isOpen: boolean;
+    initialModule: CopyableTermModuleId | null;
+  }>({ isOpen: false, initialModule: null });
+
+  useEffect(() => {
+    const handleOpenCopyTermModal = (evt: Event) => {
+      const custom = evt as CustomEvent<{ initialModule?: CopyableTermModuleId }>;
+      setCopyTermModalState({
+        isOpen: true,
+        initialModule: custom?.detail?.initialModule || null,
+      });
+    };
+    window.addEventListener('serbu21-open-copy-term-modal', handleOpenCopyTermModal);
+    return () => window.removeEventListener('serbu21-open-copy-term-modal', handleOpenCopyTermModal);
+  }, []);
 
   // Toast System
   const [toasts, setToasts] = useState<Array<{ id: number; text: string; type: 'success' | 'error' }>>([]);
@@ -2045,7 +2162,13 @@ export default function App() {
     setProfile(restoredProfile);
     setTeachers(restoredTeachers);
     setStudents(sortStudentsAlphabetically(getStoredStudents()));
-    setSubjects(getStoredSubjectsForClass(activeClassRef.current));
+    setSubjects(
+      getStoredSubjectsForClass(
+        activeClassRef.current,
+        activeYearRef.current,
+        activeSemesterRef.current
+      )
+    );
     setKaldikDays(getStoredKaldik());
     setAttendanceRecords(getStoredAttendance());
     setRestoreTick((t) => t + 1);
@@ -2143,6 +2266,25 @@ export default function App() {
             isOpen={isOwnershipModalOpen}
             onClose={() => setIsOwnershipModalOpen(false)}
             ownershipStatus={ownershipStatus}
+          />
+        )}
+
+        {copyTermModalState.isOpen && activeUser && (
+          <SalinDataSemesterModal
+            isOpen={copyTermModalState.isOpen}
+            onClose={() => setCopyTermModalState({ isOpen: false, initialModule: null })}
+            activeYear={activeYear}
+            activeSemester={activeSemester}
+            initialModule={copyTermModalState.initialModule}
+            npsn={profile.npsn}
+            updatedBy={activeUser.name}
+            showToast={showToast}
+            onCopiedSuccess={(copiedYear, copiedSemester) => {
+              activeYearRef.current = copiedYear;
+              activeSemesterRef.current = copiedSemester;
+              handleFilterChange(copiedYear, copiedSemester, activeClassRef.current);
+              handleRefreshStateAfterRestore();
+            }}
           />
         )}
       </Suspense>
@@ -2252,6 +2394,11 @@ export default function App() {
                 onLogout={handleLogout}
                 isExamActive={isExamActive}
                 onOpenChangelog={() => setIsChangelogModalOpen(true)}
+                onOpenCopyTermModal={
+                  !isReadOnlyRole(activeUser.role) && activeUser.role !== 'siswa'
+                    ? () => setCopyTermModalState({ isOpen: true, initialModule: null })
+                    : undefined
+                }
               />
             )}
 
@@ -2339,6 +2486,8 @@ export default function App() {
                   profile={profile}
                   onSaveProfile={handleSaveProfile}
                   showToast={showToast}
+                  canManageCopyTerm
+                  onOpenCopyTermModal={() => setCopyTermModalState({ isOpen: true, initialModule: null })}
                 />
               )}
 
@@ -2506,9 +2655,9 @@ export default function App() {
                       ? undefined
                       : (updated, targetClass) => {
                           const cls = targetClass || activeClass;
-                          saveStoredSubjectsForClass(cls, updated);
+                          saveStoredSubjectsForClass(cls, updated, activeYear, activeSemester);
                           if (getGradeNumberFromClass(cls) === getGradeNumberFromClass(activeClass)) {
-                            setSubjects(getStoredSubjectsForClass(activeClass));
+                            setSubjects(getStoredSubjectsForClass(activeClass, activeYear, activeSemester));
                           }
                         }
                   }
@@ -2605,14 +2754,16 @@ export default function App() {
                   onNavigateTab={setActiveTab}
                   onUpdateSubjects={(updated, targetClass) => {
                     const cls = targetClass || activeClass;
-                    saveStoredSubjectsForClass(cls, updated);
+                    saveStoredSubjectsForClass(cls, updated, activeYear, activeSemester);
                     if (getGradeNumberFromClass(cls) === getGradeNumberFromClass(activeClass)) {
-                      setSubjects(getStoredSubjectsForClass(activeClass));
+                      setSubjects(getStoredSubjectsForClass(activeClass, activeYear, activeSemester));
                     }
-                    const allByClass = getStoredSubjectsByClass();
+                    const allByClass = getStoredSubjectsByClass(activeYear, activeSemester);
                     saveBatchCpTpRegulerToCloud({
                       subjectsByClass: allByClass,
                       affectedGrades: [getGradeNumberFromClass(cls)],
+                      year: activeYear,
+                      semester: activeSemester,
                       updatedBy: activeUser?.name || 'admin',
                       npsn: profile.npsn,
                     }).catch((err) => {
@@ -2713,6 +2864,7 @@ export default function App() {
                   attendanceRecords={attendanceRecords}
                   subjects={subjects}
                   activeYear={activeYear}
+                  activeSemester={activeSemester}
                   activeClass={activeClass}
                   showToast={showToast}
                   onUpdateSchoolProfile={
@@ -2770,6 +2922,7 @@ export default function App() {
                   onOpenChangePassword={() => setIsChangePasswordModalOpen(true)}
                   onNavigateTab={setActiveTab}
                   onToggleThemeMode={canUseDarkLightMode(activeUser) ? handleToggleDynamicThemeMode : undefined}
+                  onOpenCopyTermModal={() => setCopyTermModalState({ isOpen: true, initialModule: null })}
                 />
               )}
 

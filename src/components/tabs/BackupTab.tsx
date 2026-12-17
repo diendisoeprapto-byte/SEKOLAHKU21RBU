@@ -28,8 +28,9 @@ import {
   CalendarDays,
   Usb,
   HardDriveDownload,
+  Copy,
 } from 'lucide-react';
-import { ActiveUser, ExamDeletionLogEntry, SchoolProfile, Student, Teacher, canUseDarkLightMode, hasAdminMenuAccess } from '../../types';
+import { ActiveUser, ExamDeletionLogEntry, SchoolProfile, Student, Teacher, canUseDarkLightMode, hasAdminMenuAccess, isReadOnlyRole } from '../../types';
 import { LOGO_JAYA_RAYA_DEFAULT, LOGO_KEMENDIKBUD_DEFAULT } from '../../data/defaultData';
 import { isEndiSoepraptoUser } from '../../utils/sarahAttachments';
 import {
@@ -89,6 +90,7 @@ interface Props {
   onOpenChangePassword?: () => void;
   onNavigateTab?: (tab: any) => void;
   onToggleThemeMode?: () => void;
+  onOpenCopyTermModal?: () => void;
 }
 
 function formatIsoTime(iso?: string): string {
@@ -116,6 +118,7 @@ export const BackupTab: React.FC<Props> = ({
   onOpenChangePassword,
   onNavigateTab,
   onToggleThemeMode,
+  onOpenCopyTermModal,
 }) => {
   const fileInputRef = React.useRef<HTMLInputElement>(null);
   const [isSyncing, setIsSyncing] = React.useState(false);
@@ -522,6 +525,43 @@ export const BackupTab: React.FC<Props> = ({
             </p>
           </div>
         </div>
+
+        {/* Transisi Semester (Salin Data Semester — Khusus Admin & Guru Berwenang) */}
+        {(!propActiveUser || (!isReadOnlyRole(propActiveUser.role) && propActiveUser.role !== 'siswa')) && (
+          <div className="p-5 sm:p-6 rounded-3xl bg-gradient-to-r from-rose-50 via-white to-amber-50 border-2 border-rose-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-2xs">
+            <div className="space-y-1.5 min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="px-2.5 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-black uppercase tracking-wide">
+                  Transisi Semester
+                </span>
+                <span className="text-[11px] font-bold text-slate-600">
+                  Semester 1 (Ganjil) → Semester 2 (Genap) • TA 2026/2027
+                </span>
+              </div>
+              <h3 className="font-display font-black text-base text-slate-900 flex items-center gap-2">
+                <Copy className="w-5 h-5 text-rose-600 shrink-0" />
+                <span>Salin Data Semester (Firestore Batch Aman)</span>
+              </h3>
+              <p className="text-xs text-slate-600 leading-relaxed max-w-2xl">
+                Salin profil sekolah, data guru, murid aktif (otomatis lewati status lulus/pindah), daftar mapel aktif, ekskul/kokurikuler, KKTP/MBK, bank soal draft, dan template rapor ke semester tujuan tanpa membawa nilai, absensi, atau CP/TP lama.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                if (onOpenCopyTermModal) {
+                  onOpenCopyTermModal();
+                } else {
+                  window.dispatchEvent(new CustomEvent('serbu21-open-copy-term-modal'));
+                }
+              }}
+              className="inline-flex items-center justify-center gap-2 bg-rose-600 hover:bg-rose-700 text-white font-display font-black px-5 py-3 rounded-2xl text-xs shadow-md cursor-pointer transition active:scale-95 shrink-0"
+            >
+              <Copy className="w-4 h-4" />
+              <span>Salin Data Semester</span>
+            </button>
+          </div>
+        )}
 
         {/* 2 Logo & Foto Profil Admin Upload Section */}
         <div className="p-6 rounded-3xl bg-slate-50 border border-slate-200 space-y-4">

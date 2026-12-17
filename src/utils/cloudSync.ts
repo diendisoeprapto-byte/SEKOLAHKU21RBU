@@ -1081,10 +1081,10 @@ async function pushSnapshotAndPrimaryDocs(
   if (isFirestoreQuotaPaused()) return 0;
   return runSerializedCloudWrite(async () => {
     if (isFirestoreQuotaPaused()) return 0;
-    const tkaDurations = getStoredTKADurations();
-    const cbtDurations = getStoredCBTDurations();
-    const cbtActivePackages = getStoredCBTActivePackages();
-    const tkaActivePackages = getStoredTKAActivePackages();
+    const tkaDurations = getStoredTKADurations('2026/2027', 'Semester 1');
+    const cbtDurations = getStoredCBTDurations('2026/2027', 'Semester 1');
+    const cbtActivePackages = getStoredCBTActivePackages('2026/2027', 'Semester 1');
+    const tkaActivePackages = getStoredTKAActivePackages('2026/2027', 'Semester 1');
     const examResultsResetMeta = getStoredExamResultsResetMeta();
 
     const cbtAcakSoal = localStorage.getItem('sekolahku_cbt_acak_soal') === 'true';
@@ -1444,7 +1444,7 @@ export async function pullBackupFromCloudRealtime(): Promise<{
     if (primaryCloud?.subjectsByClass && !isEmptyCorePayload(primaryCloud.subjectsByClass)) {
       safeSetLocalStorage(
         STORAGE_KEYS.SUBJECTS_BY_CLASS,
-        JSON.stringify(syncSubjectsByClassPerGrade(primaryCloud.subjectsByClass))
+        JSON.stringify(syncSubjectsByClassPerGrade(primaryCloud.subjectsByClass, '2026/2027', 'Semester 1'))
       );
       restoredKeysCount++;
     }
@@ -1464,7 +1464,7 @@ export async function pullBackupFromCloudRealtime(): Promise<{
       restoredKeysCount++;
     }
     if (primaryCloud?.tkaDurations) {
-      saveStoredTKADurations(primaryCloud.tkaDurations);
+      saveStoredTKADurations(primaryCloud.tkaDurations, '2026/2027', 'Semester 1');
       restoredKeysCount++;
     }
 

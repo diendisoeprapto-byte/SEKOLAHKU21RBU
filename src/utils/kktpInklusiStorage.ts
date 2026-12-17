@@ -8,7 +8,16 @@ import {
   writeImmutableLocalJson,
 } from './immutableStorage';
 import { clampKktpAmbang } from './kktpInterval';
-import { getSiblingClassesForGrade, getStoredSubjectsForClass } from './storage';
+import {
+  getActiveFilters,
+  getSiblingClassesForGrade,
+  getStoredSubjectsForClass,
+} from './storage';
+import {
+  isDefaultInitialTerm,
+  makeTermSegment,
+  normalizeSemesterLabel,
+} from './semesterUtils';
 
 export const DEFAULT_INKLUSI_KKTP = 60;
 export const KKTP_INKLUSI_UPDATED_EVENT = 'serbu21-kktp-inklusi-updated';
@@ -23,6 +32,16 @@ export interface InclusionKktpEntry {
 }
 
 export type InclusionKktpMap = Record<string, InclusionKktpEntry>;
+
+export function getInclusionKktpStorageKeyForTerm(year?: string, semester?: string): string {
+  const filters = getActiveFilters();
+  const y = year || filters.year;
+  const sem = normalizeSemesterLabel(semester || filters.semester);
+  if (isDefaultInitialTerm(y, sem)) {
+    return IMMUTABLE_LOCAL_KEYS.KKTP_INKLUSI_SETTINGS;
+  }
+  return `${IMMUTABLE_LOCAL_KEYS.KKTP_INKLUSI_SETTINGS}__${makeTermSegment(y, sem)}`;
+}
 
 function normalizeSubjectKeyPart(subject?: Partial<Pick<Subject, 'id' | 'name' | 'code'>> | null): string {
   if (!subject) return '';
@@ -78,22 +97,33 @@ export function normalizeInclusionKktpMap(raw: unknown): InclusionKktpMap {
   return result;
 }
 
-export function getStoredInclusionKktpMap(): InclusionKktpMap {
-  const raw = readLocalJsonWithMigration<Record<string, any>>(
-    IMMUTABLE_LOCAL_KEYS.KKTP_INKLUSI_SETTINGS,
-    [],
-    {}
-  );
-  return normalizeInclusionKktpMap(raw);
+export function getStoredInclusionKktpMap(year?: string, semester?: string): InclusionKktpMap {
+  const filters = getActiveFilters();
+  const y = year || filters.year;
+  const sem = normalizeSemesterLabel(semester || filters.semester);
+  const key = getInclusionKktpStorageKeyForTerm(y, sem);
+  if (isDefaultInitialTerm(y, sem)) {
+    const raw = readLocalJsonWithMigration<Record<string, any>>(key, [], {});
+    return normalizeInclusionKktpMap(raw);
+  }
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return {};
+    return normalizeInclusionKktpMap(JSON.parse(raw));
+  } catch {
+    return {};
+  }
 }
 
 export function findExplicitInclusionKktpEntry(
   kelas: string,
   subject?: Partial<Pick<Subject, 'id' | 'name' | 'code'>> | null,
-  mapOverride?: InclusionKktpMap
+  mapOverride?: InclusionKktpMap,
+  year?: string,
+  semester?: string
 ): InclusionKktpEntry | null {
   if (!kelas || !subject) return null;
-  const map = mapOverride || getStoredInclusionKktpMap();
+  const map = mapOverride || getStoredInclusionKktpMap(year, semester);
 
   if (subject.id) {
     const direct = map[`${kelas}__${subject.id}`];
@@ -130,9 +160,11 @@ export function findExplicitInclusionKktpEntry(
 export function getExplicitInclusionKktpForSubject(
   kelas: string,
   subject?: Partial<Pick<Subject, 'id' | 'name' | 'code'>> | null,
-  mapOverride?: InclusionKktpMap
+  mapOverride?: InclusionKktpMap,
+  year?: string,
+  semester?: string
 ): number | null {
-  const entry = findExplicitInclusionKktpEntry(kelas, subject, mapOverride);
+  const entry = findExplicitInclusionKktpEntry(kelas, subject, mapOverride, year, semester);
   return entry ? clampKktpAmbang(entry.kktp) : null;
 }
 
@@ -140,9 +172,17 @@ export function getEffectiveInclusionKktpForSubject(
   kelas: string,
   subject?: Partial<Pick<Subject, 'id' | 'name' | 'code' | 'kktp'>> | null,
   regularFallback = 75,
-  mapOverride?: InclusionKktpMap
+  mapOverride?: InclusionKktpMap,
+  year?: string,
+  semester?: string
 ): { ambang: number; isExplicit: boolean } {
-  const explicit = getExplicitInclusionKktpForSubject(kelas, subject, mapOverride);
+  const explicit = getExplicitInclusionKktpForSubject(
+    kelas,
+    subject,
+    mapOverride,
+    year,
+    semester
+  );
   if (explicit !== null) {
     return { ambang: explicit, isExplicit: true };
   }
@@ -159,16 +199,65 @@ function dispatchInclusionKktpUpdated(): void {
   }
 }
 
+export function saveInclusionKktpMapForTerm(params: {
+  map: InclusionKktpMap;
+  year?: string;
+  semester?: string;
+  npsn?: string | null;
+}): InclusionKktpMap {
+  const filters = getActiveFilters();
+  const y = params.year || filters.year;
+  const sem = normalizeSemesterLabel(params.semester || filters.semester);
+  const key = getInclusionKktpStorageKeyForTerm(y, sem);
+  const normalized = normalizeInclusionKktpMap(params.map);
+  writeImmutableLocalJson(key, normalized);
+  dispatchInclusionKktpUpdated();
+
+  const cloudPatch: Record<string, InclusionKktpEntry> = {};
+  Object.entries(normalized).forEach(([k, v]) => {
+    cloudPatch[sanitizeBundleSegment(k)] = v;
+  });
+
+  if (isDefaultInitialTerm(y, sem)) {
+    void safeWriteBundledDoc({
+      bundleId: IMMUTABLE_BUNDLE_IDS.KKTP_SETTINGS,
+      npsn: params.npsn,
+      payload: {
+        inklusiByClassAndSubject: cloudPatch,
+      },
+      merge: true,
+    });
+  } else {
+    const termSeg = makeTermSegment(y, sem);
+    void safeWriteBundledDoc({
+      bundleId: IMMUTABLE_BUNDLE_IDS.KKTP_SETTINGS,
+      npsn: params.npsn,
+      payload: {
+        byTerm: {
+          [termSeg]: cloudPatch,
+        },
+      },
+      merge: true,
+    });
+  }
+  return normalized;
+}
+
 export function saveInclusionKktpForClassSubject(params: {
   kelas: string;
   subject: Pick<Subject, 'id' | 'name' | 'code'>;
   kktp: number;
   npsn?: string | null;
   updatedBy?: string;
+  year?: string;
+  semester?: string;
 }): InclusionKktpMap {
+  const filters = getActiveFilters();
+  const y = params.year || filters.year;
+  const sem = normalizeSemesterLabel(params.semester || filters.semester);
   const clamped = clampKktpAmbang(params.kktp);
   const now = new Date().toISOString();
-  const existingMap = getStoredInclusionKktpMap();
+  const existingMap = getStoredInclusionKktpMap(y, sem);
   const nextMap: InclusionKktpMap = { ...existingMap };
   const cloudPatch: Record<string, InclusionKktpEntry> = {};
 
@@ -176,7 +265,7 @@ export function saveInclusionKktpForClassSubject(params: {
   const targets = siblings.length > 0 ? siblings : [params.kelas];
 
   targets.forEach((sibClass) => {
-    const sibSubjects = getStoredSubjectsForClass(sibClass);
+    const sibSubjects = getStoredSubjectsForClass(sibClass, y, sem);
     const matchedSub =
       sibSubjects.find((s) => isSameSubjectAcrossClasses(s, params.subject)) ||
       (sibClass === params.kelas ? params.subject : null);
@@ -196,15 +285,15 @@ export function saveInclusionKktpForClassSubject(params: {
     cloudPatch[sanitizeBundleSegment(localKey)] = entry;
   });
 
-  writeImmutableLocalJson(IMMUTABLE_LOCAL_KEYS.KKTP_INKLUSI_SETTINGS, nextMap);
+  writeImmutableLocalJson(getInclusionKktpStorageKeyForTerm(y, sem), nextMap);
   dispatchInclusionKktpUpdated();
 
   void safeWriteBundledDoc({
     bundleId: IMMUTABLE_BUNDLE_IDS.KKTP_SETTINGS,
     npsn: params.npsn,
-    payload: {
-      inklusiByClassAndSubject: cloudPatch,
-    },
+    payload: isDefaultInitialTerm(y, sem)
+      ? { inklusiByClassAndSubject: cloudPatch }
+      : { byTerm: { [makeTermSegment(y, sem)]: cloudPatch } },
     merge: true,
   });
 
@@ -217,10 +306,15 @@ export function saveInclusionKktpForAllSubjectsInClass(params: {
   kktp: number;
   npsn?: string | null;
   updatedBy?: string;
+  year?: string;
+  semester?: string;
 }): InclusionKktpMap {
+  const filters = getActiveFilters();
+  const y = params.year || filters.year;
+  const sem = normalizeSemesterLabel(params.semester || filters.semester);
   const clamped = clampKktpAmbang(params.kktp);
   const now = new Date().toISOString();
-  const existingMap = getStoredInclusionKktpMap();
+  const existingMap = getStoredInclusionKktpMap(y, sem);
   const nextMap: InclusionKktpMap = { ...existingMap };
   const cloudPatch: Record<string, InclusionKktpEntry> = {};
 
@@ -228,7 +322,7 @@ export function saveInclusionKktpForAllSubjectsInClass(params: {
   const targets = siblings.length > 0 ? siblings : [params.kelas];
 
   targets.forEach((sibClass) => {
-    const sibSubjects = getStoredSubjectsForClass(sibClass);
+    const sibSubjects = getStoredSubjectsForClass(sibClass, y, sem);
     const listToUse = sibSubjects.length > 0 ? sibSubjects : params.subjects;
     listToUse.forEach((sub) => {
       if (!sub?.id) return;
@@ -246,15 +340,15 @@ export function saveInclusionKktpForAllSubjectsInClass(params: {
     });
   });
 
-  writeImmutableLocalJson(IMMUTABLE_LOCAL_KEYS.KKTP_INKLUSI_SETTINGS, nextMap);
+  writeImmutableLocalJson(getInclusionKktpStorageKeyForTerm(y, sem), nextMap);
   dispatchInclusionKktpUpdated();
 
   void safeWriteBundledDoc({
     bundleId: IMMUTABLE_BUNDLE_IDS.KKTP_SETTINGS,
     npsn: params.npsn,
-    payload: {
-      inklusiByClassAndSubject: cloudPatch,
-    },
+    payload: isDefaultInitialTerm(y, sem)
+      ? { inklusiByClassAndSubject: cloudPatch }
+      : { byTerm: { [makeTermSegment(y, sem)]: cloudPatch } },
     merge: true,
   });
 

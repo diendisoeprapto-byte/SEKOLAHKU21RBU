@@ -137,6 +137,7 @@ import {
   resolveExamKkm,
   subscribeToExamEvalSettings,
 } from '../utils/examResultEvaluation';
+import { doesRecordMatchTerm, isDefaultInitialTerm } from '../utils/semesterUtils';
 
 
 interface Props {
@@ -208,13 +209,17 @@ export const StudentDashboard: React.FC<Props> = ({
       soalList: Array.isArray(ex.soalList) ? ex.soalList.map((q) => stripAnswerKeysFromQuestion(q)) : [],
     }))
   );
-  const [cbtDurations, setCbtDurations] = useState<Record<string, number>>(() => getStoredCBTDurations());
-  const [cbtActivePackages, setCbtActivePackages] = useState<Record<string, boolean>>(() =>
-    getStoredCBTActivePackages()
+  const [cbtDurations, setCbtDurations] = useState<Record<string, number>>(() =>
+    getStoredCBTDurations(activeYear, activeSemester)
   );
-  const [tkaDurations, setTkaDurations] = useState<Record<string, number>>(() => getStoredTKADurations());
+  const [cbtActivePackages, setCbtActivePackages] = useState<Record<string, boolean>>(() =>
+    getStoredCBTActivePackages(activeYear, activeSemester)
+  );
+  const [tkaDurations, setTkaDurations] = useState<Record<string, number>>(() =>
+    getStoredTKADurations(activeYear, activeSemester)
+  );
   const [tkaActivePackages, setTkaActivePackages] = useState<Record<string, boolean>>(() =>
-    getStoredTKAActivePackages()
+    getStoredTKAActivePackages(activeYear, activeSemester)
   );
   const [tkaQuestionsState, setTkaQuestionsState] = useState<TKAQuestion[]>(() =>
     getStoredTKAQuestions().map((q) => stripAnswerKeysFromQuestion(q))
@@ -228,12 +233,12 @@ export const StudentDashboard: React.FC<Props> = ({
           soalList: Array.isArray(ex.soalList) ? ex.soalList.map((q) => stripAnswerKeysFromQuestion(q)) : [],
         }))
       );
-      setCbtDurations(getStoredCBTDurations());
-      setCbtActivePackages(getStoredCBTActivePackages());
+      setCbtDurations(getStoredCBTDurations(activeYear, activeSemester));
+      setCbtActivePackages(getStoredCBTActivePackages(activeYear, activeSemester));
     };
-    const syncCbtDurations = () => setCbtDurations(getStoredCBTDurations());
-    const syncDurations = () => setTkaDurations(getStoredTKADurations());
-    const syncTkaActive = () => setTkaActivePackages(getStoredTKAActivePackages());
+    const syncCbtDurations = () => setCbtDurations(getStoredCBTDurations(activeYear, activeSemester));
+    const syncDurations = () => setTkaDurations(getStoredTKADurations(activeYear, activeSemester));
+    const syncTkaActive = () => setTkaActivePackages(getStoredTKAActivePackages(activeYear, activeSemester));
     const syncTkaQuestions = () =>
       setTkaQuestionsState(getStoredTKAQuestions().map((q) => stripAnswerKeysFromQuestion(q)));
     const syncCloudAll = () => {
@@ -242,11 +247,13 @@ export const StudentDashboard: React.FC<Props> = ({
       syncTkaActive();
       syncTkaQuestions();
     };
+    syncCloudAll();
     window.addEventListener('sekolahku-cbt-exams-updated', syncCbt);
     window.addEventListener('sekolahku-cbt-durations-updated', syncCbtDurations);
     window.addEventListener('sekolahku-tka-durations-updated', syncDurations);
     window.addEventListener('sekolahku-tka-active-updated', syncTkaActive);
     window.addEventListener('sekolahku-tka-questions-updated', syncTkaQuestions);
+    window.addEventListener('sekolahku-akademik-meta-updated', syncCloudAll);
     window.addEventListener('sekolahku-cloud-sync-updated', syncCloudAll);
     window.addEventListener('storage', syncCloudAll);
     return () => {
@@ -255,10 +262,11 @@ export const StudentDashboard: React.FC<Props> = ({
       window.removeEventListener('sekolahku-tka-durations-updated', syncDurations);
       window.removeEventListener('sekolahku-tka-active-updated', syncTkaActive);
       window.removeEventListener('sekolahku-tka-questions-updated', syncTkaQuestions);
+      window.removeEventListener('sekolahku-akademik-meta-updated', syncCloudAll);
       window.removeEventListener('sekolahku-cloud-sync-updated', syncCloudAll);
       window.removeEventListener('storage', syncCloudAll);
     };
-  }, []);
+  }, [activeYear, activeSemester]);
 
   useEffect(() => {
     setCbtExamsState(
@@ -267,12 +275,12 @@ export const StudentDashboard: React.FC<Props> = ({
         soalList: Array.isArray(ex.soalList) ? ex.soalList.map((q) => stripAnswerKeysFromQuestion(q)) : [],
       }))
     );
-    setCbtDurations(getStoredCBTDurations());
-    setCbtActivePackages(getStoredCBTActivePackages());
-    setTkaDurations(getStoredTKADurations());
-    setTkaActivePackages(getStoredTKAActivePackages());
+    setCbtDurations(getStoredCBTDurations(activeYear, activeSemester));
+    setCbtActivePackages(getStoredCBTActivePackages(activeYear, activeSemester));
+    setTkaDurations(getStoredTKADurations(activeYear, activeSemester));
+    setTkaActivePackages(getStoredTKAActivePackages(activeYear, activeSemester));
     setTkaQuestionsState(getStoredTKAQuestions().map((q) => stripAnswerKeysFromQuestion(q)));
-  }, [viewMode]);
+  }, [viewMode, activeYear, activeSemester]);
 
   useEffect(() => {
     if (initialTab === 'laporan-kebiasaan') {
@@ -1005,6 +1013,7 @@ export const StudentDashboard: React.FC<Props> = ({
     const studentClassNorm = (currentStudent?.kelas || activeClass || '').trim().toLowerCase();
 
     cbtExamsState.forEach((ex) => {
+      if (!doesRecordMatchTerm(ex, activeYear, activeSemester)) return;
       if (!Array.isArray(ex.soalList) || ex.soalList.length === 0) return;
       const paketName = inferCbtPaketName(ex.judul, ex.paketName);
       const subPaket = ex.subPaket || 'Paket 1';
@@ -1216,36 +1225,40 @@ export const StudentDashboard: React.FC<Props> = ({
     const catalogAll: ExamOptionItem[] = [...dynamicTeacherAll];
     const activeOnly: ExamOptionItem[] = dynamicTeacherAll.filter((ex) => ex.isActive);
 
-    sampleCbtDefaults.forEach((sample) => {
-      const alreadyHasSameBucket = dynamicTeacherAll.some(
-        (d) =>
-          d.paketName === sample.paketName &&
-          d.mapel === sample.mapel &&
-          (d.subPaket || 'Paket 1') === (sample.subPaket || 'Paket 1')
-      );
-      if (!alreadyHasSameBucket) {
-        const sampleItem: ExamOptionItem = {
-          ...sample,
-          durasiMenit: getCBTDurationMinutes(cbtDurations, {
-            examId: sample.id,
-            paket: sample.paketName,
-            mapel: sample.mapel,
-            fallback: sample.durasiMenit,
-          }),
-        };
-        catalogAll.push(sampleItem);
-        if (cbtActivePackages[sample.id] === true) {
-          activeOnly.push(sampleItem);
+    if (isDefaultInitialTerm(activeYear, activeSemester)) {
+      sampleCbtDefaults.forEach((sample) => {
+        const alreadyHasSameBucket = dynamicTeacherAll.some(
+          (d) =>
+            d.paketName === sample.paketName &&
+            d.mapel === sample.mapel &&
+            (d.subPaket || 'Paket 1') === (sample.subPaket || 'Paket 1')
+        );
+        if (!alreadyHasSameBucket) {
+          const sampleItem: ExamOptionItem = {
+            ...sample,
+            durasiMenit: getCBTDurationMinutes(cbtDurations, {
+              examId: sample.id,
+              paket: sample.paketName,
+              mapel: sample.mapel,
+              fallback: sample.durasiMenit,
+            }),
+          };
+          catalogAll.push(sampleItem);
+          if (cbtActivePackages[sample.id] === true) {
+            activeOnly.push(sampleItem);
+          }
         }
-      }
-    });
+      });
+    }
 
     return { allCbtExamsCatalog: catalogAll, cbtExamList: activeOnly };
-  }, [cbtExamsState, cbtDurations, cbtActivePackages, currentStudent?.kelas, activeClass]);
+  }, [cbtExamsState, cbtDurations, cbtActivePackages, currentStudent?.kelas, activeClass, activeYear, activeSemester]);
 
   // Daftar Ujian TKA (Dinamis dikelompokkan per Jenis TKA + Mata Pelajaran dari Bank Soal TKA Guru)
   const { allTkaExamsCatalog, tkaExamList } = useMemo(() => {
-    const storedTkaQuestions = tkaQuestionsState;
+    const storedTkaQuestions = tkaQuestionsState.filter((q) =>
+      doesRecordMatchTerm(q, activeYear, activeSemester)
+    );
     const groupedMap = new Map<string, { jenisTka: string; mapel: string; list: CBTQuestion[] }>();
 
     storedTkaQuestions.forEach((q) => {
@@ -1385,27 +1398,29 @@ export const StudentDashboard: React.FC<Props> = ({
       isTKAPackageActive(tkaActivePackages, d.paketName, d.mapel)
     );
 
-    sampleTkaDefaults.forEach((sample) => {
-      const exists = dynamicTkaExams.some(
-        (d) => d.paketName === sample.paketName && d.mapel === sample.mapel
-      );
-      if (!exists) {
-        const customOverride =
-          tkaDurations[getTKADurationKey(sample.paketName, sample.mapel)] ||
-          tkaDurations[getTKADurationKey(sample.paketName, null)];
-        const item = {
-          ...sample,
-          durasiMenit: customOverride && customOverride > 0 ? customOverride : sample.durasiMenit,
-        };
-        catalogAll.push(item);
-        if (isTKAPackageActive(tkaActivePackages, sample.paketName, sample.mapel)) {
-          activeOnly.push(item);
+    if (isDefaultInitialTerm(activeYear, activeSemester)) {
+      sampleTkaDefaults.forEach((sample) => {
+        const exists = dynamicTkaExams.some(
+          (d) => d.paketName === sample.paketName && d.mapel === sample.mapel
+        );
+        if (!exists) {
+          const customOverride =
+            tkaDurations[getTKADurationKey(sample.paketName, sample.mapel)] ||
+            tkaDurations[getTKADurationKey(sample.paketName, null)];
+          const item = {
+            ...sample,
+            durasiMenit: customOverride && customOverride > 0 ? customOverride : sample.durasiMenit,
+          };
+          catalogAll.push(item);
+          if (isTKAPackageActive(tkaActivePackages, sample.paketName, sample.mapel)) {
+            activeOnly.push(item);
+          }
         }
-      }
-    });
+      });
+    }
 
     return { allTkaExamsCatalog: catalogAll, tkaExamList: activeOnly };
-  }, [tkaDurations, tkaActivePackages, tkaQuestionsState]);
+  }, [tkaDurations, tkaActivePackages, tkaQuestionsState, activeYear, activeSemester]);
 
   // Daftar ujian yang aktif tergantung mode (CBT atau TKA)
   const currentAvailableExams = viewMode === 'tka' ? tkaExamList : cbtExamList;

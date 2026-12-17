@@ -40,7 +40,7 @@ import {
   resolveKepalaSekolah,
   resolveWaliKelas,
 } from '../../utils/teacherSync';
-import { getDefaultMonthForSemester, isDateInSemester } from '../../utils/semesterUtils';
+import { getDefaultMonthForSemester, isDateInSemester, isDefaultInitialTerm } from '../../utils/semesterUtils';
 import { KebiasaanIndicatorAnalysis } from '../kebiasaan/KebiasaanIndicatorAnalysis';
 import {
   BestSevenHabitsHighlightPanel,
@@ -110,7 +110,9 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
   const [habitSortOrder, setHabitSortOrder] = useState<'desc' | 'asc'>('desc');
   const [habitCategoryFilter, setHabitCategoryFilter] = useState<'semua' | HabitCategoryKey>('semua');
   const [rankingBasisMode, setRankingBasisMode] = useState<'hari_lapor' | 'kaldik'>('hari_lapor');
-  const [useMockPreviewFallback, setUseMockPreviewFallback] = useState<boolean>(true);
+  const [useMockPreviewFallback, setUseMockPreviewFallback] = useState<boolean>(() =>
+    isDefaultInitialTerm(activeYear, activeSemester)
+  );
 
   // Filters (auto-scoped for wali_murid to their child)
   const [selectedClassFilter, setSelectedClassFilter] = useState<string>(() => {
@@ -144,6 +146,7 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
     const nextYm = getDefaultMonthForSemester(activeYear, activeSemester, getLocalTodayStr());
     setPrintYear(nextYm.slice(0, 4));
     setPrintMonth(nextYm.slice(5, 7));
+    setUseMockPreviewFallback(isDefaultInitialTerm(activeYear, activeSemester));
   }, [activeYear, activeSemester]);
 
   // Real-time listener menggunakan onSnapshot dari Firestore collection 'laporan_kebiasaan'

@@ -17,6 +17,73 @@ export const isSemesterOneLabel = (semester?: string): boolean => {
   return true;
 };
 
+export const normalizeSemesterLabel = (semester?: string): 'Semester 1' | 'Semester 2' => {
+  return isSemesterOneLabel(semester) ? 'Semester 1' : 'Semester 2';
+};
+
+export const isDefaultInitialTerm = (
+  year: string = '2026/2027',
+  semester: string = 'Semester 1'
+): boolean => {
+  const y = String(year || '2026/2027').trim() || '2026/2027';
+  return y === '2026/2027' && isSemesterOneLabel(semester);
+};
+
+export const makeTermSegment = (
+  year: string = '2026/2027',
+  semester: string = 'Semester 1'
+): string => {
+  const y = String(year || '2026/2027')
+    .trim()
+    .replace(/[^a-zA-Z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  const s = isSemesterOneLabel(semester) ? 'sem1' : 'sem2';
+  return `${y || '2026_2027'}__${s}`;
+};
+
+export const formatTermLabel = (
+  year: string = '2026/2027',
+  semester: string = 'Semester 1'
+): string => {
+  return `${String(year || '2026/2027').trim()} • ${normalizeSemesterLabel(semester)}`;
+};
+
+export const getPreviousSemesterTerm = (
+  year: string = '2026/2027',
+  semester: string = 'Semester 1'
+): { year: string; semester: 'Semester 1' | 'Semester 2' } => {
+  const sem1 = isSemesterOneLabel(semester);
+  const { startYear } = parseAcademicYear(year);
+  if (!sem1) {
+    return {
+      year: `${startYear}/${startYear + 1}`,
+      semester: 'Semester 1',
+    };
+  }
+  return {
+    year: `${startYear - 1}/${startYear}`,
+    semester: 'Semester 2',
+  };
+};
+
+export const getNextSemesterTerm = (
+  year: string = '2026/2027',
+  semester: string = 'Semester 1'
+): { year: string; semester: 'Semester 1' | 'Semester 2' } => {
+  const sem1 = isSemesterOneLabel(semester);
+  const { startYear } = parseAcademicYear(year);
+  if (sem1) {
+    return {
+      year: `${startYear}/${startYear + 1}`,
+      semester: 'Semester 2',
+    };
+  }
+  return {
+    year: `${startYear + 1}/${startYear + 2}`,
+    semester: 'Semester 1',
+  };
+};
+
 export const parseAcademicYear = (
   activeYear: string = '2026/2027'
 ): { startYear: number; endYear: number } => {

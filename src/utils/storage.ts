@@ -1,9 +1,14 @@
 import { SchoolProfile, Teacher, Student, Subject, KaldikDay, AssessmentData, CBTExam, CBTExamResult, ExamResultsResetMeta, ExamDeletionLogEntry, ActiveUser, StudentReportNotes, TKACpTp, TKAQuestion } from '../types';
 import { DEFAULT_SCHOOL_PROFILE, DEFAULT_SUBJECTS, DEFAULT_KALDIK_HOLIDAYS, DEFAULT_CBT_EXAM, DEFAULT_TKA_CP_TP, DEFAULT_TKA_QUESTIONS } from '../data/defaultData';
-import { getDefaultSubjectsForGrade, getGradeNumberFromClass } from '../data/classCurriculumData';
+import { getBlankSubjectsForGrade, getDefaultSubjectsForGrade, getGradeNumberFromClass } from '../data/classCurriculumData';
 import { getLocalTodayStr } from './dateUtils';
 import { idbGet, idbRemove, idbSet } from './idbStorage';
-import { isSemesterOneLabel } from './semesterUtils';
+import {
+  isDefaultInitialTerm,
+  isSemesterOneLabel,
+  makeTermSegment,
+  normalizeSemesterLabel,
+} from './semesterUtils';
 import { extractSubjectReligion } from './religionUtils';
 import { APP_VERSION, APP_VERSION_FOOTER_TEXT } from './appVersion';
 import { deduplicateAndNormalizeSubjectList } from './subjectNormalization';
@@ -531,9 +536,39 @@ const normalizeSubjectsForGradeCurriculum = (
 const normalizeTpArray = (tps?: string[]): string[] =>
   Array.isArray(tps) ? tps.map((tp) => String(tp || '').trim()) : [];
 
-const getSubjectListCustomizationScore = (list: Subject[], grade: number): number => {
+const getSubjectBaseForGradeAndTerm = (
+  grade: number,
+  kelasName: string,
+  year?: string,
+  semester?: string
+): Subject[] => {
+  const filters = getActiveFilters();
+  const y = year || filters.year;
+  const sem = normalizeSemesterLabel(semester || filters.semester);
+  if (isDefaultInitialTerm(y, sem)) {
+    return getDefaultSubjectsForGrade(grade, kelasName);
+  }
+  return getBlankSubjectsForGrade(grade, kelasName, y, sem);
+};
+
+const getSubjectsByClassStorageKey = (year?: string, semester?: string): string => {
+  const filters = getActiveFilters();
+  const y = year || filters.year;
+  const sem = normalizeSemesterLabel(semester || filters.semester);
+  if (isDefaultInitialTerm(y, sem)) {
+    return STORAGE_KEYS.SUBJECTS_BY_CLASS;
+  }
+  return `${STORAGE_KEYS.SUBJECTS_BY_CLASS}__${makeTermSegment(y, sem)}`;
+};
+
+const getSubjectListCustomizationScore = (
+  list: Subject[],
+  grade: number,
+  year?: string,
+  semester?: string
+): number => {
   if (!Array.isArray(list) || list.length === 0) return -1;
-  const defaultList = getDefaultSubjectsForGrade(grade, `Kelas ${grade}A`);
+  const defaultList = getSubjectBaseForGradeAndTerm(grade, `Kelas ${grade}A`, year, semester);
   let score = 0;
 
   if (list.length !== defaultList.length) {
@@ -607,18 +642,35 @@ const areSubjectListsContentEqual = (a: Subject[], b: Subject[]): boolean => {
   return true;
 };
 
-const cloneSubjectsForClass = (subjects: Subject[], kelasName: string): Subject[] =>
+const cloneSubjectsForClass = (
+  subjects: Subject[],
+  kelasName: string,
+  year?: string,
+  semester?: string
+): Subject[] =>
   subjects.map((s) => ({
     ...s,
     kelas: kelasName,
+    ...(year ? { tahun_ajaran: year } : {}),
+    ...(semester ? { semester: normalizeSemesterLabel(semester) } : {}),
     tujuanPembelajaran: Array.isArray(s.tujuanPembelajaran) ? [...s.tujuanPembelajaran] : [],
   }));
 
-export const getStoredSubjectsByClass = (): Record<string, Subject[]> => {
-  const data = getMigratedLocalStorageItem(STORAGE_KEYS.SUBJECTS_BY_CLASS);
+export const getStoredSubjectsByClass = (
+  year?: string,
+  semester?: string
+): Record<string, Subject[]> => {
+  const filters = getActiveFilters();
+  const y = year || filters.year;
+  const sem = normalizeSemesterLabel(semester || filters.semester);
+  const storageKey = getSubjectsByClassStorageKey(y, sem);
+  const data = isDefaultInitialTerm(y, sem)
+    ? getMigratedLocalStorageItem(storageKey)
+    : localStorage.getItem(storageKey);
   if (data) {
     try {
-      return JSON.parse(data);
+      const parsed = JSON.parse(data);
+      return parsed && typeof parsed === 'object' ? parsed : {};
     } catch (e) {
       console.error('Failed to parse subjects by class:', e);
     }
@@ -626,13 +678,33 @@ export const getStoredSubjectsByClass = (): Record<string, Subject[]> => {
   return {};
 };
 
+export const saveStoredSubjectsByClassForTerm = (
+  subjectsByClass: Record<string, Subject[]>,
+  year?: string,
+  semester?: string
+) => {
+  const filters = getActiveFilters();
+  const y = year || filters.year;
+  const sem = normalizeSemesterLabel(semester || filters.semester);
+  const storageKey = getSubjectsByClassStorageKey(y, sem);
+  const synced = syncSubjectsByClassPerGrade(subjectsByClass, y, sem);
+  safeSetLocalStorage(storageKey, JSON.stringify(synced));
+  notifyStorageMutation(storageKey);
+  return synced;
+};
+
 export const syncSubjectsByClassPerGrade = (
-  allByClassInput?: Record<string, Subject[]>
+  allByClassInput?: Record<string, Subject[]>,
+  year?: string,
+  semester?: string
 ): Record<string, Subject[]> => {
+  const filters = getActiveFilters();
+  const y = year || filters.year;
+  const sem = normalizeSemesterLabel(semester || filters.semester);
   const source: Record<string, Subject[]> =
     allByClassInput && typeof allByClassInput === 'object'
       ? { ...allByClassInput }
-      : getStoredSubjectsByClass();
+      : getStoredSubjectsByClass(y, sem);
   const nextMap: Record<string, Subject[]> = { ...source };
 
   const grades = new Set<number>([1, 2, 3, 4, 5, 6]);
@@ -642,7 +714,12 @@ export const syncSubjectsByClassPerGrade = (
 
   grades.forEach((grade) => {
     const siblings = getSiblingClassesForGrade(`Kelas ${grade}A`, source);
-    const defaultList = getDefaultSubjectsForGrade(grade, siblings[0] || `Kelas ${grade}A`);
+    const defaultList = getSubjectBaseForGradeAndTerm(
+      grade,
+      siblings[0] || `Kelas ${grade}A`,
+      y,
+      sem
+    );
 
     let bestList: Subject[] | null = null;
     let bestScore = -1;
@@ -651,7 +728,7 @@ export const syncSubjectsByClassPerGrade = (
       const candidate = source[sib];
       if (!Array.isArray(candidate) || candidate.length === 0) return;
       const normalized = normalizeSubjectsForGradeCurriculum(candidate, grade, defaultList);
-      const score = getSubjectListCustomizationScore(normalized, grade);
+      const score = getSubjectListCustomizationScore(normalized, grade, y, sem);
       if (score > bestScore) {
         bestScore = score;
         bestList = normalized;
@@ -669,7 +746,7 @@ export const syncSubjectsByClassPerGrade = (
         current.length === 0 ||
         !areSubjectListsContentEqual(current, bestList!)
       ) {
-        nextMap[sib] = cloneSubjectsForClass(bestList!, sib);
+        nextMap[sib] = cloneSubjectsForClass(bestList!, sib, y, sem);
       }
     });
   });
@@ -677,11 +754,18 @@ export const syncSubjectsByClassPerGrade = (
   return nextMap;
 };
 
-export const getStoredSubjectsForClass = (kelasName: string): Subject[] => {
+export const getStoredSubjectsForClass = (
+  kelasName: string,
+  year?: string,
+  semester?: string
+): Subject[] => {
+  const filters = getActiveFilters();
+  const y = year || filters.year;
+  const sem = normalizeSemesterLabel(semester || filters.semester);
   const targetClass = kelasName || 'Kelas 6A';
-  const allByClass = getStoredSubjectsByClass();
+  const allByClass = getStoredSubjectsByClass(y, sem);
   const grade = getGradeNumberFromClass(targetClass);
-  const defaultList = getDefaultSubjectsForGrade(grade, targetClass);
+  const defaultList = getSubjectBaseForGradeAndTerm(grade, targetClass, y, sem);
   const siblings = getSiblingClassesForGrade(targetClass, allByClass);
 
   let canonical: Subject[] | null = null;
@@ -692,7 +776,7 @@ export const getStoredSubjectsForClass = (kelasName: string): Subject[] => {
   if (Array.isArray(targetExisting) && targetExisting.length > 0) {
     const targetNormalized = normalizeSubjectsForGradeCurriculum(targetExisting, grade, defaultList);
     canonical = targetNormalized;
-    bestScore = getSubjectListCustomizationScore(targetNormalized, grade);
+    bestScore = getSubjectListCustomizationScore(targetNormalized, grade, y, sem);
   }
 
   siblings.forEach((sib) => {
@@ -700,7 +784,7 @@ export const getStoredSubjectsForClass = (kelasName: string): Subject[] => {
     const candidate = allByClass[sib];
     if (!Array.isArray(candidate) || candidate.length === 0) return;
     const candidateNormalized = normalizeSubjectsForGradeCurriculum(candidate, grade, defaultList);
-    const candidateScore = getSubjectListCustomizationScore(candidateNormalized, grade);
+    const candidateScore = getSubjectListCustomizationScore(candidateNormalized, grade, y, sem);
     if (candidateScore > bestScore) {
       bestScore = candidateScore;
       canonical = candidateNormalized;
@@ -709,59 +793,144 @@ export const getStoredSubjectsForClass = (kelasName: string): Subject[] => {
 
   const resolvedList = canonical || defaultList;
 
-  // Pastikan seluruh rombel paralel pada jenjang ini sinkron di localStorage
-  let hasChanged = false;
-  siblings.forEach((sib) => {
-    const current = allByClass[sib];
-    if (
-      !Array.isArray(current) ||
-      current.length === 0 ||
-      !areSubjectListsContentEqual(current, resolvedList)
-    ) {
-      allByClass[sib] = cloneSubjectsForClass(resolvedList, sib);
-      hasChanged = true;
-    }
-  });
+  // Hanya sinkronkan ke localStorage jika sudah ada data yang disimpan pada term ini atau ini adalah term awal default
+  if (canonical !== null || isDefaultInitialTerm(y, sem)) {
+    let hasChanged = false;
+    siblings.forEach((sib) => {
+      const current = allByClass[sib];
+      if (
+        !Array.isArray(current) ||
+        current.length === 0 ||
+        !areSubjectListsContentEqual(current, resolvedList)
+      ) {
+        allByClass[sib] = cloneSubjectsForClass(resolvedList, sib, y, sem);
+        hasChanged = true;
+      }
+    });
 
-  if (hasChanged) {
-    safeSetLocalStorage(STORAGE_KEYS.SUBJECTS_BY_CLASS, JSON.stringify(allByClass));
+    if (hasChanged) {
+      safeSetLocalStorage(getSubjectsByClassStorageKey(y, sem), JSON.stringify(allByClass));
+    }
   }
 
-  return cloneSubjectsForClass(resolvedList, targetClass);
+  return cloneSubjectsForClass(resolvedList, targetClass, y, sem);
 };
 
-export const saveStoredSubjectsForClass = (kelasName: string, subjects: Subject[]) => {
+export const saveStoredSubjectsForClass = (
+  kelasName: string,
+  subjects: Subject[],
+  year?: string,
+  semester?: string
+) => {
+  const filters = getActiveFilters();
+  const y = year || filters.year;
+  const sem = normalizeSemesterLabel(semester || filters.semester);
   const targetClass = kelasName || 'Kelas 6A';
   const grade = getGradeNumberFromClass(targetClass);
-  const defaultList = getDefaultSubjectsForGrade(grade, targetClass);
+  const defaultList = getSubjectBaseForGradeAndTerm(grade, targetClass, y, sem);
   const cleanedSubjects = normalizeSubjectsForGradeCurriculum(subjects, grade, defaultList);
-  const allByClass = getStoredSubjectsByClass();
+  const allByClass = getStoredSubjectsByClass(y, sem);
   const siblings = getSiblingClassesForGrade(targetClass, allByClass);
+  const storageKey = getSubjectsByClassStorageKey(y, sem);
 
   // Simpan CP, TP, dan KKTP yang sama ke seluruh rombel paralel pada jenjang yang sama (mis. 1A & 1B)
   siblings.forEach((sib) => {
-    allByClass[sib] = cloneSubjectsForClass(cleanedSubjects, sib);
+    allByClass[sib] = cloneSubjectsForClass(cleanedSubjects, sib, y, sem);
   });
 
-  safeSetLocalStorage(STORAGE_KEYS.SUBJECTS_BY_CLASS, JSON.stringify(allByClass));
-  safeSetLocalStorage(
-    STORAGE_KEYS.SUBJECTS,
-    JSON.stringify(cloneSubjectsForClass(cleanedSubjects, targetClass))
-  );
-  notifyStorageMutation(STORAGE_KEYS.SUBJECTS_BY_CLASS);
+  safeSetLocalStorage(storageKey, JSON.stringify(allByClass));
+  if (isDefaultInitialTerm(y, sem)) {
+    safeSetLocalStorage(
+      STORAGE_KEYS.SUBJECTS,
+      JSON.stringify(cloneSubjectsForClass(cleanedSubjects, targetClass, y, sem))
+    );
+  }
+  notifyStorageMutation(storageKey);
 };
 
-export const getStoredSubjects = (kelasName?: string): Subject[] => {
+export const getStoredSubjects = (
+  kelasName?: string,
+  year?: string,
+  semester?: string
+): Subject[] => {
   if (kelasName) {
-    return getStoredSubjectsForClass(kelasName);
+    return getStoredSubjectsForClass(kelasName, year, semester);
   }
   const activeClass = localStorage.getItem(STORAGE_KEYS.ACTIVE_CLASS) || 'Kelas 6A';
-  return getStoredSubjectsForClass(activeClass);
+  return getStoredSubjectsForClass(activeClass, year, semester);
 };
 
-export const saveStoredSubjects = (subjects: Subject[], kelasName?: string) => {
+export const saveStoredSubjects = (
+  subjects: Subject[],
+  kelasName?: string,
+  year?: string,
+  semester?: string
+) => {
   const targetClass = kelasName || localStorage.getItem(STORAGE_KEYS.ACTIVE_CLASS) || 'Kelas 6A';
-  saveStoredSubjectsForClass(targetClass, subjects);
+  saveStoredSubjectsForClass(targetClass, subjects, year, semester);
+};
+
+export interface StoredEkskulEntry {
+  id: string;
+  nama: string;
+  pembina: string;
+  hari: string;
+  waktu: string;
+  anggotaIds?: string[];
+}
+
+export const DEFAULT_EKSKUL_SEED: StoredEkskulEntry[] = [
+  { id: 'ek_1', nama: 'Pramuka', pembina: 'Kak Budi Santoso', hari: 'Jumat', waktu: '14:00 - 15:30', anggotaIds: [] },
+  { id: 'ek_2', nama: 'Seni Tari Tradisional', pembina: 'Ibu Dewi Lestari', hari: 'Rabu', waktu: '15:00 - 16:30', anggotaIds: [] },
+  { id: 'ek_3', nama: 'Pencak Silat', pembina: 'Pak Eko Prasetyo', hari: 'Sabtu', waktu: '08:00 - 10:00', anggotaIds: [] },
+  { id: 'ek_4', nama: 'Tahfidz & Tilawah Quran', pembina: 'Ustadz Ahmad', hari: 'Selasa', waktu: '14:00 - 15:00', anggotaIds: [] },
+  { id: 'ek_5', nama: 'Futsal & Olahraga', pembina: 'Pak Rian Hidayat', hari: 'Kamis', waktu: '15:00 - 16:30', anggotaIds: [] },
+];
+
+export const getEkskulStorageKeyForTerm = (year?: string, semester?: string): string => {
+  const filters = getActiveFilters();
+  const y = year || filters.year;
+  const sem = normalizeSemesterLabel(semester || filters.semester);
+  if (isDefaultInitialTerm(y, sem)) {
+    return 'sekolahku_ekskul_list';
+  }
+  return `sekolahku_ekskul_list__${makeTermSegment(y, sem)}`;
+};
+
+export const getStoredEkskulListForTerm = (
+  year?: string,
+  semester?: string
+): StoredEkskulEntry[] => {
+  const filters = getActiveFilters();
+  const y = year || filters.year;
+  const sem = normalizeSemesterLabel(semester || filters.semester);
+  const key = getEkskulStorageKeyForTerm(y, sem);
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw !== null) {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    }
+  } catch {
+    // ignore parse error
+  }
+  if (isDefaultInitialTerm(y, sem)) {
+    return DEFAULT_EKSKUL_SEED;
+  }
+  return [];
+};
+
+export const saveStoredEkskulListForTerm = (
+  list: StoredEkskulEntry[],
+  year?: string,
+  semester?: string
+) => {
+  const key = getEkskulStorageKeyForTerm(year, semester);
+  safeSetLocalStorage(key, JSON.stringify(Array.isArray(list) ? list : []));
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event('sekolahku-ekskul-list-updated'));
+  }
+  notifyStorageMutation(key);
 };
 
 export const getStoredKaldik = (): KaldikDay[] => {
@@ -900,7 +1069,10 @@ export const saveStoredReportNotesForTerm = (
 };
 
 export const getStoredCBTExams = (): CBTExam[] => {
-  return getHeavyCollection<CBTExam[]>(STORAGE_KEYS.CBT_EXAMS, () => [DEFAULT_CBT_EXAM], []);
+  const filters = getActiveFilters();
+  const fallback = () =>
+    isDefaultInitialTerm(filters.year, filters.semester) ? [DEFAULT_CBT_EXAM] : [];
+  return getHeavyCollection<CBTExam[]>(STORAGE_KEYS.CBT_EXAMS, fallback, []);
 };
 
 export const saveStoredCBTExams = (exams: CBTExam[]): boolean => {
@@ -915,8 +1087,26 @@ export const saveStoredCBTExams = (exams: CBTExam[]): boolean => {
   return ok;
 };
 
-export const getStoredCBTActivePackages = (): Record<string, boolean> => {
-  const data = getMigratedLocalStorageItem(STORAGE_KEYS.CBT_ACTIVE_PACKAGES);
+const getCBTActivePackagesStorageKey = (year?: string, semester?: string): string => {
+  const filters = getActiveFilters();
+  const y = year || filters.year;
+  const sem = normalizeSemesterLabel(semester || filters.semester);
+  return isDefaultInitialTerm(y, sem)
+    ? STORAGE_KEYS.CBT_ACTIVE_PACKAGES
+    : `${STORAGE_KEYS.CBT_ACTIVE_PACKAGES}__${makeTermSegment(y, sem)}`;
+};
+
+export const getStoredCBTActivePackages = (
+  year?: string,
+  semester?: string
+): Record<string, boolean> => {
+  const filters = getActiveFilters();
+  const y = year || filters.year;
+  const sem = normalizeSemesterLabel(semester || filters.semester);
+  const key = getCBTActivePackagesStorageKey(y, sem);
+  const data = isDefaultInitialTerm(y, sem)
+    ? getMigratedLocalStorageItem(key)
+    : localStorage.getItem(key);
   if (!data) return {};
   try {
     const parsed = JSON.parse(data);
@@ -926,16 +1116,39 @@ export const getStoredCBTActivePackages = (): Record<string, boolean> => {
   }
 };
 
-export const saveStoredCBTActivePackages = (activeMap: Record<string, boolean>) => {
-  safeSetLocalStorage(STORAGE_KEYS.CBT_ACTIVE_PACKAGES, JSON.stringify(activeMap));
+export const saveStoredCBTActivePackages = (
+  activeMap: Record<string, boolean>,
+  year?: string,
+  semester?: string
+) => {
+  const key = getCBTActivePackagesStorageKey(year, semester);
+  safeSetLocalStorage(key, JSON.stringify(activeMap));
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new Event('sekolahku-cbt-exams-updated'));
   }
-  notifyStorageMutation(STORAGE_KEYS.CBT_ACTIVE_PACKAGES);
+  notifyStorageMutation(key);
 };
 
-export const getStoredCBTDurations = (): Record<string, number> => {
-  const data = getMigratedLocalStorageItem(STORAGE_KEYS.CBT_DURATIONS);
+const getCBTDurationsStorageKey = (year?: string, semester?: string): string => {
+  const filters = getActiveFilters();
+  const y = year || filters.year;
+  const sem = normalizeSemesterLabel(semester || filters.semester);
+  return isDefaultInitialTerm(y, sem)
+    ? STORAGE_KEYS.CBT_DURATIONS
+    : `${STORAGE_KEYS.CBT_DURATIONS}__${makeTermSegment(y, sem)}`;
+};
+
+export const getStoredCBTDurations = (
+  year?: string,
+  semester?: string
+): Record<string, number> => {
+  const filters = getActiveFilters();
+  const y = year || filters.year;
+  const sem = normalizeSemesterLabel(semester || filters.semester);
+  const key = getCBTDurationsStorageKey(y, sem);
+  const data = isDefaultInitialTerm(y, sem)
+    ? getMigratedLocalStorageItem(key)
+    : localStorage.getItem(key);
   if (!data) return {};
   try {
     const parsed = JSON.parse(data);
@@ -945,13 +1158,18 @@ export const getStoredCBTDurations = (): Record<string, number> => {
   }
 };
 
-export const saveStoredCBTDurations = (durations: Record<string, number>) => {
-  safeSetLocalStorage(STORAGE_KEYS.CBT_DURATIONS, JSON.stringify(durations));
+export const saveStoredCBTDurations = (
+  durations: Record<string, number>,
+  year?: string,
+  semester?: string
+) => {
+  const key = getCBTDurationsStorageKey(year, semester);
+  safeSetLocalStorage(key, JSON.stringify(durations));
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new Event('sekolahku-cbt-durations-updated'));
     window.dispatchEvent(new Event('sekolahku-cbt-exams-updated'));
   }
-  notifyStorageMutation(STORAGE_KEYS.CBT_DURATIONS);
+  notifyStorageMutation(key);
 };
 
 export const getCBTDurationKey = (paket: string, mapel?: string | null): string => {
@@ -1528,12 +1746,27 @@ export const saveStoredCBTResults = (results: CBTExamResult[]) => {
   notifyStorageMutation(STORAGE_KEYS.CBT_RESULTS);
 };
 
-export const getStoredTKACpTp = (): TKACpTp[] => {
-  const data = getMigratedLocalStorageItem(STORAGE_KEYS.TKA_CP_TP);
-  if (!data) return DEFAULT_TKA_CP_TP;
+const getTKACpTpStorageKey = (year?: string, semester?: string): string => {
+  const filters = getActiveFilters();
+  const y = year || filters.year;
+  const sem = normalizeSemesterLabel(semester || filters.semester);
+  return isDefaultInitialTerm(y, sem)
+    ? STORAGE_KEYS.TKA_CP_TP
+    : `${STORAGE_KEYS.TKA_CP_TP}__${makeTermSegment(y, sem)}`;
+};
+
+export const getStoredTKACpTp = (year?: string, semester?: string): TKACpTp[] => {
+  const filters = getActiveFilters();
+  const y = year || filters.year;
+  const sem = normalizeSemesterLabel(semester || filters.semester);
+  const key = getTKACpTpStorageKey(y, sem);
+  const isDefaultTerm = isDefaultInitialTerm(y, sem);
+  const data = isDefaultTerm ? getMigratedLocalStorageItem(key) : localStorage.getItem(key);
+  if (!data) return isDefaultTerm ? DEFAULT_TKA_CP_TP : [];
   try {
     const parsed: TKACpTp[] = JSON.parse(data);
-    if (Array.isArray(parsed) && parsed.length > 0) {
+    if (Array.isArray(parsed)) {
+      if (parsed.length === 0) return isDefaultTerm ? DEFAULT_TKA_CP_TP : [];
       let mutated = false;
       const sanitized = parsed.map((cp) => {
         let kode = cp.kodeCp || '';
@@ -1564,7 +1797,7 @@ export const getStoredTKACpTp = (): TKACpTp[] => {
         (c) => (c.mapel || '').toLowerCase().includes('koding') || (c.kodeCp || '').includes('KKA')
       );
       let result = sanitized;
-      if (!hasKka) {
+      if (isDefaultTerm && !hasKka) {
         const kkaCp = DEFAULT_TKA_CP_TP.find((c) => c.id === 'cp_tka_05');
         if (kkaCp) {
           result = [...sanitized, kkaCp];
@@ -1572,23 +1805,42 @@ export const getStoredTKACpTp = (): TKACpTp[] => {
         }
       }
       if (mutated) {
-        safeSetLocalStorage(STORAGE_KEYS.TKA_CP_TP, JSON.stringify(result));
+        safeSetLocalStorage(key, JSON.stringify(result));
       }
       return result;
     }
-    return DEFAULT_TKA_CP_TP;
+    return isDefaultTerm ? DEFAULT_TKA_CP_TP : [];
   } catch {
-    return DEFAULT_TKA_CP_TP;
+    return isDefaultTerm ? DEFAULT_TKA_CP_TP : [];
   }
 };
 
-export const saveStoredTKACpTp = (cpList: TKACpTp[]) => {
-  safeSetLocalStorage(STORAGE_KEYS.TKA_CP_TP, JSON.stringify(cpList));
-  notifyStorageMutation(STORAGE_KEYS.TKA_CP_TP);
+export const saveStoredTKACpTp = (
+  cpList: TKACpTp[],
+  year?: string,
+  semester?: string
+) => {
+  const filters = getActiveFilters();
+  const y = year || filters.year;
+  const sem = normalizeSemesterLabel(semester || filters.semester);
+  const key = getTKACpTpStorageKey(y, sem);
+  const stamped = (Array.isArray(cpList) ? cpList : []).map((cp) => ({
+    ...cp,
+    tahunPelajaran: cp.tahunPelajaran || y,
+    semester: cp.semester || sem,
+  }));
+  safeSetLocalStorage(key, JSON.stringify(stamped));
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event('sekolahku-tka-cptp-updated'));
+  }
+  notifyStorageMutation(key);
 };
 
 export const getStoredTKAQuestions = (): TKAQuestion[] => {
-  return getHeavyCollection<TKAQuestion[]>(STORAGE_KEYS.TKA_QUESTIONS, DEFAULT_TKA_QUESTIONS, []);
+  const filters = getActiveFilters();
+  const fallback = () =>
+    isDefaultInitialTerm(filters.year, filters.semester) ? DEFAULT_TKA_QUESTIONS : [];
+  return getHeavyCollection<TKAQuestion[]>(STORAGE_KEYS.TKA_QUESTIONS, fallback, []);
 };
 
 export const saveStoredTKAQuestions = (questions: TKAQuestion[]): boolean => {
@@ -1603,8 +1855,26 @@ export const saveStoredTKAQuestions = (questions: TKAQuestion[]): boolean => {
   return ok;
 };
 
-export const getStoredTKADurations = (): Record<string, number> => {
-  const data = getMigratedLocalStorageItem(STORAGE_KEYS.TKA_DURATIONS);
+const getTKADurationsStorageKey = (year?: string, semester?: string): string => {
+  const filters = getActiveFilters();
+  const y = year || filters.year;
+  const sem = normalizeSemesterLabel(semester || filters.semester);
+  return isDefaultInitialTerm(y, sem)
+    ? STORAGE_KEYS.TKA_DURATIONS
+    : `${STORAGE_KEYS.TKA_DURATIONS}__${makeTermSegment(y, sem)}`;
+};
+
+export const getStoredTKADurations = (
+  year?: string,
+  semester?: string
+): Record<string, number> => {
+  const filters = getActiveFilters();
+  const y = year || filters.year;
+  const sem = normalizeSemesterLabel(semester || filters.semester);
+  const key = getTKADurationsStorageKey(y, sem);
+  const data = isDefaultInitialTerm(y, sem)
+    ? getMigratedLocalStorageItem(key)
+    : localStorage.getItem(key);
   if (!data) return {};
   try {
     const parsed = JSON.parse(data);
@@ -1614,12 +1884,17 @@ export const getStoredTKADurations = (): Record<string, number> => {
   }
 };
 
-export const saveStoredTKADurations = (durations: Record<string, number>) => {
-  safeSetLocalStorage(STORAGE_KEYS.TKA_DURATIONS, JSON.stringify(durations));
+export const saveStoredTKADurations = (
+  durations: Record<string, number>,
+  year?: string,
+  semester?: string
+) => {
+  const key = getTKADurationsStorageKey(year, semester);
+  safeSetLocalStorage(key, JSON.stringify(durations));
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new Event('sekolahku-tka-durations-updated'));
   }
-  notifyStorageMutation(STORAGE_KEYS.TKA_DURATIONS);
+  notifyStorageMutation(key);
 };
 
 export const getTKADurationKey = (jenisTka: string, mapel?: string | null): string => {
@@ -1648,8 +1923,26 @@ export const getTKADurationMinutes = (
   return 60;
 };
 
-export const getStoredTKAActivePackages = (): Record<string, boolean> => {
-  const data = getMigratedLocalStorageItem(STORAGE_KEYS.TKA_ACTIVE_PACKAGES);
+const getTKAActivePackagesStorageKey = (year?: string, semester?: string): string => {
+  const filters = getActiveFilters();
+  const y = year || filters.year;
+  const sem = normalizeSemesterLabel(semester || filters.semester);
+  return isDefaultInitialTerm(y, sem)
+    ? STORAGE_KEYS.TKA_ACTIVE_PACKAGES
+    : `${STORAGE_KEYS.TKA_ACTIVE_PACKAGES}__${makeTermSegment(y, sem)}`;
+};
+
+export const getStoredTKAActivePackages = (
+  year?: string,
+  semester?: string
+): Record<string, boolean> => {
+  const filters = getActiveFilters();
+  const y = year || filters.year;
+  const sem = normalizeSemesterLabel(semester || filters.semester);
+  const key = getTKAActivePackagesStorageKey(y, sem);
+  const data = isDefaultInitialTerm(y, sem)
+    ? getMigratedLocalStorageItem(key)
+    : localStorage.getItem(key);
   if (!data) return {};
   try {
     const parsed = JSON.parse(data);
@@ -1659,12 +1952,17 @@ export const getStoredTKAActivePackages = (): Record<string, boolean> => {
   }
 };
 
-export const saveStoredTKAActivePackages = (activeMap: Record<string, boolean>) => {
-  safeSetLocalStorage(STORAGE_KEYS.TKA_ACTIVE_PACKAGES, JSON.stringify(activeMap));
+export const saveStoredTKAActivePackages = (
+  activeMap: Record<string, boolean>,
+  year?: string,
+  semester?: string
+) => {
+  const key = getTKAActivePackagesStorageKey(year, semester);
+  safeSetLocalStorage(key, JSON.stringify(activeMap));
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new Event('sekolahku-tka-active-updated'));
   }
-  notifyStorageMutation(STORAGE_KEYS.TKA_ACTIVE_PACKAGES);
+  notifyStorageMutation(key);
 };
 
 export const isTKAPackageActive = (

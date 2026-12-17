@@ -2,13 +2,15 @@ import * as XLSX from 'xlsx';
 import { Subject } from '../types';
 import {
   CLASSES_LIST,
+  getActiveFilters,
   getStoredSubjectsByClass,
   getStoredSubjectsForClass,
   saveStoredSubjectsForClass,
   syncSubjectsByClassPerGrade,
 } from './storage';
-import { getDefaultSubjectsForGrade, getGradeNumberFromClass } from '../data/classCurriculumData';
+import { getBlankSubjectsForGrade, getDefaultSubjectsForGrade, getGradeNumberFromClass } from '../data/classCurriculumData';
 import { saveBatchCpTpRegulerToCloud } from './cpTpRegulerFirestore';
+import { isDefaultInitialTerm, normalizeSemesterLabel } from './semesterUtils';
 import {
   deduplicateAndNormalizeSubjectList,
   findCanonicalSubjectMeta,
@@ -65,9 +67,13 @@ function getRowField(
  */
 export function downloadCpTpTemplateXlsx(
   specificGrade?: number,
-  activeYear = '2026/2027'
+  activeYear?: string,
+  activeSemester?: string
 ): string {
-  const allByClass = getStoredSubjectsByClass();
+  const filters = getActiveFilters();
+  const targetYear = activeYear || filters.year;
+  const targetSem = normalizeSemesterLabel(activeSemester || filters.semester);
+  const allByClass = getStoredSubjectsByClass(targetYear, targetSem);
   const rows: Array<Record<string, any>> = [];
 
   const gradesToExport = specificGrade ? [specificGrade] : [1, 2, 3, 4, 5, 6];
@@ -77,12 +83,13 @@ export function downloadCpTpTemplateXlsx(
     const candidateClass =
       CLASSES_LIST.find((c) => getGradeNumberFromClass(c) === grade && allByClass[c]) ||
       sampleClass;
-    const subjects: Subject[] = getStoredSubjectsForClass(candidateClass);
+    const subjects: Subject[] = getStoredSubjectsForClass(candidateClass, targetYear, targetSem);
 
     subjects.forEach((sub, sIdx) => {
       const row: Record<string, any> = {
         'No': rows.length + 1,
-        'Tahun_Ajaran': sub.tahun_ajaran || activeYear || '2026/2027',
+        'Tahun_Ajaran': sub.tahun_ajaran || targetYear || '2026/2027',
+        'Semester': sub.semester || targetSem,
         'Jenjang_Kelas': `Kelas ${grade}`,
         'Kode_Mapel': sub.code || `MAPEL-${grade}-${sIdx + 1}`,
         'Nama_Mata_Pelajaran': sub.name,
@@ -151,8 +158,13 @@ export function downloadCpTpTemplateXlsx(
 export async function parseAndApplyCpTpExcel(
   file: File,
   currentNpsn?: string,
-  activeYear = '2026/2027'
+  activeYear?: string,
+  activeSemester?: string
 ): Promise<CpTpImportResult> {
+  const filters = getActiveFilters();
+  const targetYear = activeYear || filters.year || '2026/2027';
+  const targetSem = normalizeSemesterLabel(activeSemester || filters.semester);
+
   const buf = await file.arrayBuffer();
   const wb = XLSX.read(buf, { type: 'array' });
   const sheetName = wb.SheetNames[0];
@@ -166,7 +178,7 @@ export async function parseAndApplyCpTpExcel(
     throw new Error('Tidak ada baris data yang ditemukan pada file Excel.');
   }
 
-  const allByClass = getStoredSubjectsByClass();
+  const allByClass = getStoredSubjectsByClass(targetYear, targetSem);
   const affectedGradesSet = new Set<number>();
   let importedSubjectsCount = 0;
   let importedTpCount = 0;
@@ -189,7 +201,7 @@ export async function parseAndApplyCpTpExcel(
       ['tahun_ajaran', 'tahun_pelajaran', 'thn_ajaran', 'tahun', 'ta'],
       [/tahun.*ajaran|tahun.*pelajaran/]
     );
-    const tahunAjaran = rawTahun || activeYear || '2026/2027';
+    const tahunAjaran = rawTahun || targetYear;
 
     const kelasStr = getRowField(
       row,
@@ -213,7 +225,7 @@ export async function parseAndApplyCpTpExcel(
     );
 
     const sampleClass = `Kelas ${gradeNum}A`;
-    const activeGradeSubjects = getStoredSubjectsForClass(sampleClass);
+    const activeGradeSubjects = getStoredSubjectsForClass(sampleClass, targetYear, targetSem);
 
     let resolvedName = '';
     if (rawNamaMapel) {
@@ -296,7 +308,9 @@ export async function parseAndApplyCpTpExcel(
   Object.entries(groupedByGrade).forEach(([gradeStr, importedList]) => {
     const grade = parseInt(gradeStr, 10);
     const sampleClass = `Kelas ${grade}A`;
-    const defaultList = getDefaultSubjectsForGrade(grade, sampleClass);
+    const defaultList = isDefaultInitialTerm(targetYear, targetSem)
+      ? getDefaultSubjectsForGrade(grade, sampleClass)
+      : getBlankSubjectsForGrade(grade, sampleClass, targetYear, targetSem);
     const rawExisting: Subject[] =
       Array.isArray(allByClass[sampleClass]) && allByClass[sampleClass].length > 0
         ? allByClass[sampleClass]
@@ -316,7 +330,8 @@ export async function parseAndApplyCpTpExcel(
         const canonicalName = normalizeSubjectName(imp.name, imp.code, mergedList);
         mergedList[existingIdx] = {
           ...prev,
-          tahun_ajaran: imp.tahun_ajaran || prev.tahun_ajaran || activeYear,
+          tahun_ajaran: targetYear,
+          semester: targetSem,
           name: canonicalName || prev.name,
           // Kode_Mapel hanya metadata kode, tidak mengubah nama mapel
           code: imp.code || prev.code,
@@ -341,20 +356,23 @@ export async function parseAndApplyCpTpExcel(
           kelas: sampleClass,
           description: imp.description,
           tujuanPembelajaran: imp.tujuanPembelajaran,
-          tahun_ajaran: imp.tahun_ajaran || activeYear,
+          tahun_ajaran: targetYear,
+          semester: targetSem,
         });
       }
     });
 
     const finalCleanList = deduplicateAndNormalizeSubjectList(mergedList, grade, defaultList);
-    saveStoredSubjectsForClass(sampleClass, finalCleanList);
+    saveStoredSubjectsForClass(sampleClass, finalCleanList, targetYear, targetSem);
   });
 
   const affectedGrades = Array.from(affectedGradesSet).sort((a, b) => a - b);
-  const syncedByClass = syncSubjectsByClassPerGrade();
+  const syncedByClass = syncSubjectsByClassPerGrade(undefined, targetYear, targetSem);
   await saveBatchCpTpRegulerToCloud({
     subjectsByClass: syncedByClass,
     affectedGrades,
+    year: targetYear,
+    semester: targetSem,
     updatedBy: 'Impor Excel CP & TP',
     npsn: currentNpsn,
   });

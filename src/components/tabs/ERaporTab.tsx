@@ -30,6 +30,7 @@ import {
 } from '../../types';
 import {
   CLASSES_LIST,
+  getStoredEkskulListForTerm,
   getStoredKaldik,
   getStoredReportNotesForTerm,
   getStoredSubjectsForClass,
@@ -48,7 +49,7 @@ import {
   resolveKepalaSekolah,
   resolveWaliKelas,
 } from '../../utils/teacherSync';
-import { isDateInSemester, isSemesterOneLabel } from '../../utils/semesterUtils';
+import { isDateInSemester, isSemesterOneLabel, makeTermSegment } from '../../utils/semesterUtils';
 import {
   getEffectiveSubjectGrade,
   loadAllFinalGradesForClassFromCloud,
@@ -100,12 +101,15 @@ import {
 } from '../../utils/raporExportHelpers';
 import { RaporPaperSheet } from '../RaporPaperSheet';
 import {
+  RAPOR_TEMPLATE_UPDATED_EVENT,
   RAPOR_WATERMARK_CHANGED_EVENT,
   RaporWatermarkMode,
   compressWatermarkImageFile,
   getStoredCustomRaporWatermarkUrl,
+  getStoredRaporTemplateSettings,
   getStoredRaporWatermarkMode,
   resolveEffectiveWatermarkUrl,
+  saveStoredRaporTemplateSettings,
   setStoredCustomRaporWatermarkUrl,
   setStoredRaporWatermarkMode,
 } from '../../utils/raporWatermark';
@@ -177,14 +181,23 @@ export const ERaporTab: React.FC<Props> = ({
     [students, selectedClass]
   );
 
+  const activeTermSeg = useMemo(
+    () => makeTermSegment(activeYear, selectedSemester),
+    [activeYear, selectedSemester]
+  );
+
   const [submenu, setSubmenu] = useState<'nilai' | 'depan' | 'sertifikat'>('nilai');
-  const [printMode, setPrintMode] = useState<MerdekaPrintMode>('keduanya');
+  const [printMode, setPrintMode] = useState<MerdekaPrintMode>(() =>
+    getStoredRaporTemplateSettings(makeTermSegment(activeYear, activeSemester)).printMode
+  );
   const [selectedStudentId, setSelectedStudentId] = useState<string>(() => {
     if (isWali && activeUser?.studentData?.id) return activeUser.studentData.id;
     return filteredStudents[0]?.id || '';
   });
   const [printScope, setPrintScope] = useState<'single' | 'rombel'>('single');
-  const [paperSize, setPaperSize] = useState<'A4' | 'F4'>('A4');
+  const [paperSize, setPaperSize] = useState<'A4' | 'F4'>(() =>
+    getStoredRaporTemplateSettings(makeTermSegment(activeYear, activeSemester)).paperSize
+  );
   const [watermarkMode, setWatermarkMode] = useState<RaporWatermarkMode>(() =>
     getStoredRaporWatermarkMode()
   );
@@ -192,12 +205,14 @@ export const ERaporTab: React.FC<Props> = ({
     getStoredCustomRaporWatermarkUrl()
   );
   const watermarkInputRef = useRef<HTMLInputElement>(null);
-  const [withKop, setWithKop] = useState(false);
+  const [withKop, setWithKop] = useState<boolean>(() =>
+    getStoredRaporTemplateSettings(makeTermSegment(activeYear, activeSemester)).withKop
+  );
   const [showSimulator, setShowSimulator] = useState(false);
   const [finalGradeSyncTick, setFinalGradeSyncTick] = useState(0);
   const [inklusiItems, setInklusiItems] = useState<InklusiCpTpItem[]>([]);
   const [inclusionKktpMap, setInclusionKktpMap] = useState<InclusionKktpMap>(() =>
-    getStoredInclusionKktpMap()
+    getStoredInclusionKktpMap(activeYear, selectedSemester)
   );
   const [kokurikulerConfig, setKokurikulerConfig] = useState<KokurikulerTermConfig>(() =>
     getStoredKokurikulerConfig(activeYear, selectedSemester, selectedClass)
@@ -210,14 +225,30 @@ export const ERaporTab: React.FC<Props> = ({
   const [failedCoverPhotoIds, setFailedCoverPhotoIds] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
-    const syncInklusiKktp = () => setInclusionKktpMap(getStoredInclusionKktpMap());
+    setInclusionKktpMap(getStoredInclusionKktpMap(activeYear, selectedSemester));
+    const syncInklusiKktp = () =>
+      setInclusionKktpMap(getStoredInclusionKktpMap(activeYear, selectedSemester));
     window.addEventListener(KKTP_INKLUSI_UPDATED_EVENT, syncInklusiKktp);
     window.addEventListener('storage', syncInklusiKktp);
     return () => {
       window.removeEventListener(KKTP_INKLUSI_UPDATED_EVENT, syncInklusiKktp);
       window.removeEventListener('storage', syncInklusiKktp);
     };
-  }, []);
+  }, [activeYear, selectedSemester]);
+
+  useEffect(() => {
+    const syncTemplateState = () => {
+      const tpl = getStoredRaporTemplateSettings(activeTermSeg);
+      setPaperSize(tpl.paperSize);
+      setWithKop(tpl.withKop);
+      setPrintMode(tpl.printMode);
+    };
+    syncTemplateState();
+    window.addEventListener(RAPOR_TEMPLATE_UPDATED_EVENT, syncTemplateState);
+    return () => {
+      window.removeEventListener(RAPOR_TEMPLATE_UPDATED_EVENT, syncTemplateState);
+    };
+  }, [activeTermSeg]);
 
   useEffect(() => {
     const syncWatermarkState = () => {
@@ -373,11 +404,17 @@ export const ERaporTab: React.FC<Props> = ({
       .catch(() => {});
 
     const unsubAkademikMeta = subscribeToAkademikMetaBundle(profile.npsn, () => bump());
-    const unsubCpTpReguler = subscribeToCpTpRegulerCollection(profile.npsn, () => bump());
+    const unsubCpTpReguler = subscribeToCpTpRegulerCollection(
+      profile.npsn,
+      () => bump(),
+      activeYear,
+      selectedSemester
+    );
 
     const handleSyncEvent = () => bump();
     window.addEventListener('sekolahku-cloud-sync-updated', handleSyncEvent);
     window.addEventListener('sekolahku-akademik-meta-updated', handleSyncEvent);
+    window.addEventListener('sekolahku-ekskul-list-updated', handleSyncEvent);
 
     return () => {
       active = false;
@@ -388,6 +425,7 @@ export const ERaporTab: React.FC<Props> = ({
       unsubCpTpReguler();
       window.removeEventListener('sekolahku-cloud-sync-updated', handleSyncEvent);
       window.removeEventListener('sekolahku-akademik-meta-updated', handleSyncEvent);
+      window.removeEventListener('sekolahku-ekskul-list-updated', handleSyncEvent);
     };
   }, [activeYear, selectedSemester, selectedClass, profile.npsn]);
 
@@ -437,8 +475,8 @@ export const ERaporTab: React.FC<Props> = ({
   }, [selectedClass, filteredStudents, selectedStudentId, isWali, activeUser]);
 
   const effectiveSubjects = useMemo(
-    () => getStoredSubjectsForClass(selectedClass),
-    [selectedClass, subjects, finalGradeSyncTick]
+    () => getStoredSubjectsForClass(selectedClass, activeYear, selectedSemester),
+    [selectedClass, subjects, finalGradeSyncTick, activeYear, selectedSemester]
   );
 
   // Load data Penilaian Sumatif per TP dari Firestore / cache lokal untuk seluruh mapel kelas terpilih
@@ -690,10 +728,7 @@ export const ERaporTab: React.FC<Props> = ({
   const getStudentEkskulsFor = (targetStudent?: Student) => {
     if (!targetStudent) return [];
     try {
-      const ekskulListRaw = localStorage.getItem('sekolahku_ekskul_list');
-      const ekskulList: Array<{ id: string; nama: string; anggotaIds?: string[] }> = ekskulListRaw
-        ? JSON.parse(ekskulListRaw)
-        : [];
+      const ekskulList = getStoredEkskulListForTerm(activeYear, selectedSemester);
       const store = getStoredPenilaianEkskul(activeYear, selectedSemester);
       const results: Array<{ nama: string; predikat: string; keterangan: string }> = [];
 
@@ -1177,7 +1212,11 @@ export const ERaporTab: React.FC<Props> = ({
 
             <select
               value={paperSize}
-              onChange={(e) => setPaperSize(e.target.value as 'A4' | 'F4')}
+              onChange={(e) => {
+                const nextSize = e.target.value as 'A4' | 'F4';
+                setPaperSize(nextSize);
+                saveStoredRaporTemplateSettings({ paperSize: nextSize }, activeTermSeg);
+              }}
               className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-extrabold bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100"
             >
               <option value="A4">Kertas: A4 (210×297 mm)</option>
@@ -1260,7 +1299,11 @@ export const ERaporTab: React.FC<Props> = ({
                 <input
                   type="checkbox"
                   checked={withKop}
-                  onChange={(e) => setWithKop(e.target.checked)}
+                  onChange={(e) => {
+                    const nextKop = e.target.checked;
+                    setWithKop(nextKop);
+                    saveStoredRaporTemplateSettings({ withKop: nextKop }, activeTermSeg);
+                  }}
                   className="w-4 h-4 text-emerald-600 rounded"
                 />
                 Kop Resmi
@@ -1377,7 +1420,10 @@ export const ERaporTab: React.FC<Props> = ({
                     role="radio"
                     aria-checked={isSelected}
                     title={opt.desc}
-                    onClick={() => setPrintMode(opt.id)}
+                    onClick={() => {
+                      setPrintMode(opt.id);
+                      saveStoredRaporTemplateSettings({ printMode: opt.id }, activeTermSeg);
+                    }}
                     className={`px-3.5 py-2 rounded-xl text-xs font-display font-black border transition cursor-pointer ${
                       isSelected
                         ? 'bg-slate-900 text-white border-slate-900 shadow-sm'

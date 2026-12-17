@@ -29,7 +29,12 @@ import {
   buildSumatifTpDocId,
 } from './sumatifTpFirestore';
 import { getEffectiveSubjectGrade, getFinalGradeDocId, getStoredFinalGradesMap } from './finalGradeFirestore';
-import { getAssessmentCount, getStoredAssessments, getStoredReportNotesForTerm } from './storage';
+import {
+  getAssessmentCount,
+  getStoredAssessments,
+  getStoredEkskulListForTerm,
+  getStoredReportNotesForTerm,
+} from './storage';
 import { getStoredPenilaianEkskul } from '../components/tabs/PenilaianEkskulTab';
 import { getStoredManualAttendanceForTerm } from '../components/tabs/InputKetidakhadiranManualTab';
 import { getCatatanWaliOtomatisByRank } from '../components/tabs/CatatanWaliTab';
@@ -919,10 +924,7 @@ export function buildMerdekaRaporModel(params: {
   // Ekstrakurikuler
   const ekskulList: Array<{ nama: string; predikat: string; keterangan: string }> = [];
   try {
-    const ekskulListRaw = localStorage.getItem('sekolahku_ekskul_list');
-    const masterEkskul: Array<{ id: string; nama: string; anggotaIds?: string[] }> = ekskulListRaw
-      ? JSON.parse(ekskulListRaw)
-      : [];
+    const masterEkskul = getStoredEkskulListForTerm(activeYear, activeSemester);
     const store = getStoredPenilaianEkskul(activeYear, activeSemester);
     masterEkskul.forEach((ek) => {
       const ratings = store[ek.id] || [];

@@ -48,14 +48,22 @@ import {
   writeImmutableLocalJson,
 } from '../../utils/immutableStorage';
 import {
+  StoredEkskulEntry,
   saveStoredSubjects,
   getStoredTeachers,
   getStoredSubjectsForClass,
   saveStoredSubjectsForClass,
+  getStoredEkskulListForTerm,
+  saveStoredEkskulListForTerm,
   getSiblingClassesForGrade,
   notifyStorageMutation,
   CLASSES_LIST,
 } from '../../utils/storage';
+import {
+  isDefaultInitialTerm,
+  isSemesterOneLabel,
+  makeTermSegment,
+} from '../../utils/semesterUtils';
 import {
   SENI_BUDAYA_BRANCHES,
   SeniBudayaBranch,
@@ -161,12 +169,15 @@ export const KurikulumTabs: React.FC<Props> = ({
   const [cpTpMode, setCpTpMode] = useState<'reguler' | 'inklusi'>('reguler');
   const [kktpMode, setKktpMode] = useState<'reguler' | 'inklusi'>('reguler');
   const [inklusiKktpMap, setInklusiKktpMap] = useState<InclusionKktpMap>(() =>
-    getStoredInclusionKktpMap()
+    getStoredInclusionKktpMap(activeYear, activeSemester)
   );
   const [inklusiItems, setInklusiItems] = useState<InklusiCpTpItem[]>([]);
   const [inklusiSearch, setInklusiSearch] = useState('');
   const [inklusiJenisFilter, setInklusiJenisFilter] = useState('ALL');
   const [inklusiTahunFilter, setInklusiTahunFilter] = useState<string>(activeYear || '2026/2027');
+  const [inklusiSemesterFilter, setInklusiSemesterFilter] = useState<string>(
+    activeSemester || 'Semester 1'
+  );
   const [isImportingInklusi, setIsImportingInklusi] = useState(false);
   const [inkFormJenis, setInkFormJenis] = useState<string>(KEBUTUHAN_KHUSUS_OPTIONS[4]);
   const [inkFormMapel, setInkFormMapel] = useState<string>('Bahasa Indonesia');
@@ -191,17 +202,23 @@ export const KurikulumTabs: React.FC<Props> = ({
       setInklusiTahunFilter(activeYear);
       setInkFormTahunAjaran(activeYear);
     }
-  }, [activeYear]);
+    if (activeSemester) {
+      setInklusiSemesterFilter(activeSemester);
+      setInkFormSemester(activeSemester);
+    }
+  }, [activeYear, activeSemester]);
 
   useEffect(() => {
-    const syncInklusiKktp = () => setInklusiKktpMap(getStoredInclusionKktpMap());
+    setInklusiKktpMap(getStoredInclusionKktpMap(activeYear, activeSemester));
+    const syncInklusiKktp = () =>
+      setInklusiKktpMap(getStoredInclusionKktpMap(activeYear, activeSemester));
     window.addEventListener(KKTP_INKLUSI_UPDATED_EVENT, syncInklusiKktp);
     window.addEventListener('storage', syncInklusiKktp);
     return () => {
       window.removeEventListener(KKTP_INKLUSI_UPDATED_EVENT, syncInklusiKktp);
       window.removeEventListener('storage', syncInklusiKktp);
     };
-  }, []);
+  }, [activeYear, activeSemester]);
 
   // Scoped Firestore listener HANYA saat sub-tab Inklusi dibuka
   useEffect(() => {
@@ -221,8 +238,8 @@ export const KurikulumTabs: React.FC<Props> = ({
   }, [activeClass]);
 
   const currentClassSubjects = useMemo(() => {
-    return getStoredSubjectsForClass(selectedClass);
-  }, [selectedClass, subjects]);
+    return getStoredSubjectsForClass(selectedClass, activeYear, activeSemester);
+  }, [selectedClass, subjects, activeYear, activeSemester]);
 
   const [selectedSubjectId, setSelectedSubjectId] = useState<string>(currentClassSubjects[0]?.id || '');
 
@@ -265,34 +282,10 @@ export const KurikulumTabs: React.FC<Props> = ({
   const [isImportCpTpModalOpen, setIsImportCpTpModalOpen] = useState(false);
   const [isProcessingCpTpImport, setIsProcessingCpTpImport] = useState(false);
 
-  // Ekstrakurikuler list with persistence & member support
-  const [ekskulList, setEkskulList] = useState<
-    Array<{
-      id?: string;
-      nama: string;
-      pembina: string;
-      hari: string;
-      waktu: string;
-      anggotaIds?: string[];
-    }>
-  >(() => {
-    const saved = localStorage.getItem('sekolahku_ekskul_list');
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      } catch (e) {
-        console.error(e);
-      }
-    }
-    return [
-      { id: 'ek_1', nama: 'Pramuka Siaga / Penggalang', pembina: 'Budi Santoso, M.Pd.', hari: 'Jumat', waktu: '13.00 - 15.00 WIB', anggotaIds: [] },
-      { id: 'ek_2', nama: 'Seni Tari Tradisional Betawi', pembina: 'Hj. Siti Aminah, S.Pd.', hari: 'Sabtu', waktu: '08.00 - 10.00 WIB', anggotaIds: [] },
-      { id: 'ek_3', nama: 'Dokter Kecil / PMR SD', pembina: 'Dewi Lestari, S.Pd.', hari: 'Sabtu', waktu: '10.00 - 11.30 WIB', anggotaIds: [] },
-      { id: 'ek_4', nama: 'Futsal & Olahraga Atletik', pembina: 'Budi Santoso, M.Pd.', hari: 'Selasa', waktu: '15.00 - 17.00 WIB', anggotaIds: [] },
-      { id: 'ek_5', nama: 'Seni Musik & Marawis', pembina: 'Ahmad Fauzi, S.Pd.I', hari: 'Kamis', waktu: '14.00 - 15.30 WIB', anggotaIds: [] },
-    ];
-  });
+  // Ekstrakurikuler list with term-scoped persistence & member support
+  const [ekskulList, setEkskulList] = useState<StoredEkskulEntry[]>(() =>
+    getStoredEkskulListForTerm(activeYear, activeSemester)
+  );
   const [newEkskulNama, setNewEkskulNama] = useState('');
   const [newEkskulPembina, setNewEkskulPembina] = useState('');
   const [newEkskulHari, setNewEkskulHari] = useState('Jumat');
@@ -355,26 +348,21 @@ export const KurikulumTabs: React.FC<Props> = ({
     initialKokuConfig.studentNotes || {}
   );
 
-  // Sinkronisasi daftar ekstrakurikuler dari perubahan cloud realtime
+  // Sinkronisasi daftar ekstrakurikuler sesuai tahun ajaran & semester aktif
   useEffect(() => {
+    setEkskulList(getStoredEkskulListForTerm(activeYear, activeSemester));
     const syncEkskul = () => {
-      try {
-        const saved = localStorage.getItem('sekolahku_ekskul_list');
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            setEkskulList(parsed);
-          }
-        }
-      } catch {}
+      setEkskulList(getStoredEkskulListForTerm(activeYear, activeSemester));
     };
+    window.addEventListener('sekolahku-ekskul-list-updated', syncEkskul);
     window.addEventListener('sekolahku-akademik-meta-updated', syncEkskul);
     window.addEventListener('sekolahku-cloud-sync-updated', syncEkskul);
     return () => {
+      window.removeEventListener('sekolahku-ekskul-list-updated', syncEkskul);
       window.removeEventListener('sekolahku-akademik-meta-updated', syncEkskul);
       window.removeEventListener('sekolahku-cloud-sync-updated', syncEkskul);
     };
-  }, []);
+  }, [activeYear, activeSemester]);
 
   // Muat & berlangganan realtime dari Firestore saat membuka tab kokurikuler / berganti semester atau rombel
   useEffect(() => {
@@ -558,13 +546,12 @@ export const KurikulumTabs: React.FC<Props> = ({
     };
     const updated = [...ekskulList, newItem];
     setEkskulList(updated);
-    localStorage.setItem('sekolahku_ekskul_list', JSON.stringify(updated));
-    notifyStorageMutation('sekolahku_ekskul_list');
+    saveStoredEkskulListForTerm(updated, activeYear, activeSemester);
     try {
-      await saveEkskulListToCloud(updated, profile?.npsn);
+      await saveEkskulListToCloud(updated, profile?.npsn, activeYear, activeSemester);
       setNewEkskulNama('');
       setNewEkskulPembina('');
-      showToast(`Ekstrakurikuler ${newItem.nama} berhasil ditambahkan & disimpan ke Firestore!`, 'success');
+      showToast(`Ekstrakurikuler ${newItem.nama} berhasil ditambahkan & disimpan ke Firestore (${activeSemester} • ${activeYear})!`, 'success');
     } catch (err) {
       showToast(`Gagal menyimpan ekstrakurikuler ke Firestore: ${formatFirebaseTechnicalError(err).display}`, 'error');
     }
@@ -572,13 +559,12 @@ export const KurikulumTabs: React.FC<Props> = ({
 
   const handleDeleteEkskul = async (index: number, nama: string) => {
     if (isReadOnly) return;
-    if (confirm(`Apakah Anda yakin ingin menghapus ekstrakurikuler "${nama}"?`)) {
+    if (confirm(`Apakah Anda yakin ingin menghapus ekstrakurikuler "${nama}" pada ${activeSemester} (${activeYear})?`)) {
       const updated = ekskulList.filter((_, i) => i !== index);
       setEkskulList(updated);
-      localStorage.setItem('sekolahku_ekskul_list', JSON.stringify(updated));
-      notifyStorageMutation('sekolahku_ekskul_list');
+      saveStoredEkskulListForTerm(updated, activeYear, activeSemester);
       try {
-        await saveEkskulListToCloud(updated, profile?.npsn);
+        await saveEkskulListToCloud(updated, profile?.npsn, activeYear, activeSemester);
         showToast(`Ekstrakurikuler ${nama} berhasil dihapus dari Firestore!`, 'success');
       } catch (err) {
         showToast(`Gagal menghapus ekstrakurikuler di Firestore: ${formatFirebaseTechnicalError(err).display}`, 'error');
@@ -599,10 +585,9 @@ export const KurikulumTabs: React.FC<Props> = ({
       return ek;
     });
     setEkskulList(updated);
-    localStorage.setItem('sekolahku_ekskul_list', JSON.stringify(updated));
-    notifyStorageMutation('sekolahku_ekskul_list');
+    saveStoredEkskulListForTerm(updated, activeYear, activeSemester);
     try {
-      await saveEkskulListToCloud(updated, profile?.npsn);
+      await saveEkskulListToCloud(updated, profile?.npsn, activeYear, activeSemester);
     } catch (err) {
       showToast(`Gagal menyimpan anggota ekstrakurikuler ke Firestore: ${formatFirebaseTechnicalError(err).display}`, 'error');
     }
@@ -623,10 +608,9 @@ export const KurikulumTabs: React.FC<Props> = ({
       return ek;
     });
     setEkskulList(updated);
-    localStorage.setItem('sekolahku_ekskul_list', JSON.stringify(updated));
-    notifyStorageMutation('sekolahku_ekskul_list');
+    saveStoredEkskulListForTerm(updated, activeYear, activeSemester);
     try {
-      await saveEkskulListToCloud(updated, profile?.npsn);
+      await saveEkskulListToCloud(updated, profile?.npsn, activeYear, activeSemester);
       showToast(
         `Seluruh siswa ${classToSelect === 'all' ? 'sekolah' : classToSelect} berhasil ditambahkan ke ekstrakurikuler!`,
         'success'
@@ -650,10 +634,9 @@ export const KurikulumTabs: React.FC<Props> = ({
       return ek;
     });
     setEkskulList(updated);
-    localStorage.setItem('sekolahku_ekskul_list', JSON.stringify(updated));
-    notifyStorageMutation('sekolahku_ekskul_list');
+    saveStoredEkskulListForTerm(updated, activeYear, activeSemester);
     try {
-      await saveEkskulListToCloud(updated, profile?.npsn);
+      await saveEkskulListToCloud(updated, profile?.npsn, activeYear, activeSemester);
       showToast(
         `Daftar siswa ${classToClear === 'all' ? 'sekolah' : classToClear} dihapus dari ekstrakurikuler!`,
         'success'
@@ -682,10 +665,9 @@ export const KurikulumTabs: React.FC<Props> = ({
       return ek;
     });
     setEkskulList(updated);
-    localStorage.setItem('sekolahku_ekskul_list', JSON.stringify(updated));
-    notifyStorageMutation('sekolahku_ekskul_list');
+    saveStoredEkskulListForTerm(updated, activeYear, activeSemester);
     try {
-      await saveEkskulListToCloud(updated, profile?.npsn);
+      await saveEkskulListToCloud(updated, profile?.npsn, activeYear, activeSemester);
       showToast(`Pembina ekstrakurikuler ${editingPembinaEkskul.nama} berhasil diperbarui menjadi "${tempPembinaName.trim()}"!`, 'success');
       setEditingPembinaEkskul(null);
       setTempPembinaName('');
@@ -705,21 +687,24 @@ export const KurikulumTabs: React.FC<Props> = ({
     const savedSubject: Subject = {
       ...targetSub,
       description: cpEditText,
+      semester: activeSemester,
     };
     const updated = currentClassSubjects.map((s) =>
       s.id === selectedSubjectId ? savedSubject : s
     );
-    saveStoredSubjectsForClass(selectedClass, updated);
+    saveStoredSubjectsForClass(selectedClass, updated, activeYear, activeSemester);
     try {
       await saveSingleSubjectCpTpRegulerToCloud({
         className: selectedClass,
         subject: savedSubject,
+        year: activeYear,
+        semester: activeSemester,
         updatedBy: activeUser?.name || 'Guru',
         npsn: profile?.npsn,
       });
       onUpdateSubjects?.(updated, selectedClass);
       setIsEditingCp(false);
-      showToast(`Deskripsi CP untuk ${savedSubject.name} Jenjang Kelas ${gradeNum} (${gradeSiblingsLabel}) berhasil disimpan ke Firestore!`, 'success');
+      showToast(`Deskripsi CP untuk ${savedSubject.name} Jenjang Kelas ${gradeNum} (${gradeSiblingsLabel}) [${activeSemester} • ${activeYear}] berhasil disimpan ke Firestore!`, 'success');
     } catch (err) {
       showToast(`Gagal menyimpan CP ke Firestore: ${formatFirebaseTechnicalError(err).display}`, 'error');
     }
@@ -740,11 +725,12 @@ export const KurikulumTabs: React.FC<Props> = ({
       name: preset.name,
       description: preset.description,
       tujuanPembelajaran: preset.tujuanPembelajaran,
+      semester: activeSemester,
     };
     const updated = currentClassSubjects.map((s) =>
       s.id === selectedSubject.id ? savedSubject : s
     );
-    saveStoredSubjectsForClass(selectedClass, updated);
+    saveStoredSubjectsForClass(selectedClass, updated, activeYear, activeSemester);
     if (isEditingCp) {
       setCpEditText(preset.description);
     }
@@ -752,6 +738,8 @@ export const KurikulumTabs: React.FC<Props> = ({
       await saveSingleSubjectCpTpRegulerToCloud({
         className: selectedClass,
         subject: savedSubject,
+        year: activeYear,
+        semester: activeSemester,
         updatedBy: activeUser?.name || 'Guru',
         npsn: profile?.npsn,
       });
@@ -838,21 +826,24 @@ export const KurikulumTabs: React.FC<Props> = ({
         ...existingSubject,
         code: newCpCode.trim() || existingSubject.code,
         description: newCpDescription.trim(),
+        semester: activeSemester,
       };
       const updated = currentClassSubjects.map((s) =>
         s.id === existingSubject.id ? savedSubject : s
       );
-      saveStoredSubjectsForClass(selectedClass, updated);
+      saveStoredSubjectsForClass(selectedClass, updated, activeYear, activeSemester);
       setSelectedSubjectId(existingSubject.id);
       try {
         await saveSingleSubjectCpTpRegulerToCloud({
           className: selectedClass,
           subject: savedSubject,
+          year: activeYear,
+          semester: activeSemester,
           updatedBy: activeUser?.name || 'Guru',
           npsn: profile?.npsn,
         });
         onUpdateSubjects?.(updated, selectedClass);
-        showToast(`Capaian Pembelajaran (CP) untuk ${existingSubject.name} Jenjang Kelas ${gradeNum} (${gradeSiblingsLabel}) berhasil disimpan ke Firestore!`, 'success');
+        showToast(`Capaian Pembelajaran (CP) untuk ${existingSubject.name} Jenjang Kelas ${gradeNum} (${gradeSiblingsLabel}) [${activeSemester} • ${activeYear}] berhasil disimpan ke Firestore!`, 'success');
       } catch (err) {
         showToast(`Gagal menyimpan CP ke Firestore: ${formatFirebaseTechnicalError(err).display}`, 'error');
         return;
@@ -866,23 +857,26 @@ export const KurikulumTabs: React.FC<Props> = ({
         kategori: 'umum',
         kktp: 75,
         kelas: selectedClass,
+        semester: activeSemester,
         description: newCpDescription.trim(),
         tujuanPembelajaran: [
           `Tujuan Pembelajaran 1 untuk ${normalizedTargetName} Kelas ${gradeNum}`,
         ],
       };
       const updated = [...currentClassSubjects, newSubject];
-      saveStoredSubjectsForClass(selectedClass, updated);
+      saveStoredSubjectsForClass(selectedClass, updated, activeYear, activeSemester);
       setSelectedSubjectId(newSubject.id);
       try {
         await saveSingleSubjectCpTpRegulerToCloud({
           className: selectedClass,
           subject: newSubject,
+          year: activeYear,
+          semester: activeSemester,
           updatedBy: activeUser?.name || 'Guru',
           npsn: profile?.npsn,
         });
         onUpdateSubjects?.(updated, selectedClass);
-        showToast(`Capaian Pembelajaran (CP) baru untuk ${newSubject.name} Jenjang Kelas ${gradeNum} (${gradeSiblingsLabel}) berhasil disimpan ke Firestore!`, 'success');
+        showToast(`Capaian Pembelajaran (CP) baru untuk ${newSubject.name} Jenjang Kelas ${gradeNum} (${gradeSiblingsLabel}) [${activeSemester} • ${activeYear}] berhasil disimpan ke Firestore!`, 'success');
       } catch (err) {
         showToast(`Gagal menyimpan CP baru ke Firestore: ${formatFirebaseTechnicalError(err).display}`, 'error');
         return;
@@ -912,23 +906,26 @@ export const KurikulumTabs: React.FC<Props> = ({
 
     const savedSubject: Subject = {
       ...target,
+      semester: activeSemester,
       tujuanPembelajaran: [...(target.tujuanPembelajaran || []), newTpText.trim()],
     };
     const updated = currentClassSubjects.map((s) =>
       s.id === target.id ? savedSubject : s
     );
-    saveStoredSubjectsForClass(selectedClass, updated);
+    saveStoredSubjectsForClass(selectedClass, updated, activeYear, activeSemester);
     try {
       await saveSingleSubjectCpTpRegulerToCloud({
         className: selectedClass,
         subject: savedSubject,
+        year: activeYear,
+        semester: activeSemester,
         updatedBy: activeUser?.name || 'Guru',
         npsn: profile?.npsn,
       });
       onUpdateSubjects?.(updated, selectedClass);
       setIsAddTpModalOpen(false);
       setNewTpText('');
-      showToast(`Tujuan Pembelajaran (TP) baru untuk ${target.name} Jenjang Kelas ${gradeNum} (${gradeSiblingsLabel}) berhasil disimpan ke Firestore!`, 'success');
+      showToast(`Tujuan Pembelajaran (TP) baru untuk ${target.name} Jenjang Kelas ${gradeNum} (${gradeSiblingsLabel}) [${activeSemester} • ${activeYear}] berhasil disimpan ke Firestore!`, 'success');
     } catch (err) {
       showToast(`Gagal menyimpan TP baru ke Firestore: ${formatFirebaseTechnicalError(err).display}`, 'error');
     }
@@ -944,23 +941,26 @@ export const KurikulumTabs: React.FC<Props> = ({
     nextTpList[idx] = editingTpText.trim();
     const savedSubject: Subject = {
       ...target,
+      semester: activeSemester,
       tujuanPembelajaran: nextTpList,
     };
     const updated = currentClassSubjects.map((s) =>
       s.id === target.id ? savedSubject : s
     );
-    saveStoredSubjectsForClass(selectedClass, updated);
+    saveStoredSubjectsForClass(selectedClass, updated, activeYear, activeSemester);
     try {
       await saveSingleSubjectCpTpRegulerToCloud({
         className: selectedClass,
         subject: savedSubject,
+        year: activeYear,
+        semester: activeSemester,
         updatedBy: activeUser?.name || 'Guru',
         npsn: profile?.npsn,
       });
       onUpdateSubjects?.(updated, selectedClass);
       setEditingTpIndex(null);
       setEditingTpText('');
-      showToast(`Tujuan Pembelajaran (TP ke-${idx + 1}) Jenjang Kelas ${gradeNum} (${gradeSiblingsLabel}) berhasil disimpan ke Firestore!`, 'success');
+      showToast(`Tujuan Pembelajaran (TP ke-${idx + 1}) Jenjang Kelas ${gradeNum} (${gradeSiblingsLabel}) [${activeSemester} • ${activeYear}] berhasil disimpan ke Firestore!`, 'success');
     } catch (err) {
       showToast(`Gagal menyimpan perubahan TP ke Firestore: ${formatFirebaseTechnicalError(err).display}`, 'error');
     }
@@ -968,23 +968,26 @@ export const KurikulumTabs: React.FC<Props> = ({
 
   const handleDeleteTp = async (idx: number) => {
     if (isReadOnly) return;
-    if (confirm(`Hapus Tujuan Pembelajaran (TP ke-${idx + 1}) dari Jenjang Kelas ${gradeNum} (${gradeSiblingsLabel})?`)) {
+    if (confirm(`Hapus Tujuan Pembelajaran (TP ke-${idx + 1}) dari Jenjang Kelas ${gradeNum} (${gradeSiblingsLabel}) [${activeSemester} • ${activeYear}]?`)) {
       const target = selectedSubject;
       if (!target) return;
 
       const nextTpList = (target.tujuanPembelajaran || []).filter((_, i) => i !== idx);
       const savedSubject: Subject = {
         ...target,
+        semester: activeSemester,
         tujuanPembelajaran: nextTpList,
       };
       const updated = currentClassSubjects.map((s) =>
         s.id === target.id ? savedSubject : s
       );
-      saveStoredSubjectsForClass(selectedClass, updated);
+      saveStoredSubjectsForClass(selectedClass, updated, activeYear, activeSemester);
       try {
         await saveSingleSubjectCpTpRegulerToCloud({
           className: selectedClass,
           subject: savedSubject,
+          year: activeYear,
+          semester: activeSemester,
           updatedBy: activeUser?.name || 'Guru',
           npsn: profile?.npsn,
         });
@@ -1026,8 +1029,8 @@ export const KurikulumTabs: React.FC<Props> = ({
     if (!file || isReadOnly) return;
     setIsProcessingCpTpImport(true);
     try {
-      const res = await parseAndApplyCpTpExcel(file, profile?.npsn, activeYear);
-      const updated = getStoredSubjectsForClass(selectedClass);
+      const res = await parseAndApplyCpTpExcel(file, profile?.npsn, activeYear, activeSemester);
+      const updated = getStoredSubjectsForClass(selectedClass, activeYear, activeSemester);
       onUpdateSubjects?.(updated, selectedClass);
       showToast(res.summaryMessage, 'success');
       setIsImportCpTpModalOpen(false);
@@ -1115,26 +1118,37 @@ export const KurikulumTabs: React.FC<Props> = ({
     try {
       let count = 0;
       if (clearingMode === 'reguler') {
-        count = await clearAllCpTpRegulerStorageAndCloud(profile?.npsn);
-        onUpdateSubjects?.(getStoredSubjectsForClass(selectedClass), selectedClass);
-        showToast(`Berhasil mengosongkan seluruh CP & TP Reguler (${count} jenjang).`, 'success');
-      } else if (clearingMode === 'inklusi') {
-        count = await clearAllCpTpInklusiStorageAndCloud(
-          profile?.npsn,
-          inklusiTahunFilter !== 'ALL' ? inklusiTahunFilter : undefined
+        count = await clearAllCpTpRegulerStorageAndCloud(profile?.npsn, activeYear, activeSemester);
+        onUpdateSubjects?.(
+          getStoredSubjectsForClass(selectedClass, activeYear, activeSemester),
+          selectedClass
         );
+        showToast(
+          `Berhasil mengosongkan seluruh CP & TP Reguler untuk ${activeSemester} (${activeYear}) (${count} jenjang).`,
+          'success'
+        );
+      } else if (clearingMode === 'inklusi') {
+        const yrTarget = inklusiTahunFilter !== 'ALL' ? inklusiTahunFilter : undefined;
+        const semTarget = inklusiSemesterFilter !== 'ALL' ? inklusiSemesterFilter : undefined;
+        count = await clearAllCpTpInklusiStorageAndCloud(profile?.npsn, yrTarget, semTarget);
         setInklusiItems(getLocalInklusiCpTpItems());
         showToast(
-          inklusiTahunFilter !== 'ALL'
-            ? `Berhasil mengosongkan CP & TP Inklusi Tahun Ajaran ${inklusiTahunFilter} (${count} butir).`
+          yrTarget
+            ? `Berhasil mengosongkan CP & TP Inklusi Tahun Ajaran ${yrTarget}${semTarget ? ` (${semTarget})` : ''} (${count} butir).`
             : `Berhasil mengosongkan seluruh CP & TP Inklusi (${count} butir).`,
           'success'
         );
       } else if (clearingMode === 'all') {
-        count = await clearAllCpTpGlobalStorageAndCloud(profile?.npsn);
-        setInklusiItems([]);
-        onUpdateSubjects?.(getStoredSubjectsForClass(selectedClass), selectedClass);
-        showToast(`Berhasil mengosongkan seluruh CP & TP Reguler & Inklusi (${count} data).`, 'success');
+        count = await clearAllCpTpGlobalStorageAndCloud(profile?.npsn, activeYear, activeSemester);
+        setInklusiItems(getLocalInklusiCpTpItems());
+        onUpdateSubjects?.(
+          getStoredSubjectsForClass(selectedClass, activeYear, activeSemester),
+          selectedClass
+        );
+        showToast(
+          `Berhasil mengosongkan CP & TP Reguler & Inklusi untuk ${activeSemester} (${activeYear}) (${count} data).`,
+          'success'
+        );
       }
       setClearingMode(null);
       window.dispatchEvent(new Event('sekolahku-cloud-sync-updated'));
@@ -1157,10 +1171,17 @@ export const KurikulumTabs: React.FC<Props> = ({
   const targetYearLabel = inklusiTahunFilter === 'ALL' ? (activeYear || '2026/2027') : inklusiTahunFilter;
 
   const itemsInActiveYearCount = useMemo(() => {
-    return inklusiItems.filter(
-      (it) => String(it.tahun_ajaran || '2026/2027').trim() === targetYearLabel.trim()
-    ).length;
-  }, [inklusiItems, targetYearLabel]);
+    return inklusiItems.filter((it) => {
+      if (String(it.tahun_ajaran || '2026/2027').trim() !== targetYearLabel.trim()) return false;
+      if (inklusiSemesterFilter !== 'ALL') {
+        const rawSem = String(it.semester || '').trim();
+        if (rawSem && !rawSem.toLowerCase().includes('semua')) {
+          return isSemesterOneLabel(rawSem) === isSemesterOneLabel(inklusiSemesterFilter);
+        }
+      }
+      return true;
+    }).length;
+  }, [inklusiItems, targetYearLabel, inklusiSemesterFilter]);
 
   const filteredInklusiItems = useMemo(() => {
     const q = inklusiSearch.trim().toLowerCase();
@@ -1168,6 +1189,14 @@ export const KurikulumTabs: React.FC<Props> = ({
       if (inklusiTahunFilter !== 'ALL') {
         const itemYear = String(item.tahun_ajaran || '2026/2027').trim();
         if (itemYear !== inklusiTahunFilter.trim()) return false;
+      }
+      if (inklusiSemesterFilter !== 'ALL') {
+        const rawSem = String(item.semester || '').trim();
+        if (rawSem && !rawSem.toLowerCase().includes('semua')) {
+          if (isSemesterOneLabel(rawSem) !== isSemesterOneLabel(inklusiSemesterFilter)) return false;
+        } else if (!rawSem && !isSemesterOneLabel(inklusiSemesterFilter)) {
+          return false;
+        }
       }
       if (inklusiJenisFilter !== 'ALL' && item.jenis_inklusi !== inklusiJenisFilter) return false;
       if (!q) return true;
@@ -1180,7 +1209,18 @@ export const KurikulumTabs: React.FC<Props> = ({
         (item.tahun_ajaran || '').includes(q)
       );
     });
-  }, [inklusiItems, inklusiSearch, inklusiJenisFilter, inklusiTahunFilter]);
+  }, [inklusiItems, inklusiSearch, inklusiJenisFilter, inklusiTahunFilter, inklusiSemesterFilter]);
+
+  const isRegulerSubjectsEmptyForTerm = useMemo(() => {
+    return (
+      !isDefaultInitialTerm(activeYear, activeSemester) &&
+      currentClassSubjects.every(
+        (s) =>
+          !(s.description || '').trim() &&
+          (!Array.isArray(s.tujuanPembelajaran) || s.tujuanPembelajaran.length === 0)
+      )
+    );
+  }, [activeYear, activeSemester, currentClassSubjects]);
 
   return (
     <section className="space-y-6">
@@ -1428,7 +1468,7 @@ export const KurikulumTabs: React.FC<Props> = ({
                 />
               </div>
 
-              {/* Selector Tahun Ajaran */}
+              {/* Selector Tahun Ajaran & Semester */}
               <div className="flex items-center gap-1.5">
                 <select
                   value={inklusiTahunFilter}
@@ -1441,6 +1481,15 @@ export const KurikulumTabs: React.FC<Props> = ({
                       Tahun Ajaran {yr} {yr === activeYear ? '(Aktif)' : ''}
                     </option>
                   ))}
+                </select>
+                <select
+                  value={inklusiSemesterFilter}
+                  onChange={(e) => setInklusiSemesterFilter(e.target.value)}
+                  className="px-2.5 py-1.5 rounded-xl border border-slate-300 text-xs font-black bg-white text-indigo-900"
+                >
+                  <option value="Semester 1">Semester 1</option>
+                  <option value="Semester 2">Semester 2</option>
+                  <option value="ALL">Semua Semester</option>
                 </select>
               </div>
 
@@ -1634,7 +1683,7 @@ export const KurikulumTabs: React.FC<Props> = ({
 
                   <button
                     type="button"
-                    onClick={() => downloadCpTpTemplateXlsx(gradeNum)}
+                    onClick={() => downloadCpTpTemplateXlsx(gradeNum, activeYear, activeSemester)}
                     className="bg-white hover:bg-slate-100 text-slate-700 font-display font-bold px-3 py-2 rounded-xl text-xs border border-slate-300 shadow-2xs flex items-center gap-1 cursor-pointer transition"
                     title="Unduh format file Excel untuk menyunting CP & TP"
                   >
@@ -1664,6 +1713,32 @@ export const KurikulumTabs: React.FC<Props> = ({
               )}
             </div>
           </div>
+
+          {isRegulerSubjectsEmptyForTerm && !isReadOnly && (
+            <div className="p-4 rounded-2xl bg-indigo-50 border border-indigo-200 flex flex-wrap items-center justify-between gap-3">
+              <div className="text-xs text-indigo-950">
+                <div className="font-display font-black">
+                  CP &amp; TP Reguler {activeSemester} ({activeYear}) masih kosong
+                </div>
+                <p className="text-[11px] text-indigo-800 mt-0.5">
+                  Setiap semester memiliki data terpisah. Anda dapat mengisi baru atau menyalin CP/TP dari semester sebelumnya.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  window.dispatchEvent(
+                    new CustomEvent('serbu21-open-copy-term-modal', {
+                      detail: { initialModule: 'cp_tp_reguler' },
+                    })
+                  )
+                }
+                className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-display font-black text-xs cursor-pointer shadow-xs transition"
+              >
+                Gunakan / Salin Data Semester
+              </button>
+            </div>
+          )}
 
           {/* CP Detail & Edit Card */}
           <div className="bg-slate-50 p-6 rounded-3xl border border-slate-200 space-y-4">
@@ -1844,7 +1919,7 @@ export const KurikulumTabs: React.FC<Props> = ({
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() => downloadCpTpTemplateXlsx(gradeNum)}
+                    onClick={() => downloadCpTpTemplateXlsx(gradeNum, activeYear, activeSemester)}
                     className="bg-white hover:bg-slate-100 text-slate-700 font-display font-bold px-3 py-2 rounded-xl text-xs border border-slate-300 shadow-2xs flex items-center gap-1 cursor-pointer transition"
                     title="Unduh format file Excel untuk menyunting CP & TP"
                   >
@@ -1874,6 +1949,32 @@ export const KurikulumTabs: React.FC<Props> = ({
               )}
             </div>
           </div>
+
+          {isRegulerSubjectsEmptyForTerm && !isReadOnly && (
+            <div className="p-4 rounded-2xl bg-indigo-50 border border-indigo-200 flex flex-wrap items-center justify-between gap-3">
+              <div className="text-xs text-indigo-950">
+                <div className="font-display font-black">
+                  Daftar TP Reguler {activeSemester} ({activeYear}) belum diisi
+                </div>
+                <p className="text-[11px] text-indigo-800 mt-0.5">
+                  Tambahkan TP baru untuk semester ini atau salin daftar TP dari semester sebelumnya jika ingin melanjutkan.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  window.dispatchEvent(
+                    new CustomEvent('serbu21-open-copy-term-modal', {
+                      detail: { initialModule: 'cp_tp_reguler' },
+                    })
+                  )
+                }
+                className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-display font-black text-xs cursor-pointer shadow-xs transition"
+              >
+                Gunakan / Salin Data Semester
+              </button>
+            </div>
+          )}
 
           {/* Connection Banner */}
           <div className="p-3.5 bg-gradient-to-r from-emerald-50 to-teal-50 border border-emerald-200 rounded-2xl flex flex-wrap items-center justify-between gap-3 text-xs">
@@ -2194,7 +2295,9 @@ export const KurikulumTabs: React.FC<Props> = ({
           selectedClass,
           selectedSubject,
           selectedSubject?.kktp || 76,
-          inklusiKktpMap
+          inklusiKktpMap,
+          activeYear,
+          activeSemester
         );
 
         const handleSaveInklusiSubjectAmbang = (sub: Subject, rawVal: number, silent = false) => {
@@ -2204,13 +2307,15 @@ export const KurikulumTabs: React.FC<Props> = ({
             kelas: selectedClass,
             subject: sub,
             kktp: clamped,
+            year: activeYear,
+            semester: activeSemester,
             npsn: profile?.npsn,
             updatedBy: activeUser?.name || 'guru',
           });
           setInklusiKktpMap(nextMap);
           if (!silent) {
             showToast(
-              `KKTP Inklusi ${sub.name} diatur ke ${clamped} (sinkron se-jenjang ${gradeSiblingsLabel} & e-Rapor)!`,
+              `KKTP Inklusi ${sub.name} (${activeSemester} • ${activeYear}) diatur ke ${clamped} (sinkron se-jenjang ${gradeSiblingsLabel} & e-Rapor)!`,
               'success'
             );
           }
@@ -2283,10 +2388,15 @@ export const KurikulumTabs: React.FC<Props> = ({
                     const updated = currentClassSubjects.map((s) =>
                       s.id === selectedSubject.id ? savedSubj : s
                     );
-                    saveStoredSubjectsForClass(selectedClass, updated);
+                    saveStoredSubjectsForClass(selectedClass, updated, activeYear, activeSemester);
                     onUpdateSubjects?.(updated, selectedClass);
+                    const isDefaultTerm = isDefaultInitialTerm(activeYear, activeSemester);
+                    const termSeg = makeTermSegment(activeYear, activeSemester);
+                    const kktpLocalKey = isDefaultTerm
+                      ? IMMUTABLE_LOCAL_KEYS.KKTP_SETTINGS
+                      : `${IMMUTABLE_LOCAL_KEYS.KKTP_SETTINGS}__${termSeg}`;
                     const existingKktpMap = readLocalJsonWithMigration<Record<string, any>>(
-                      IMMUTABLE_LOCAL_KEYS.KKTP_SETTINGS,
+                      kktpLocalKey,
                       [],
                       {}
                     );
@@ -2295,10 +2405,12 @@ export const KurikulumTabs: React.FC<Props> = ({
                       subjectId: selectedSubject.id,
                       subjectName: selectedSubject.name,
                       kktp: newAmbang,
+                      tahunPelajaran: activeYear,
+                      semester: activeSemester,
                       updatedAt: new Date().toISOString(),
                       updatedBy: activeUser?.name || 'guru',
                     };
-                    writeImmutableLocalJson(IMMUTABLE_LOCAL_KEYS.KKTP_SETTINGS, {
+                    writeImmutableLocalJson(kktpLocalKey, {
                       ...existingKktpMap,
                       [`${selectedClass}__${selectedSubject.id}`]: kktpEntry,
                     });
@@ -2306,14 +2418,18 @@ export const KurikulumTabs: React.FC<Props> = ({
                       const [mergeRes] = await Promise.all([
                         safeMergeBundledField({
                           bundleId: IMMUTABLE_BUNDLE_IDS.KKTP_SETTINGS,
-                          rootField: 'byClassAndSubject',
-                          entryKey: `${selectedClass}__${selectedSubject.id}`,
+                          rootField: isDefaultTerm ? 'byClassAndSubject' : 'byTerm',
+                          entryKey: isDefaultTerm
+                            ? `${selectedClass}__${selectedSubject.id}`
+                            : `${termSeg}__${selectedClass}__${selectedSubject.id}`,
                           entryValue: kktpEntry,
                           npsn: profile?.npsn,
                         }),
                         saveSingleSubjectCpTpRegulerToCloud({
                           className: selectedClass,
                           subject: savedSubj,
+                          year: activeYear,
+                          semester: activeSemester,
                           updatedBy: activeUser?.name || 'guru',
                           npsn: profile?.npsn,
                         }),
@@ -2323,7 +2439,7 @@ export const KurikulumTabs: React.FC<Props> = ({
                         return;
                       }
                       showToast(
-                        `Ambang KKTP ${selectedSubject.name} diperbarui menjadi ${newAmbang} & disimpan ke Firestore!`,
+                        `Ambang KKTP ${selectedSubject.name} (${activeSemester} • ${activeYear}) diperbarui menjadi ${newAmbang} & disimpan ke Firestore!`,
                         'success'
                       );
                     } catch (err) {
@@ -2433,6 +2549,8 @@ export const KurikulumTabs: React.FC<Props> = ({
                       kelas: selectedClass,
                       subjects: currentClassSubjects,
                       kktp: clamped,
+                      year: activeYear,
+                      semester: activeSemester,
                       npsn: profile?.npsn,
                       updatedBy: activeUser?.name || 'guru',
                     });
@@ -2492,7 +2610,9 @@ export const KurikulumTabs: React.FC<Props> = ({
                             selectedClass,
                             s,
                             s.kktp || 76,
-                            inklusiKktpMap
+                            inklusiKktpMap,
+                            activeYear,
+                            activeSemester
                           );
                           const iv = computeKktpIntervals(info.ambang);
                           const [pi, c, b, sb] = iv.brackets;
@@ -2684,6 +2804,32 @@ export const KurikulumTabs: React.FC<Props> = ({
                 </button>
               </div>
             </form>
+          )}
+
+          {!isDefaultInitialTerm(activeYear, activeSemester) && ekskulList.length === 0 && !isReadOnly && (
+            <div className="p-4 rounded-2xl bg-indigo-50 border border-indigo-200 flex flex-wrap items-center justify-between gap-3">
+              <div className="text-xs text-indigo-950">
+                <div className="font-display font-black">
+                  Daftar Ekstrakurikuler {activeSemester} ({activeYear}) masih kosong
+                </div>
+                <p className="text-[11px] text-indigo-800 mt-0.5">
+                  Tambahkan ekskul baru untuk semester ini atau salin daftar ekskul dari semester sebelumnya.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  window.dispatchEvent(
+                    new CustomEvent('serbu21-open-copy-term-modal', {
+                      detail: { initialModule: 'ekskul' },
+                    })
+                  )
+                }
+                className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-display font-black text-xs cursor-pointer shadow-xs transition"
+              >
+                Salin Ekskul dari Semester Sebelumnya
+              </button>
+            </div>
           )}
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -3426,7 +3572,7 @@ export const KurikulumTabs: React.FC<Props> = ({
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => downloadCpTpTemplateXlsx(gradeNum)}
+                  onClick={() => downloadCpTpTemplateXlsx(gradeNum, activeYear, activeSemester)}
                   className="bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 font-display font-extrabold text-xs px-3.5 py-2 rounded-xl flex items-center gap-1.5 cursor-pointer shadow-2xs transition"
                 >
                   <Download className="w-3.5 h-3.5 text-emerald-600" />
@@ -3435,7 +3581,7 @@ export const KurikulumTabs: React.FC<Props> = ({
 
                 <button
                   type="button"
-                  onClick={() => downloadCpTpTemplateXlsx()}
+                  onClick={() => downloadCpTpTemplateXlsx(undefined, activeYear, activeSemester)}
                   className="bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 font-display font-extrabold text-xs px-3.5 py-2 rounded-xl flex items-center gap-1.5 cursor-pointer shadow-2xs transition"
                 >
                   <Download className="w-3.5 h-3.5 text-indigo-600" />

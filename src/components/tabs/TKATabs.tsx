@@ -126,7 +126,16 @@ import {
   TkaReportExportOptions,
   TkaReportRecordInput,
 } from '../../utils/tkaReportExport';
-import { doesRecordMatchTerm, isSemesterOneLabel } from '../../utils/semesterUtils';
+import {
+  doesRecordMatchTerm,
+  isDefaultInitialTerm,
+  isSemesterOneLabel,
+} from '../../utils/semesterUtils';
+import {
+  saveTkaActivePackagesForTermToCloud,
+  saveTkaCpTpToCloud,
+  saveTkaDurationsForTermToCloud,
+} from '../../utils/akademikMetaFirestore';
 import {
   saveSingleTkaQuestionToFirestore,
   deleteTkaQuestionFromFirestore,
@@ -182,6 +191,14 @@ import { QuestionContent } from '../QuestionContent';
 import { splitTkaQuestionParts } from '../../utils/tkaSplitContent';
 import { ManualTkaScoreModal, ManualTkaModalSeed } from './ManualTkaScoreModal';
 import { AnalisisButirMatrixPanel } from '../AnalisisButirMatrixPanel';
+import {
+  TpSubkompetensiCategoryPanel,
+  TpSubkompetensiCategoryItem,
+} from '../TpSubkompetensiCategoryPanel';
+import {
+  computeTkaSubkompetensiAnalysis,
+  exportTkaSubkompetensiToExcel,
+} from '../../utils/tkaSubkompetensiAnalysis';
 import { FormattedMathText, FractionBuilderBar } from '../FormattedMathText';
 import {
   UnlockScoreModal,
@@ -425,7 +442,9 @@ export const TKATabs: React.FC<Props> = ({
   };
 
   // 2. CP & TP TKA State
-  const [cpTpList, setCpTpList] = useState<TKACpTp[]>(getStoredTKACpTp());
+  const [cpTpList, setCpTpList] = useState<TKACpTp[]>(() =>
+    getStoredTKACpTp(activeYear, activeSemester)
+  );
   const [cpTpFilterMapel, setCpTpFilterMapel] = useState<string>(TKA_MAPEL_LIST[0]);
   const [showAddCpTpForm, setShowAddCpTpForm] = useState(false);
   const [confirmDeleteCpId, setConfirmDeleteCpId] = useState<string | null>(null);
@@ -446,8 +465,21 @@ export const TKATabs: React.FC<Props> = ({
   const [quickTpKode, setQuickTpKode] = useState('');
   const [quickTpJudul, setQuickTpJudul] = useState('');
 
-  // 3. Bank Soal TKA State
-  const [tkaQuestions, setTkaQuestions] = useState<TKAQuestion[]>(getStoredTKAQuestions());
+  // 3. Bank Soal TKA State (all terms in storage, strictly filtered per active term)
+  const [allTkaQuestions, setAllTkaQuestions] = useState<TKAQuestion[]>(() =>
+    getStoredTKAQuestions()
+  );
+  const tkaQuestions = useMemo(
+    () => allTkaQuestions.filter((q) => doesRecordMatchTerm(q, activeYear, activeSemester)),
+    [allTkaQuestions, activeYear, activeSemester]
+  );
+  const setTkaQuestions = (updater: TKAQuestion[] | ((prev: TKAQuestion[]) => TKAQuestion[])) => {
+    setAllTkaQuestions((prevAll) => {
+      const prevTerm = prevAll.filter((q) => doesRecordMatchTerm(q, activeYear, activeSemester));
+      const nextList = typeof updater === 'function' ? updater(prevTerm) : updater;
+      return nextList;
+    });
+  };
   const [filterJenisTka, setFilterJenisTka] = useState<string>('all');
   const [filterMapelTka, setFilterMapelTka] = useState<string>('all');
   const [editingTkaQuestionId, setEditingTkaQuestionId] = useState<string | null>(null);
@@ -466,7 +498,7 @@ export const TKATabs: React.FC<Props> = ({
   const [analisisKelasTka, setAnalisisKelasTka] = useState<string>('all');
   const [analisisKkmTka, setAnalisisKkmTka] = useState<number>(75);
   const [activeAnalisisMainTab, setActiveAnalisisMainTab] = useState<
-    'peringkat' | 'grafik' | 'matriks' | 'distribusi' | 'kesukaran'
+    'peringkat' | 'subkompetensi' | 'grafik' | 'matriks' | 'distribusi' | 'kesukaran'
   >('peringkat');
   const [analisisChartTab, setAnalisisChartTab] = useState<'kesukaran' | 'ketuntasan' | 'pembeda'>('kesukaran');
   const [tkaLintasChartMode, setTkaLintasChartMode] = useState<'per_mapel' | 'rata_total'>('per_mapel');
@@ -538,20 +570,35 @@ export const TKATabs: React.FC<Props> = ({
   const lastTkaCheckpointAnsweredCountRef = useRef<number>(0);
 
   // Pengaturan Waktu Pengerjaan & Aktivasi Paket Soal TKA
-  const [tkaDurations, setTkaDurations] = useState<Record<string, number>>(() => getStoredTKADurations());
+  const [tkaDurations, setTkaDurations] = useState<Record<string, number>>(() =>
+    getStoredTKADurations(activeYear, activeSemester)
+  );
   const [tkaActivePackages, setTkaActivePackages] = useState<Record<string, boolean>>(() =>
-    getStoredTKAActivePackages()
+    getStoredTKAActivePackages(activeYear, activeSemester)
   );
   const [durPanelPaket, setDurPanelPaket] = useState<string>(TKA_JENIS_LIST[0]);
   const [durPanelMapel, setDurPanelMapel] = useState<string>('all');
   const [durPanelMinutes, setDurPanelMinutes] = useState<number>(() =>
-    getTKADurationMinutes(getStoredTKADurations(), TKA_JENIS_LIST[0], 'all')
+    getTKADurationMinutes(getStoredTKADurations(activeYear, activeSemester), TKA_JENIS_LIST[0], 'all')
   );
 
+  const persistTkaCpTp = (updatedList: TKACpTp[]) => {
+    setCpTpList(updatedList);
+    saveStoredTKACpTp(updatedList, activeYear, activeSemester);
+    void saveTkaCpTpToCloud(
+      updatedList,
+      profile?.npsn,
+      activeYear,
+      activeSemester
+    ).catch(() => {});
+  };
+
   useEffect(() => {
-    const syncDurations = () => setTkaDurations(getStoredTKADurations());
-    const syncActivePackages = () => setTkaActivePackages(getStoredTKAActivePackages());
-    const syncTkaQuestions = () => setTkaQuestions(getStoredTKAQuestions());
+    const syncDurations = () => setTkaDurations(getStoredTKADurations(activeYear, activeSemester));
+    const syncActivePackages = () =>
+      setTkaActivePackages(getStoredTKAActivePackages(activeYear, activeSemester));
+    const syncTkaQuestions = () => setAllTkaQuestions(getStoredTKAQuestions());
+    const syncTkaCpTp = () => setCpTpList(getStoredTKACpTp(activeYear, activeSemester));
     const syncSubmissions = () => {
       if (skipNextSubmissionEventRef.current) {
         skipNextSubmissionEventRef.current = false;
@@ -560,25 +607,30 @@ export const TKATabs: React.FC<Props> = ({
       setTkaSubmissions(getStoredTKASubmissions());
     };
     const syncCloudAll = () => {
-      setTkaQuestions(getStoredTKAQuestions());
-      setCpTpList(getStoredTKACpTp());
+      setAllTkaQuestions(getStoredTKAQuestions());
+      setCpTpList(getStoredTKACpTp(activeYear, activeSemester));
       setTkaSubmissions(getStoredTKASubmissions());
-      setTkaDurations(getStoredTKADurations());
-      setTkaActivePackages(getStoredTKAActivePackages());
+      setTkaDurations(getStoredTKADurations(activeYear, activeSemester));
+      setTkaActivePackages(getStoredTKAActivePackages(activeYear, activeSemester));
     };
+    syncCloudAll();
     window.addEventListener('sekolahku-tka-durations-updated', syncDurations);
     window.addEventListener('sekolahku-tka-active-updated', syncActivePackages);
     window.addEventListener('sekolahku-tka-questions-updated', syncTkaQuestions);
+    window.addEventListener('sekolahku-tka-cptp-updated', syncTkaCpTp);
+    window.addEventListener('sekolahku-akademik-meta-updated', syncCloudAll);
     window.addEventListener('sekolahku-exam-results-updated', syncSubmissions);
     window.addEventListener('sekolahku-cloud-sync-updated', syncCloudAll);
     return () => {
       window.removeEventListener('sekolahku-tka-durations-updated', syncDurations);
       window.removeEventListener('sekolahku-tka-active-updated', syncActivePackages);
       window.removeEventListener('sekolahku-tka-questions-updated', syncTkaQuestions);
+      window.removeEventListener('sekolahku-tka-cptp-updated', syncTkaCpTp);
+      window.removeEventListener('sekolahku-akademik-meta-updated', syncCloudAll);
       window.removeEventListener('sekolahku-exam-results-updated', syncSubmissions);
       window.removeEventListener('sekolahku-cloud-sync-updated', syncCloudAll);
     };
-  }, []);
+  }, [activeYear, activeSemester]);
 
   useEffect(() => {
     const unsub = subscribeToExamEvalSettings(profile?.npsn, (synced) => {
@@ -1114,17 +1166,16 @@ export const TKATabs: React.FC<Props> = ({
     const key = getTKADurationKey(paket, mapel);
     const next = { ...tkaDurations, [key]: safeMins };
     setTkaDurations(next);
-    saveStoredTKADurations(next);
-    pushAllDataToCloud(
-      {
-        tkaDurations: next,
-        localStorageSnapshot: collectPersistentLocalBackup({ excludeLargeCollections: true }),
-      },
-      activeUser?.name || 'admin'
+    saveStoredTKADurations(next, activeYear, activeSemester);
+    void saveTkaDurationsForTermToCloud(
+      activeYear,
+      activeSemester,
+      next,
+      profile?.npsn
     ).catch(() => {});
     if (!silent) {
       showToast(
-        `Waktu pengerjaan ${paket}${mapel && mapel !== 'all' ? ` (${mapel})` : ' (Semua Mapel)'} diatur menjadi ${safeMins} menit!`,
+        `Waktu pengerjaan ${paket}${mapel && mapel !== 'all' ? ` (${mapel})` : ' (Semua Mapel)'} [${activeSemester} • ${activeYear}] diatur menjadi ${safeMins} menit!`,
         'success'
       );
     }
@@ -1169,12 +1220,14 @@ export const TKATabs: React.FC<Props> = ({
       const hasBankQuestions = tkaQuestions.some(
         (q) => (q.jenisTka || 'Simulasi 1') === jenis && (isAllMapel || q.mapel === mapel)
       );
-      const isSampleBuiltIn = SAMPLE_TKA_DEFAULTS_META.some(
-        (s) => s.jenisTka === jenis && (isAllMapel || s.mapel === mapel)
-      );
+      const isSampleBuiltIn =
+        isDefaultInitialTerm(activeYear, activeSemester) &&
+        SAMPLE_TKA_DEFAULTS_META.some(
+          (s) => s.jenisTka === jenis && (isAllMapel || s.mapel === mapel)
+        );
       if (!hasBankQuestions && !isSampleBuiltIn) {
         showToast(
-          `Belum ada butir soal untuk ${jenis}${!isAllMapel ? ` (${mapel})` : ''}. Tambahkan minimal 1 soal terlebih dahulu sebelum mengaktifkan paket ini.`,
+          `Belum ada butir soal untuk ${jenis}${!isAllMapel ? ` (${mapel})` : ''} di ${activeSemester} (${activeYear}). Tambahkan minimal 1 soal terlebih dahulu sebelum mengaktifkan paket ini.`,
           'error'
         );
         return;
@@ -1193,21 +1246,20 @@ export const TKATabs: React.FC<Props> = ({
       } else {
         next[`${jenis}__${mapel}`] = nextState;
       }
-      saveStoredTKAActivePackages(next);
-      pushAllDataToCloud(
-        {
-          tkaActivePackages: next,
-          localStorageSnapshot: collectPersistentLocalBackup({ excludeLargeCollections: true }),
-        },
-        activeUser?.name || 'admin'
+      saveStoredTKAActivePackages(next, activeYear, activeSemester);
+      void saveTkaActivePackagesForTermToCloud(
+        activeYear,
+        activeSemester,
+        next,
+        profile?.npsn
       );
       return next;
     });
 
     showToast(
       nextState
-        ? `Paket TKA "${jenis}${!isAllMapel ? ` • ${mapel}` : ' (Semua Mapel)'}" DIAKTIFKAN dan kini muncul di dashboard siswa!`
-        : `Paket TKA "${jenis}${!isAllMapel ? ` • ${mapel}` : ' (Semua Mapel)'}" DINONAKTIFKAN (belum muncul di siswa).`,
+        ? `Paket TKA "${jenis}${!isAllMapel ? ` • ${mapel}` : ' (Semua Mapel)'}" (${activeSemester} • ${activeYear}) DIAKTIFKAN untuk siswa!`
+        : `Paket TKA "${jenis}${!isAllMapel ? ` • ${mapel}` : ' (Semua Mapel)'}" DINONAKTIFKAN.`,
       'success'
     );
   };
@@ -1222,20 +1274,19 @@ export const TKATabs: React.FC<Props> = ({
       tkaPackageBuckets.forEach((b) => {
         next[`${b.jenisTka}__${b.mapel}`] = nextState;
       });
-      saveStoredTKAActivePackages(next);
-      pushAllDataToCloud(
-        {
-          tkaActivePackages: next,
-          localStorageSnapshot: collectPersistentLocalBackup({ excludeLargeCollections: true }),
-        },
-        activeUser?.name || 'admin'
+      saveStoredTKAActivePackages(next, activeYear, activeSemester);
+      void saveTkaActivePackagesForTermToCloud(
+        activeYear,
+        activeSemester,
+        next,
+        profile?.npsn
       );
       return next;
     });
     showToast(
       nextState
-        ? `Semua ${tkaPackageBuckets.length} paket soal TKA di Bank Soal DIAKTIFKAN untuk siswa.`
-        : `Semua ${tkaPackageBuckets.length} paket soal TKA di Bank Soal DINONAKTIFKAN.`,
+        ? `Semua ${tkaPackageBuckets.length} paket soal TKA di Bank Soal (${activeSemester} • ${activeYear}) DIAKTIFKAN untuk siswa.`
+        : `Semua ${tkaPackageBuckets.length} paket soal TKA di Bank Soal (${activeSemester} • ${activeYear}) DINONAKTIFKAN.`,
       'success'
     );
   };
@@ -2185,7 +2236,7 @@ export const TKATabs: React.FC<Props> = ({
       formKesukaran === 'Sukar' ? 'Sulit' : formKesukaran;
 
     if (editingTkaQuestionId) {
-      const updated = tkaQuestions.map((q) => {
+      const updatedAll = allTkaQuestions.map((q) => {
         if (q.id === editingTkaQuestionId) {
           return {
             ...q,
@@ -2206,16 +2257,18 @@ export const TKATabs: React.FC<Props> = ({
             gambarUrl: formGambarUrl || undefined,
             gambarUrl2: formGambarUrl2 || undefined,
             posisiGambar: formPosisiGambar,
+            tahunPelajaran: activeYear,
+            semester: activeSemester,
             pembahasan: `Level: ${normalizedDifficulty} (${formKognitif}). Target: ${formTargetKelas}. CP: ${activeCp?.judulCp || '-'}. TP: ${activeTp?.judulTp || '-'}`,
           };
         }
         return q;
       });
-      const editedIdx = updated.findIndex((q) => q.id === editingTkaQuestionId);
-      const editedItem = editedIdx >= 0 ? updated[editedIdx] : undefined;
+      const editedIdx = updatedAll.findIndex((q) => q.id === editingTkaQuestionId);
+      const editedItem = editedIdx >= 0 ? updatedAll[editedIdx] : undefined;
       invalidateAutoRecalculateCache();
-      setTkaQuestions(updated);
-      saveStoredTKAQuestions(updated);
+      setAllTkaQuestions(updatedAll);
+      saveStoredTKAQuestions(updatedAll);
       if (existingSavedDuration !== formDurasiMenit) {
         handleSaveTkaDuration(formPaket, formMapel, formDurasiMenit, true);
       }
@@ -2255,16 +2308,21 @@ export const TKATabs: React.FC<Props> = ({
         gambarUrl: formGambarUrl || undefined,
         gambarUrl2: formGambarUrl2 || undefined,
         posisiGambar: formPosisiGambar,
+        tahunPelajaran: activeYear,
+        semester: activeSemester,
         pembahasan: `Level: ${normalizedDifficulty} (${formKognitif}). Target: ${formTargetKelas}. CP: ${activeCp?.judulCp || '-'}. TP: ${activeTp?.judulTp || '-'}`,
       };
 
-      const updated = [...tkaQuestions, newQuestion];
-      const nextBucketCount = updated.filter(
-        (q) => q.jenisTka === formPaket && q.mapel === formMapel
+      const updatedAll = [...allTkaQuestions, newQuestion];
+      const nextBucketCount = updatedAll.filter(
+        (q) =>
+          doesRecordMatchTerm(q, activeYear, activeSemester) &&
+          q.jenisTka === formPaket &&
+          q.mapel === formMapel
       ).length;
       invalidateAutoRecalculateCache();
-      setTkaQuestions(updated);
-      saveStoredTKAQuestions(updated);
+      setAllTkaQuestions(updatedAll);
+      saveStoredTKAQuestions(updatedAll);
       if (existingSavedDuration !== formDurasiMenit) {
         handleSaveTkaDuration(formPaket, formMapel, formDurasiMenit, true);
       }
@@ -2276,23 +2334,23 @@ export const TKATabs: React.FC<Props> = ({
       }
       handleResetForm();
 
-      const cloudOk = await saveSingleTkaQuestionToFirestore(newQuestion, updated.length - 1);
+      const cloudOk = await saveSingleTkaQuestionToFirestore(newQuestion, updatedAll.length - 1);
       if (!cloudOk) {
         showToast('Soal tersimpan lokal, tetapi gagal sinkron ke cloud Firestore.', 'error');
         return;
       }
 
       showToast(
-        `Soal #${nextBucketCount}/${MAX_QUESTIONS_PER_PACKAGE} berhasil disimpan ke ${formPaket} • ${formMapel} (Waktu: ${formDurasiMenit} Menit)!`,
+        `Soal #${nextBucketCount}/${MAX_QUESTIONS_PER_PACKAGE} berhasil disimpan ke ${formPaket} • ${formMapel} [${activeSemester} • ${activeYear}] (Waktu: ${formDurasiMenit} Menit)!`,
         'success'
       );
     }
   };
 
   const handleDeleteTkaQuestion = (id: string) => {
-    const updated = tkaQuestions.filter((q) => q.id !== id);
-    setTkaQuestions(updated);
-    saveStoredTKAQuestions(updated);
+    const updatedAll = allTkaQuestions.filter((q) => q.id !== id);
+    setAllTkaQuestions(updatedAll);
+    saveStoredTKAQuestions(updatedAll);
     deleteTkaQuestionFromFirestore(id).catch(() => {});
     if (editingTkaQuestionId === id) {
       handleResetForm();
@@ -2373,16 +2431,18 @@ export const TKATabs: React.FC<Props> = ({
               pembahasan,
               cpId: cpTpList[0]?.id || 'cp_tka_01',
               tpId: cpTpList[0]?.tpList?.[0]?.id || 'tp_01',
+              tahunPelajaran: activeYear,
+              semester: activeSemester,
             });
           }
         });
 
         if (importedQuestions.length > 0) {
-          const startIndex = tkaQuestions.length;
-          const updated = [...tkaQuestions, ...importedQuestions];
+          const startIndex = allTkaQuestions.length;
+          const updatedAll = [...allTkaQuestions, ...importedQuestions];
           invalidateAutoRecalculateCache();
-          setTkaQuestions(updated);
-          saveStoredTKAQuestions(updated);
+          setAllTkaQuestions(updatedAll);
+          saveStoredTKAQuestions(updatedAll);
           const uniquePakets = Array.from(new Set(importedQuestions.map((q) => q.jenisTka)));
           const uniqueMapels = Array.from(new Set(importedQuestions.map((q) => q.mapel)));
           if (uniquePakets.length === 1) {
@@ -2528,6 +2588,8 @@ export const TKATabs: React.FC<Props> = ({
           kompetensiTka: item.kompetensiTka || q.kompetensiTka,
           levelKognitif: item.levelKognitif || q.levelKognitif,
           waktuMenit: item.waktuMenit || q.waktuMenit,
+          tahunPelajaran: activeYear,
+          semester: activeSemester,
         });
 
         const mins = Number(item.waktuMenit || q.waktuMenit || 0);
@@ -2544,11 +2606,11 @@ export const TKATabs: React.FC<Props> = ({
         return;
       }
 
-      const startIndex = tkaQuestions.length;
-      const updated = [...tkaQuestions, ...accepted];
+      const startIndex = allTkaQuestions.length;
+      const updatedAll = [...allTkaQuestions, ...accepted];
       invalidateAutoRecalculateCache();
-      setTkaQuestions(updated);
-      saveStoredTKAQuestions(updated);
+      setAllTkaQuestions(updatedAll);
+      saveStoredTKAQuestions(updatedAll);
 
       // Sinkronkan filter agar soal yang baru diimpor langsung terlihat di daftar Bank Soal TKA
       const uniquePakets = Array.from(new Set(accepted.map((q) => q.jenisTka)));
@@ -2648,9 +2710,8 @@ export const TKATabs: React.FC<Props> = ({
       ],
     };
 
-    const updated = [...cpTpList, newCp];
-    setCpTpList(updated);
-    saveStoredTKACpTp(updated);
+    const updated = [...cpTpList, { ...newCp, tahunPelajaran: activeYear, semester: activeSemester }];
+    persistTkaCpTp(updated);
     setSelectedCpId(newCp.id);
     setFormTpIndex(0);
     setShowAddCpModal(false);
@@ -2693,8 +2754,7 @@ export const TKATabs: React.FC<Props> = ({
       return cp;
     });
 
-    setCpTpList(updated);
-    saveStoredTKACpTp(updated);
+    persistTkaCpTp(updated);
     setShowAddTpModal(false);
     setQuickTpKode('');
     setQuickTpJudul('');
@@ -3201,6 +3261,32 @@ export const TKATabs: React.FC<Props> = ({
 
         return (
           <div className="bg-white p-6 rounded-3xl shadow-md border border-slate-100 space-y-5">
+            {!isDefaultInitialTerm(activeYear, activeSemester) && cpTpList.length === 0 && (
+              <div className="p-4 rounded-2xl bg-indigo-50 border border-indigo-200 flex flex-wrap items-center justify-between gap-3">
+                <div className="text-xs text-indigo-950">
+                  <div className="font-display font-black">
+                    Kompetensi &amp; Bank Soal TKA {activeSemester} ({activeYear}) masih kosong
+                  </div>
+                  <p className="text-[11px] text-indigo-800 mt-0.5">
+                    Tambahkan kompetensi TKA baru untuk semester ini, atau salin data TKA dari semester sebelumnya.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    window.dispatchEvent(
+                      new CustomEvent('serbu21-open-copy-term-modal', {
+                        detail: { initialModule: 'tka_bank' },
+                      })
+                    )
+                  }
+                  className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-display font-black text-xs cursor-pointer shadow-xs transition"
+                >
+                  Gunakan / Salin Data TKA
+                </button>
+              </div>
+            )}
+
             {/* Header + Dropdown Pilih Mapel (Sederhana) */}
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-100 pb-4">
               <div>
@@ -3277,9 +3363,11 @@ export const TKATabs: React.FC<Props> = ({
                         ]
                       : [],
                   };
-                  const updated = [...cpTpList, newCpObj];
-                  setCpTpList(updated);
-                  saveStoredTKACpTp(updated);
+                  const updated = [
+                    ...cpTpList,
+                    { ...newCpObj, tahunPelajaran: activeYear, semester: activeSemester },
+                  ];
+                  persistTkaCpTp(updated);
                   setCpTpFilterMapel(newCpMapel);
                   setShowAddCpTpForm(false);
                   showToast(`Kompetensi & Sub Kompetensi untuk ${newCpMapel} berhasil ditambahkan!`, 'success');
@@ -3419,8 +3507,7 @@ export const TKATabs: React.FC<Props> = ({
                                         }
                                       : c
                                   );
-                                  setCpTpList(updated);
-                                  saveStoredTKACpTp(updated);
+                                  persistTkaCpTp(updated);
                                   setEditingCpId(null);
                                   showToast('Perubahan Kompetensi TKA berhasil disimpan!', 'success');
                                 }}
@@ -3442,8 +3529,7 @@ export const TKATabs: React.FC<Props> = ({
                                 type="button"
                                 onClick={() => {
                                   const updated = cpTpList.filter((c) => c.id !== cp.id);
-                                  setCpTpList(updated);
-                                  saveStoredTKACpTp(updated);
+                                  persistTkaCpTp(updated);
                                   setConfirmDeleteCpId(null);
                                   showToast('Kompetensi berhasil dihapus', 'success');
                                 }}
@@ -3559,8 +3645,7 @@ export const TKATabs: React.FC<Props> = ({
                               const updated = cpTpList.map((c) =>
                                 c.id === cp.id ? { ...c, tpList: [...(c.tpList || []), newTp] } : c
                               );
-                              setCpTpList(updated);
-                              saveStoredTKACpTp(updated);
+                              persistTkaCpTp(updated);
                               setAddingTpForCpId(null);
                               setNewTpJudulForCp('');
                               showToast('Sub Kompetensi berhasil ditambahkan!', 'success');
@@ -3611,8 +3696,7 @@ export const TKATabs: React.FC<Props> = ({
                                             }
                                           : c
                                       );
-                                      setCpTpList(updated);
-                                      saveStoredTKACpTp(updated);
+                                      persistTkaCpTp(updated);
                                       setEditingTpId(null);
                                       showToast('Perubahan Sub Kompetensi berhasil disimpan!', 'success');
                                     }}
@@ -3652,8 +3736,7 @@ export const TKATabs: React.FC<Props> = ({
                                                 ? { ...c, tpList: (c.tpList || []).filter((t) => t.id !== tp.id) }
                                                 : c
                                             );
-                                            setCpTpList(updated);
-                                            saveStoredTKACpTp(updated);
+                                            persistTkaCpTp(updated);
                                             setConfirmDeleteTpId(null);
                                             showToast('Sub Kompetensi berhasil dihapus', 'success');
                                           }}
@@ -3715,6 +3798,32 @@ export const TKATabs: React.FC<Props> = ({
       {/* ================= 3. SUB-MENU BANK SOAL TKA (IMAGE 1 EXACT DESIGN) ================= */}
       {activeViewType === 'bank-soal-tka' && (
         <div className="space-y-6">
+          {!isDefaultInitialTerm(activeYear, activeSemester) && tkaQuestions.length === 0 && (
+            <div className="p-4 rounded-2xl bg-indigo-50 border border-indigo-200 flex flex-wrap items-center justify-between gap-3">
+              <div className="text-xs text-indigo-950">
+                <div className="font-display font-black">
+                  Bank Soal TKA {activeSemester} ({activeYear}) masih kosong
+                </div>
+                <p className="text-[11px] text-indigo-800 mt-0.5">
+                  Tambahkan atau impor soal baru untuk semester ini, atau salin bank soal TKA dari semester sebelumnya.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  window.dispatchEvent(
+                    new CustomEvent('serbu21-open-copy-term-modal', {
+                      detail: { initialModule: 'tka_bank' },
+                    })
+                  )
+                }
+                className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-display font-black text-xs cursor-pointer shadow-xs transition"
+              >
+                Gunakan / Salin Bank Soal TKA
+              </button>
+            </div>
+          )}
+
           {/* Header & Quick Action Buttons */}
           <div className="bg-white p-6 rounded-3xl shadow-md border border-slate-100 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
             <div>
@@ -5676,38 +5785,40 @@ export const TKATabs: React.FC<Props> = ({
                   </div>
                 )}
 
-                {/* Paket Contoh Tryout TKA Bawaan */}
-                <div className="pt-2 border-t border-sky-200/70 space-y-2">
-                  <span className="text-[11px] font-bold text-slate-600 block">
-                    Paket Contoh Tryout TKA Bawaan (Default Nonaktif agar tidak muncul sebelum diaktifkan):
-                  </span>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                    {SAMPLE_TKA_DEFAULTS_META.map((smp) => {
-                      const isSampleOn = isTKAPackageActive(tkaActivePackages, smp.jenisTka, smp.mapel);
-                      return (
-                        <div
-                          key={`${smp.jenisTka}_${smp.mapel}`}
-                          className={`px-3 py-1.5 rounded-xl border flex items-center justify-between gap-2 text-[11px] ${
-                            isSampleOn ? 'bg-emerald-50/70 border-emerald-300' : 'bg-white/80 border-slate-200'
-                          }`}
-                        >
-                          <span className="font-semibold text-slate-700 truncate">{smp.label}</span>
-                          <button
-                            type="button"
-                            onClick={() => handleToggleTkaPackageActive(smp.jenisTka, smp.mapel)}
-                            className={`px-2.5 py-1 rounded-lg font-extrabold shrink-0 cursor-pointer transition ${
-                              isSampleOn
-                                ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                                : 'bg-slate-200 hover:bg-slate-300 text-slate-700'
+                {/* Paket Contoh Tryout TKA Bawaan — hanya untuk TA 2026/2027 Semester 1 */}
+                {isDefaultInitialTerm(activeYear, activeSemester) && (
+                  <div className="pt-2 border-t border-sky-200/70 space-y-2">
+                    <span className="text-[11px] font-bold text-slate-600 block">
+                      Paket Contoh Tryout TKA Bawaan (Default Nonaktif agar tidak muncul sebelum diaktifkan):
+                    </span>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      {SAMPLE_TKA_DEFAULTS_META.map((smp) => {
+                        const isSampleOn = isTKAPackageActive(tkaActivePackages, smp.jenisTka, smp.mapel);
+                        return (
+                          <div
+                            key={`${smp.jenisTka}_${smp.mapel}`}
+                            className={`px-3 py-1.5 rounded-xl border flex items-center justify-between gap-2 text-[11px] ${
+                              isSampleOn ? 'bg-emerald-50/70 border-emerald-300' : 'bg-white/80 border-slate-200'
                             }`}
                           >
-                            {isSampleOn ? 'Aktif ✓' : 'Nonaktif'}
-                          </button>
-                        </div>
-                      );
-                    })}
+                            <span className="font-semibold text-slate-700 truncate">{smp.label}</span>
+                            <button
+                              type="button"
+                              onClick={() => handleToggleTkaPackageActive(smp.jenisTka, smp.mapel)}
+                              className={`px-2.5 py-1 rounded-lg font-extrabold shrink-0 cursor-pointer transition ${
+                                isSampleOn
+                                  ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                                  : 'bg-slate-200 hover:bg-slate-300 text-slate-700'
+                              }`}
+                            >
+                              {isSampleOn ? 'Aktif ✓' : 'Nonaktif'}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
-                </div>
+                )}
               </div>
 
               {/* Setting Waktu Pengerjaan Soal TKA (Auto-Submit) */}
@@ -5921,14 +6032,9 @@ export const TKATabs: React.FC<Props> = ({
           }
           return true;
         });
-        const yearMatchedAnalisisSubs = eligibleAllSubs.filter(
-          (s) =>
-            showAllTkaTerms ||
-            doesRecordMatchTerm(s, activeYear, activeSemester) ||
-            (s.tahunPelajaran && s.tahunPelajaran.trim() === activeYear.trim())
+        const relevantSubmissions = eligibleAllSubs.filter(
+          (s) => showAllTkaTerms || doesRecordMatchTerm(s, activeYear, activeSemester)
         );
-        const relevantSubmissions =
-          yearMatchedAnalisisSubs.length > 0 ? yearMatchedAnalisisSubs : eligibleAllSubs;
 
         const totalPesertaSub = relevantSubmissions.length;
         const isDefaultTkaTerm = activeYear === '2026/2027' && isSemesterOneLabel(activeSemester);
@@ -6331,14 +6437,9 @@ export const TKATabs: React.FC<Props> = ({
           }
           return true;
         });
-        const yearMatchedAllPaketsSubs = eligibleAllPaketsSubs.filter(
-          (s) =>
-            showAllTkaTerms ||
-            doesRecordMatchTerm(s, activeYear, activeSemester) ||
-            (s.tahunPelajaran && s.tahunPelajaran.trim() === activeYear.trim())
+        const termAllPaketsSubs = eligibleAllPaketsSubs.filter(
+          (s) => showAllTkaTerms || doesRecordMatchTerm(s, activeYear, activeSemester)
         );
-        const termAllPaketsSubs =
-          yearMatchedAllPaketsSubs.length > 0 ? yearMatchedAllPaketsSubs : eligibleAllPaketsSubs;
 
         const allSimulasiPaketsOrder = Array.from(
           new Set([
@@ -6608,12 +6709,53 @@ export const TKATabs: React.FC<Props> = ({
           }
         };
 
+        const tkaSubkompetensiAnalysis = computeTkaSubkompetensiAnalysis({
+          questions: rawAnalisisList,
+          submissions: relevantSubmissions,
+          cpTpList,
+          students,
+          kkm: effectiveKkm,
+        });
+
+        const tkaSubkompetensiItems: TpSubkompetensiCategoryItem[] =
+          tkaSubkompetensiAnalysis.items.map((item) => ({
+            key: item.key,
+            kode: item.kode,
+            deskripsi: item.deskripsi,
+            secondaryLabel: item.mapel,
+            kompetensiInduk: item.kompetensiInduk,
+            questionNumberLabels: item.questionNumberLabels,
+            questionCount: item.questionCount,
+            avgPercent: item.avgPercent,
+            tuntasCount: item.tuntasCount,
+            belumTuntasCount: item.belumTuntasCount,
+            evaluatedStudentCount: item.evaluatedStudentCount,
+            categoryCode: item.categoryCode,
+            countsByCategory: item.countsByCategory,
+            kurangStudents: item.kurangStudents,
+          }));
+
+        const handleExportTkaSubkompetensiExcel = () => {
+          exportTkaSubkompetensiToExcel({
+            analysis: tkaSubkompetensiAnalysis,
+            paketLabel: analisisPaketTka === 'all' ? 'Semua_Paket_TKA' : analisisPaketTka,
+            mapelLabel: activeMapelLabel,
+            kelasLabel: activeKelasLabel,
+            kkm: effectiveKkm,
+          });
+          showToast(
+            `Laporan Kategori Subkompetensi / TP TKA (${activeKelasLabel}) berhasil diunduh.`,
+            'success'
+          );
+        };
+
         const tkaMainTabs: Array<{
           id: typeof activeAnalisisMainTab;
           label: string;
           badge?: string | number;
         }> = [
           { id: 'peringkat', label: 'Peringkat & Tie-Breaker HOTS', badge: rankedAnalisisStudents.length },
+          { id: 'subkompetensi', label: 'Kategori Subkompetensi / TP', badge: tkaSubkompetensiItems.length },
           { id: 'grafik', label: 'Grafik Performa & Ketuntasan' },
           { id: 'matriks', label: 'Matriks Analisis Butir Soal', badge: totalAnalisis },
           { id: 'distribusi', label: 'Distribusi Nilai Perolehan' },
@@ -7140,7 +7282,23 @@ export const TKATabs: React.FC<Props> = ({
                 </div>
               )}
 
-              {/* TAB 2: GRAFIK PERFORMA & KETUNTASAN */}
+              {/* TAB 2: KATEGORI SUBKOMPETENSI / TP TKA (KURANG, CUKUP, BAIK, SANGAT BAIK) */}
+              {activeAnalisisMainTab === 'subkompetensi' && (
+                <TpSubkompetensiCategoryPanel
+                  mode="TKA"
+                  title={`Pemetaan Kategori Subkompetensi / TP TKA (${activeMapelLabel})`}
+                  subtitle={`Pengelompokan Subkompetensi dan TP TKA ke kategori warna KKTP: Merah (Kurang), Kuning (Cukup), Biru (Baik), dan Hijau (Sangat Baik) untuk ${activeKelasLabel} · ${
+                    analisisPaketTka === 'all' ? 'Semua Paket TKA' : analisisPaketTka
+                  }.`}
+                  kkm={effectiveKkm}
+                  items={tkaSubkompetensiItems}
+                  totalQuestions={tkaSubkompetensiAnalysis.totalEvaluatedQuestions}
+                  unmappedCount={tkaSubkompetensiAnalysis.unmappedQuestionCount}
+                  onExportExcel={handleExportTkaSubkompetensiExcel}
+                />
+              )}
+
+              {/* TAB 3: GRAFIK PERFORMA & KETUNTASAN */}
               {activeAnalisisMainTab === 'grafik' && (
                 <div className="space-y-5">
                   {/* Rekap Per Mata Pelajaran TKA */}
@@ -8138,14 +8296,9 @@ export const TKATabs: React.FC<Props> = ({
       {/* ============================================================== */}
       {activeViewType === 'hasil-tka' && (() => {
         const eligibleAllTkaSubmissions = memoizedEligibleHasilRows;
-        const yearMatchedTkaSubmissions = eligibleAllTkaSubmissions.filter(
-          (sub) =>
-            showAllTkaTerms ||
-            doesRecordMatchTerm(sub, activeYear, activeSemester) ||
-            (sub.tahunPelajaran && sub.tahunPelajaran.trim() === activeYear.trim())
+        const termTkaSubmissions = eligibleAllTkaSubmissions.filter(
+          (sub) => showAllTkaTerms || doesRecordMatchTerm(sub, activeYear, activeSemester)
         );
-        const termTkaSubmissions =
-          yearMatchedTkaSubmissions.length > 0 ? yearMatchedTkaSubmissions : eligibleAllTkaSubmissions;
         const recordsForPaket = termTkaSubmissions.filter((sub) => {
           if (hasilPaketTka === 'all') return true;
           const baseSubPaket = sub.paketDasar || extractBaseTkaPaket(sub.paket);

@@ -26,13 +26,13 @@ import {
   sanitizeForFirestore,
   withFirestoreWriteTimeout,
 } from './firebase';
-import { getDefaultSubjectsForGrade, getGradeNumberFromClass } from '../data/classCurriculumData';
+import { getBlankSubjectsForGrade, getDefaultSubjectsForGrade, getGradeNumberFromClass } from '../data/classCurriculumData';
 import {
   CLASSES_LIST,
+  getActiveFilters,
   getStoredSubjectsByClass,
   runWithoutStorageSync,
-  safeSetLocalStorage,
-  STORAGE_KEYS,
+  saveStoredSubjectsByClassForTerm,
   syncSubjectsByClassPerGrade,
 } from './storage';
 import {
@@ -43,6 +43,12 @@ import {
   deduplicateAndNormalizeSubjectList,
   findMatchingSubjectIndex,
 } from './subjectNormalization';
+import {
+  isDefaultInitialTerm,
+  isSemesterOneLabel,
+  makeTermSegment,
+  normalizeSemesterLabel,
+} from './semesterUtils';
 
 export const CP_TP_REGULER_COLLECTION = 'cp_tp_reguler';
 
@@ -53,6 +59,8 @@ export interface CpTpRegulerDocPayload {
   jenjang_kelas: string;
   kode_mapel: string;
   nama_mapel: string;
+  tahunPelajaran?: string;
+  semester?: string;
   subject: Subject;
   updatedAt: string;
   updatedBy?: string;
@@ -60,18 +68,26 @@ export interface CpTpRegulerDocPayload {
 
 /**
  * Kunci dokumen CP & TP Reguler terpisah per `[jenjang_kelas]_[kode_mapel]`
- * (contoh: `Kelas_6_PAI-6`).
+ * untuk term awal default (`2026/2027 Semester 1`), dan berprefiks term untuk semester/tahun lainnya.
  */
 export function getCpTpRegulerDocId(
   jenjangKelasOrGrade: string | number,
-  kodeMapel: string
+  kodeMapel: string,
+  year?: string,
+  semester?: string
 ): string {
+  const filters = getActiveFilters();
+  const y = year || filters.year;
+  const sem = normalizeSemesterLabel(semester || filters.semester);
   const jenjangStr =
     typeof jenjangKelasOrGrade === 'number'
       ? `Kelas_${jenjangKelasOrGrade}`
       : String(jenjangKelasOrGrade || 'Kelas_6').trim();
   const safeKode = String(kodeMapel || 'MAPEL').trim();
-  return makeSafeDocKey(`${jenjangStr}_${safeKode}`, 180);
+  if (isDefaultInitialTerm(y, sem)) {
+    return makeSafeDocKey(`${jenjangStr}_${safeKode}`, 180);
+  }
+  return makeSafeDocKey(`${makeTermSegment(y, sem)}__${jenjangStr}_${safeKode}`, 180);
 }
 
 function createCpTpTechnicalError(err: unknown): Error & { code?: string } {
@@ -85,13 +101,18 @@ function buildRegulerDocPayload(params: {
   npsn: string;
   grade: number;
   subject: Subject;
+  year?: string;
+  semester?: string;
   updatedBy?: string;
   updatedAt?: string;
 }): CpTpRegulerDocPayload {
+  const filters = getActiveFilters();
+  const y = params.year || params.subject.tahun_ajaran || filters.year;
+  const sem = normalizeSemesterLabel(params.semester || params.subject.semester || filters.semester);
   const grade = Number.isFinite(params.grade) && params.grade >= 1 && params.grade <= 6 ? params.grade : 6;
   const jenjangKelas = `Kelas ${grade}`;
   const kodeMapel = String(params.subject.code || params.subject.id || params.subject.name || 'MAPEL').trim();
-  const docId = getCpTpRegulerDocId(jenjangKelas, kodeMapel);
+  const docId = getCpTpRegulerDocId(jenjangKelas, kodeMapel, y, sem);
   const nowIso = params.updatedAt || new Date().toISOString();
 
   return sanitizeForFirestore({
@@ -101,9 +122,13 @@ function buildRegulerDocPayload(params: {
     jenjang_kelas: jenjangKelas,
     kode_mapel: kodeMapel,
     nama_mapel: params.subject.name || kodeMapel,
+    tahunPelajaran: y,
+    semester: sem,
     subject: sanitizeForFirestore({
       ...params.subject,
       code: kodeMapel,
+      tahun_ajaran: y,
+      semester: sem,
       tujuanPembelajaran: Array.isArray(params.subject.tujuanPembelajaran)
         ? params.subject.tujuanPembelajaran
         : [],
@@ -113,13 +138,28 @@ function buildRegulerDocPayload(params: {
   });
 }
 
+function doesCpTpDocMatchTerm(
+  d: CpTpRegulerDocPayload,
+  targetYear: string,
+  targetSemester: string
+): boolean {
+  const docYear = String(d.tahunPelajaran || d.subject?.tahun_ajaran || '2026/2027').trim();
+  const docSem = String(d.semester || d.subject?.semester || 'Semester 1').trim();
+  return (
+    docYear === targetYear.trim() &&
+    isSemesterOneLabel(docSem) === isSemesterOneLabel(targetSemester)
+  );
+}
+
 /**
  * Menyimpan 1 mata pelajaran CP & TP Reguler langsung ke dokumen terpisah
- * `schools/{npsn}/cp_tp_reguler/[jenjang_kelas]_[kode_mapel]` dengan `{ merge: true }`.
+ * `schools/{npsn}/cp_tp_reguler/[term__][jenjang_kelas]_[kode_mapel]` dengan `{ merge: true }`.
  */
 export async function saveSingleSubjectCpTpRegulerToCloud(params: {
   className: string;
   subject: Subject;
+  year?: string;
+  semester?: string;
   updatedBy?: string;
   npsn?: string | null;
 }): Promise<CpTpRegulerDocPayload> {
@@ -130,6 +170,8 @@ export async function saveSingleSubjectCpTpRegulerToCloud(params: {
     npsn,
     grade,
     subject: params.subject,
+    year: params.year,
+    semester: params.semester,
     updatedBy: params.updatedBy,
   });
 
@@ -185,16 +227,21 @@ export async function saveSingleSubjectCpTpRegulerToCloud(params: {
 }
 
 /**
- * Menyimpan batch CP & TP Reguler secara terpisah per dokumen `[jenjang_kelas]_[kode_mapel]`.
+ * Menyimpan batch CP & TP Reguler secara terpisah per dokumen `[term__][jenjang_kelas]_[kode_mapel]`.
  */
 export async function saveBatchCpTpRegulerToCloud(params: {
   subjectsByClass: Record<string, Subject[]>;
   affectedGrades?: number[];
+  year?: string;
+  semester?: string;
   updatedBy?: string;
   npsn?: string | null;
 }): Promise<number> {
   guardReadOnlyFirestore('Simpan Massal CP & TP Reguler');
   const npsn = resolveTenantNpsn(params.npsn);
+  const filters = getActiveFilters();
+  const targetYear = params.year || filters.year;
+  const targetSemester = normalizeSemesterLabel(params.semester || filters.semester);
   const nowIso = new Date().toISOString();
   const gradeFilter =
     params.affectedGrades && params.affectedGrades.length > 0
@@ -213,6 +260,8 @@ export async function saveBatchCpTpRegulerToCloud(params: {
         npsn,
         grade,
         subject: sub,
+        year: targetYear,
+        semester: targetSemester,
         updatedBy: params.updatedBy,
         updatedAt: nowIso,
       });
@@ -303,14 +352,20 @@ export async function saveBatchCpTpRegulerToCloud(params: {
 }
 
 /**
- * Listener real-time ke koleksi `schools/{npsn}/cp_tp_reguler` (dokumen terpisah per `[jenjang_kelas]_[kode_mapel]`).
- * Fallback satu kali ke `bundled/cp_tp.subjectsByClass` hanya bila koleksi terpisah belum memiliki data sama sekali.
+ * Listener real-time ke koleksi `schools/{npsn}/cp_tp_reguler`, tersaring ketat berdasarkan
+ * Tahun Ajaran dan Semester aktif agar data antar semester/tahun tidak pernah bercampur.
  */
 export function subscribeToCpTpRegulerCollection(
   npsnInput: string | undefined,
-  onSubjectsByClass: (subjectsByClass: Record<string, Subject[]>) => void
+  onSubjectsByClass: (subjectsByClass: Record<string, Subject[]>) => void,
+  activeYear?: string,
+  activeSemester?: string
 ): Unsubscribe {
   const npsn = resolveTenantNpsn(npsnInput);
+  const filters = getActiveFilters();
+  const targetYear = activeYear || filters.year;
+  const targetSemester = normalizeSemesterLabel(activeSemester || filters.semester);
+  const isDefaultTerm = isDefaultInitialTerm(targetYear, targetSemester);
   let checkedLegacyBundled = false;
 
   const applySplitDocs = (docs: CpTpRegulerDocPayload[]) => {
@@ -323,10 +378,12 @@ export function subscribeToCpTpRegulerCollection(
       byGrade.set(g, arr);
     });
 
-    const currentByClass = getStoredSubjectsByClass();
+    const currentByClass = getStoredSubjectsByClass(targetYear, targetSemester);
     byGrade.forEach((gradeDocs, grade) => {
       const sampleClass = `Kelas ${grade}A`;
-      const defaultList = getDefaultSubjectsForGrade(grade, sampleClass);
+      const defaultList = isDefaultTerm
+        ? getDefaultSubjectsForGrade(grade, sampleClass)
+        : getBlankSubjectsForGrade(grade, sampleClass, targetYear, targetSemester);
       const baseList =
         Array.isArray(currentByClass[sampleClass]) && currentByClass[sampleClass].length > 0
           ? [...currentByClass[sampleClass]]
@@ -353,24 +410,33 @@ export function subscribeToCpTpRegulerCollection(
             ...baseList[matchIdx],
             ...effectiveSub,
             kelas: sampleClass,
+            tahun_ajaran: targetYear,
+            semester: targetSemester,
           };
         } else {
           baseList.push({
             ...effectiveSub,
             kelas: sampleClass,
+            tahun_ajaran: targetYear,
+            semester: targetSemester,
           });
         }
       });
 
       const cleaned = deduplicateAndNormalizeSubjectList(baseList, grade, defaultList);
       CLASSES_LIST.filter((c) => getGradeNumberFromClass(c) === grade).forEach((cls) => {
-        currentByClass[cls] = cleaned.map((s) => ({ ...s, kelas: cls }));
+        currentByClass[cls] = cleaned.map((s) => ({
+          ...s,
+          kelas: cls,
+          tahun_ajaran: targetYear,
+          semester: targetSemester,
+        }));
       });
     });
 
-    const synced = syncSubjectsByClassPerGrade(currentByClass);
+    const synced = syncSubjectsByClassPerGrade(currentByClass, targetYear, targetSemester);
     runWithoutStorageSync(() => {
-      safeSetLocalStorage(STORAGE_KEYS.SUBJECTS_BY_CLASS, JSON.stringify(synced));
+      saveStoredSubjectsByClassForTerm(synced, targetYear, targetSemester);
     });
     onSubjectsByClass(synced);
   };
@@ -378,33 +444,45 @@ export function subscribeToCpTpRegulerCollection(
   try {
     const colRef = collection(db, 'schools', npsn, CP_TP_REGULER_COLLECTION);
     return onSnapshot(
-      query(colRef, limit(400)),
+      query(colRef, limit(800)),
       (snap) => {
+        const matchingDocs: CpTpRegulerDocPayload[] = [];
         if (!snap.empty) {
-          const docs: CpTpRegulerDocPayload[] = [];
           snap.forEach((d) => {
             const data = d.data() as CpTpRegulerDocPayload;
-            if (data && data.subject) {
-              docs.push({ ...data, id: d.id });
+            if (data && data.subject && doesCpTpDocMatchTerm(data, targetYear, targetSemester)) {
+              matchingDocs.push({ ...data, id: d.id });
             }
           });
-          if (docs.length > 0) {
-            applySplitDocs(docs);
-            return;
-          }
         }
 
-        if (snap.empty && !snap.metadata?.fromCache && !checkedLegacyBundled && !isCurrentSessionReadOnly()) {
+        if (matchingDocs.length > 0) {
+          applySplitDocs(matchingDocs);
+          return;
+        }
+
+        if (!snap.metadata?.fromCache && !checkedLegacyBundled && !isCurrentSessionReadOnly()) {
           checkedLegacyBundled = true;
           void getDoc(doc(db, 'schools', npsn, 'bundled', IMMUTABLE_BUNDLE_IDS.CP_TP))
             .then((bundleSnap) => {
               if (!bundleSnap.exists()) return;
               const bundleData = bundleSnap.data() as Record<string, any>;
-              const subjectsByClass = bundleData?.subjectsByClass;
-              if (subjectsByClass && typeof subjectsByClass === 'object' && Object.keys(subjectsByClass).length > 0) {
-                const synced = syncSubjectsByClassPerGrade(subjectsByClass);
+              const termSeg = makeTermSegment(targetYear, targetSemester);
+              const subjectsByClass = isDefaultTerm
+                ? bundleData?.subjectsByClass
+                : bundleData?.subjectsByTerm?.[termSeg];
+              if (
+                subjectsByClass &&
+                typeof subjectsByClass === 'object' &&
+                Object.keys(subjectsByClass).length > 0
+              ) {
+                const synced = syncSubjectsByClassPerGrade(
+                  subjectsByClass,
+                  targetYear,
+                  targetSemester
+                );
                 runWithoutStorageSync(() => {
-                  safeSetLocalStorage(STORAGE_KEYS.SUBJECTS_BY_CLASS, JSON.stringify(synced));
+                  saveStoredSubjectsByClassForTerm(synced, targetYear, targetSemester);
                 });
                 onSubjectsByClass(synced);
               }

@@ -1,14 +1,22 @@
 import React, { useState } from 'react';
-import { School, Save, CheckCircle } from 'lucide-react';
+import { School, Save, CheckCircle, Copy } from 'lucide-react';
 import { SchoolProfile } from '../../types';
 
 interface Props {
   profile: SchoolProfile;
   onSaveProfile: (profile: SchoolProfile) => void;
   showToast: (msg: string, type?: 'success' | 'error') => void;
+  canManageCopyTerm?: boolean;
+  onOpenCopyTermModal?: () => void;
 }
 
-export const ProfilSekolahTab: React.FC<Props> = ({ profile, onSaveProfile, showToast }) => {
+export const ProfilSekolahTab: React.FC<Props> = ({
+  profile,
+  onSaveProfile,
+  showToast,
+  canManageCopyTerm = false,
+  onOpenCopyTermModal,
+}) => {
   const [formData, setFormData] = useState<SchoolProfile>({
     ...profile,
     schoolStatus: profile.schoolStatus || 'negeri',
@@ -40,9 +48,21 @@ export const ProfilSekolahTab: React.FC<Props> = ({ profile, onSaveProfile, show
               berganti seketika.
             </p>
           </div>
-          <span className="px-3.5 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 font-display font-extrabold text-xs flex items-center gap-1.5">
-            <CheckCircle className="w-4 h-4 text-emerald-600" /> Terkoneksi ke Seluruh Dokumen & e-Rapor
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            {canManageCopyTerm && onOpenCopyTermModal && (
+              <button
+                type="button"
+                onClick={onOpenCopyTermModal}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-display font-extrabold text-xs shadow-xs cursor-pointer transition"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>Salin Data Semester</span>
+              </button>
+            )}
+            <span className="px-3.5 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 font-display font-extrabold text-xs flex items-center gap-1.5">
+              <CheckCircle className="w-4 h-4 text-emerald-600" /> Terkoneksi ke Seluruh Dokumen & e-Rapor
+            </span>
+          </div>
         </div>
 
         <form onSubmit={handleSubmit} className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 bg-slate-50 p-5 rounded-3xl border border-slate-200">

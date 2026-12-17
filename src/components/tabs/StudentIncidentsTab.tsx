@@ -46,6 +46,7 @@ import {
 } from '../../types';
 import { ACADEMIC_YEARS, CLASSES_LIST } from '../../utils/storage';
 import { getLocalTimeStr, getLocalTodayStr } from '../../utils/dateUtils';
+import { doesRecordMatchTerm } from '../../utils/semesterUtils';
 import { formatNipLabel, resolveKepalaSekolah, resolveWaliKelas } from '../../utils/teacherSync';
 import { isEndiSoepraptoUser } from '../../utils/sarahAttachments';
 import {
@@ -373,11 +374,28 @@ export const StudentIncidentsTab: React.FC<Props> = ({
         }
       }
 
-      if (filterYear && rec.academicYear && rec.academicYear !== filterYear) {
-        return false;
-      }
-      if (filterSemester && rec.semester && rec.semester !== filterSemester) {
-        return false;
+      if (filterYear && filterSemester) {
+        if (
+          !doesRecordMatchTerm(
+            {
+              tahunPelajaran: rec.academicYear,
+              semester: rec.semester,
+              date: rec.date,
+              updatedAt: rec.updatedAt || rec.createdAt,
+            },
+            filterYear,
+            filterSemester
+          )
+        ) {
+          return false;
+        }
+      } else {
+        if (filterYear && rec.academicYear && rec.academicYear !== filterYear) {
+          return false;
+        }
+        if (filterSemester && rec.semester && rec.semester !== filterSemester) {
+          return false;
+        }
       }
       if (filterCategory !== 'Semua Kategori' && rec.category !== filterCategory) {
         return false;

@@ -11,6 +11,93 @@ export type RaporWatermarkMode = 'warna' | 'grayscale' | 'none';
 export const RAPOR_WATERMARK_MODE_KEY = 'serbu21_rapor_watermark_mode';
 export const RAPOR_WATERMARK_CUSTOM_IMG_KEY = 'serbu21_rapor_watermark_custom_img';
 export const RAPOR_WATERMARK_CHANGED_EVENT = 'serbu21-rapor-watermark-changed';
+export const RAPOR_TEMPLATE_PREFIX = 'serbu21_rapor_template_';
+export const RAPOR_TEMPLATE_UPDATED_EVENT = 'serbu21-rapor-template-updated';
+
+export interface RaporTemplateSettings {
+  paperSize: 'A4' | 'F4';
+  withKop: boolean;
+  printMode: 'keduanya' | 'ringkasan' | 'rapor';
+  watermarkMode: RaporWatermarkMode;
+  customWatermarkUrl?: string;
+  reportDate: string | null;
+  updatedAt?: string;
+}
+
+export function getRaporTemplateStorageKey(termSeg?: string): string {
+  const clean = String(termSeg || 'default').replace(/[^a-zA-Z0-9_-]/g, '_');
+  return `${RAPOR_TEMPLATE_PREFIX}${clean}`;
+}
+
+export function getStoredRaporTemplateSettings(termSeg?: string): RaporTemplateSettings {
+  const fallback: RaporTemplateSettings = {
+    paperSize: 'A4',
+    withKop: false,
+    printMode: 'keduanya',
+    watermarkMode: getStoredRaporWatermarkMode(),
+    customWatermarkUrl: getStoredCustomRaporWatermarkUrl(),
+    reportDate: null,
+  };
+  if (typeof window === 'undefined') return fallback;
+  try {
+    const raw =
+      (termSeg ? window.localStorage.getItem(getRaporTemplateStorageKey(termSeg)) : null) ||
+      window.localStorage.getItem(getRaporTemplateStorageKey('default'));
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as Partial<RaporTemplateSettings>;
+    return {
+      paperSize: parsed.paperSize === 'F4' ? 'F4' : 'A4',
+      withKop: Boolean(parsed.withKop),
+      printMode:
+        parsed.printMode === 'ringkasan' || parsed.printMode === 'rapor'
+          ? parsed.printMode
+          : 'keduanya',
+      watermarkMode:
+        parsed.watermarkMode === 'grayscale' || parsed.watermarkMode === 'none'
+          ? parsed.watermarkMode
+          : getStoredRaporWatermarkMode(),
+      customWatermarkUrl:
+        typeof parsed.customWatermarkUrl === 'string'
+          ? parsed.customWatermarkUrl
+          : getStoredCustomRaporWatermarkUrl(),
+      reportDate: parsed.reportDate ?? null,
+      updatedAt: parsed.updatedAt,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+export function saveStoredRaporTemplateSettings(
+  settings: Partial<RaporTemplateSettings>,
+  termSeg?: string
+): RaporTemplateSettings {
+  const current = getStoredRaporTemplateSettings(termSeg);
+  const next: RaporTemplateSettings = {
+    ...current,
+    ...settings,
+    paperSize: settings.paperSize === 'F4' ? 'F4' : settings.paperSize === 'A4' ? 'A4' : current.paperSize,
+    withKop: typeof settings.withKop === 'boolean' ? settings.withKop : current.withKop,
+    printMode:
+      settings.printMode === 'ringkasan' ||
+      settings.printMode === 'rapor' ||
+      settings.printMode === 'keduanya'
+        ? settings.printMode
+        : current.printMode,
+    updatedAt: new Date().toISOString(),
+  };
+  if (typeof window !== 'undefined') {
+    try {
+      const serialized = JSON.stringify(next);
+      window.localStorage.setItem(getRaporTemplateStorageKey(termSeg), serialized);
+      window.localStorage.setItem(getRaporTemplateStorageKey('default'), serialized);
+      window.dispatchEvent(new CustomEvent(RAPOR_TEMPLATE_UPDATED_EVENT, { detail: next }));
+    } catch {
+      // ignore quota error
+    }
+  }
+  return next;
+}
 
 export function getStoredRaporWatermarkMode(): RaporWatermarkMode {
   if (typeof window === 'undefined') return 'warna';

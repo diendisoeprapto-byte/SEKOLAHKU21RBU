@@ -26,6 +26,7 @@ export interface LearningAdminDoc {
   teacherId: string;
   teacherName: string;
   academicYear: string;
+  semester?: string;
   kelas: string;
   type: LearningDocType;
   title: string;
@@ -42,6 +43,7 @@ export interface TeachingJournal {
   teacherId: string;
   teacherName: string;
   academicYear: string;
+  semester?: string;
   kelas: string;
   date: string; // YYYY-MM-DD
   mapel: string;
@@ -65,6 +67,7 @@ export interface StudentRemedialRecord {
   teacherId: string;
   teacherName: string;
   academicYear: string;
+  semester?: string;
   kelas: string;
   studentName: string;
   subject: string;
@@ -108,6 +111,7 @@ function buildLearningDocPayload(item: LearningAdminDoc) {
     teacherId: String(item.teacherId || 't_current').slice(0, 160),
     teacherName: String(item.teacherName || 'Guru Pengajar').slice(0, 200),
     academicYear: String(item.academicYear || '2026/2027').slice(0, 40),
+    semester: item.semester !== undefined ? String(item.semester).slice(0, 40) : undefined,
     kelas: String(item.kelas || 'Kelas 6A').slice(0, 60),
     type: item.type,
     title: String(item.title || 'Modul Ajar').slice(0, 400),
@@ -127,6 +131,7 @@ function buildJournalPayload(item: TeachingJournal) {
     teacherId: String(item.teacherId || 't_current').slice(0, 160),
     teacherName: String(item.teacherName || 'Guru Pengajar').slice(0, 200),
     academicYear: String(item.academicYear || '2026/2027').slice(0, 40),
+    semester: item.semester !== undefined ? String(item.semester).slice(0, 40) : undefined,
     kelas: String(item.kelas || 'Kelas 6A').slice(0, 60),
     date: String(item.date || '').slice(0, 30),
     mapel: String(item.mapel || 'Umum').slice(0, 150),
@@ -153,6 +158,7 @@ function buildRemedialPayload(item: StudentRemedialRecord) {
     teacherId: String(item.teacherId || 't_current').slice(0, 160),
     teacherName: String(item.teacherName || 'Guru Pengajar').slice(0, 200),
     academicYear: String(item.academicYear || '2026/2027').slice(0, 40),
+    semester: item.semester !== undefined ? String(item.semester).slice(0, 40) : undefined,
     kelas: String(item.kelas || 'Kelas 6A').slice(0, 60),
     studentName: String(item.studentName || '').slice(0, 200),
     subject: String(item.subject || 'Umum').slice(0, 150),

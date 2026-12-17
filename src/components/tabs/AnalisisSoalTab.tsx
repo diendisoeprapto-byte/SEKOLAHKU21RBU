@@ -94,6 +94,10 @@ import {
   exportAnalisisTpToExcel,
   exportAnalisisTpToWord,
 } from '../../utils/cbtTpAnalysis';
+import {
+  TpSubkompetensiCategoryPanel,
+  TpSubkompetensiCategoryItem,
+} from '../TpSubkompetensiCategoryPanel';
 
 export const PAKET_SOAL_LIST = [
   'Sumatif 1 (AS 1)',
@@ -152,7 +156,7 @@ export const AnalisisSoalTab: React.FC<Props> = ({
   const [selectedPaket, setSelectedPaket] = useState<string>('Asesmen Sumatif Akhir Semester (ASAS)');
   const [selectedClass, setSelectedClass] = useState<string>(propActiveClass || 'Kelas 6A');
   const [kkm, setKkm] = useState<number>(75);
-  const [activeTab, setActiveTab] = useState<'peringkat' | 'grafik' | 'matriks' | 'distribusi' | 'kesukaran' | 'analisis-tp'>('peringkat');
+  const [activeTab, setActiveTab] = useState<'peringkat' | 'grafik' | 'matriks' | 'distribusi' | 'kesukaran' | 'analisis-tp' | 'kategori-tp'>('peringkat');
   const [tpScopeMode, setTpScopeMode] = useState<'paket' | 'all_semester'>('paket');
   const [activeChartTab, setActiveChartTab] = useState<'kesukaran' | 'pembeda' | 'ketuntasan'>('kesukaran');
   const [isClearModalOpen, setIsClearModalOpen] = useState<boolean>(false);
@@ -164,8 +168,12 @@ export const AnalisisSoalTab: React.FC<Props> = ({
     initialSelectedMapels?: string[];
   } | null>(null);
   const hasScoreUnlockAuthority = canManageLockedScores(activeUser);
-  const [cbtExams, setCbtExams] = useState<CBTExam[]>(() =>
+  const [allCbtExams, setAllCbtExams] = useState<CBTExam[]>(() =>
     getStoredCBTExams().filter(isNonTkaCbtExam)
+  );
+  const cbtExams = useMemo(
+    () => allCbtExams.filter((ex) => doesRecordMatchTerm(ex, activeYear, activeSemester)),
+    [allCbtExams, activeYear, activeSemester]
   );
   const [cbtResults, setCbtResults] = useState<CBTExamResult[]>(() =>
     getStoredCBTResults().filter((r) => !isTkaResultEntry(r) && isNonTkaCbtExam(r))
@@ -174,7 +182,7 @@ export const AnalisisSoalTab: React.FC<Props> = ({
     getLocalInklusiCpTpItems()
   );
   const [inclusionKktpMap, setInclusionKktpMap] = useState<InclusionKktpMap>(() =>
-    getStoredInclusionKktpMap()
+    getStoredInclusionKktpMap(activeYear, activeSemester)
   );
   const hasManualFilterRef = React.useRef<boolean>(false);
   const effectiveKkm = Math.min(100, Math.max(0, Number.isFinite(kkm) ? kkm : 75));
@@ -216,12 +224,13 @@ export const AnalisisSoalTab: React.FC<Props> = ({
 
   React.useEffect(() => {
     const refreshData = () => {
-      setCbtExams(getStoredCBTExams().filter(isNonTkaCbtExam));
+      setAllCbtExams(getStoredCBTExams().filter(isNonTkaCbtExam));
       setCbtResults(
         getStoredCBTResults().filter((r) => !isTkaResultEntry(r) && isNonTkaCbtExam(r))
       );
-      setInclusionKktpMap(getStoredInclusionKktpMap());
+      setInclusionKktpMap(getStoredInclusionKktpMap(activeYear, activeSemester));
     };
+    refreshData();
     const unsubInklusi = subscribeToInklusiCurriculum(
       (list) => setInklusiItems(list),
       () => {},
@@ -240,7 +249,7 @@ export const AnalisisSoalTab: React.FC<Props> = ({
       window.removeEventListener(KKTP_INKLUSI_UPDATED_EVENT, refreshData);
       window.removeEventListener('storage', refreshData);
     };
-  }, [profile?.npsn]);
+  }, [profile?.npsn, activeYear, activeSemester]);
 
   const submittedExamBuckets = useMemo(() => {
     const map = new Map<
@@ -1718,6 +1727,7 @@ export const AnalisisSoalTab: React.FC<Props> = ({
               [
                 { id: 'peringkat', label: 'Peringkat & Tie-Breaker HOTS', badge: studentAnalysisRows.length },
                 { id: 'analisis-tp', label: 'Analisis Ketercapaian per TP', badge: tpAnalysis.summaryRows.length },
+                { id: 'kategori-tp', label: 'Kategori TP (KKTP)', badge: tpAnalysis.summaryRows.length },
                 { id: 'grafik', label: 'Grafik Performa & Ketuntasan' },
                 { id: 'matriks', label: 'Matriks Analisis Butir Soal', badge: questionCount },
                 { id: 'distribusi', label: 'Distribusi Nilai Perolehan' },
@@ -2676,11 +2686,15 @@ export const AnalisisSoalTab: React.FC<Props> = ({
                             <td className="p-3 text-center font-mono font-black tabular-nums">
                               <span
                                 className={`px-2 py-0.5 rounded-md ${
-                                  row.avgPercent >= 75
+                                  row.categoryCode === 'SB'
                                     ? 'bg-emerald-100 text-emerald-800'
-                                    : row.avgPercent >= 60
-                                    ? 'bg-amber-100 text-amber-800'
-                                    : 'bg-rose-100 text-rose-800'
+                                    : row.categoryCode === 'B'
+                                    ? 'bg-blue-100 text-blue-800'
+                                    : row.categoryCode === 'C'
+                                    ? 'bg-yellow-100 text-yellow-900'
+                                    : row.categoryCode === 'PI'
+                                    ? 'bg-red-100 text-red-800'
+                                    : 'bg-slate-100 text-slate-600'
                                 }`}
                               >
                                 {row.avgPercent}%
@@ -2695,14 +2709,26 @@ export const AnalisisSoalTab: React.FC<Props> = ({
                             <td className="p-3 text-center whitespace-nowrap">
                               <span
                                 className={`px-2.5 py-1 rounded-lg text-[10px] font-black border ${
-                                  row.statusDayaSerap === 'Tuntas/Baik'
-                                    ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
-                                    : row.statusDayaSerap === 'Cukup'
-                                    ? 'bg-amber-100 text-amber-900 border-amber-300'
-                                    : 'bg-rose-100 text-rose-900 border-rose-300'
+                                  row.categoryCode === 'SB'
+                                    ? 'bg-emerald-600 text-white border-emerald-700'
+                                    : row.categoryCode === 'B'
+                                    ? 'bg-blue-600 text-white border-blue-700'
+                                    : row.categoryCode === 'C'
+                                    ? 'bg-yellow-400 text-slate-950 border-yellow-500'
+                                    : row.categoryCode === 'PI'
+                                    ? 'bg-red-600 text-white border-red-700'
+                                    : 'bg-slate-100 text-slate-600 border-slate-200'
                                 }`}
                               >
-                                {row.statusDayaSerap}
+                                {row.categoryCode === 'SB'
+                                  ? 'Sangat Baik (Hijau)'
+                                  : row.categoryCode === 'B'
+                                  ? 'Baik (Biru)'
+                                  : row.categoryCode === 'C'
+                                  ? 'Cukup (Kuning)'
+                                  : row.categoryCode === 'PI'
+                                  ? 'Kurang (Merah)'
+                                  : 'Belum Diuji'}
                               </span>
                             </td>
                           </tr>
@@ -2831,6 +2857,51 @@ export const AnalisisSoalTab: React.FC<Props> = ({
             )}
           </div>
         )}
+
+        {/* TAB 7: KATEGORI TP SESUAI KRITERIA KKTP (KURANG, CUKUP, BAIK, SANGAT BAIK) */}
+        {activeTab === 'kategori-tp' && (() => {
+          const cbtCategoryItems: TpSubkompetensiCategoryItem[] = tpAnalysis.summaryRows.map(
+            (row) => ({
+              key: row.kode_tp,
+              kode: row.kode_tp,
+              deskripsi: row.deskripsi_tp,
+              secondaryLabel:
+                row.tp_source === 'inklusi'
+                  ? `Adaptif Inklusi${row.jenis_inklusi ? ` (${row.jenis_inklusi})` : ''}`
+                  : row.tp_source === 'campuran'
+                  ? 'Reguler + Inklusi'
+                  : 'TP Reguler',
+              questionNumberLabels: row.questionNumberLabels,
+              questionCount: row.questionCount,
+              avgPercent: row.avgPercent,
+              tuntasCount: row.tuntasCount,
+              belumTuntasCount: row.belumTuntasCount,
+              evaluatedStudentCount: row.evaluatedStudentCount,
+              categoryCode: row.categoryCode,
+              countsByCategory: row.countsByCategory,
+              kurangStudents: row.kurangStudents,
+            })
+          );
+
+          return (
+            <TpSubkompetensiCategoryPanel
+              mode="CBT"
+              title={`Pemetaan Kategori TP CBT (${selectedMapel})`}
+              subtitle={`Pengelompokan TP ke dalam kategori warna KKTP: Merah (Kurang), Kuning (Cukup), Biru (Baik), dan Hijau (Sangat Baik) untuk ${
+                selectedClass === 'all' ? 'Semua Kelas' : selectedClass
+              } · ${
+                tpScopeMode === 'all_semester' ? 'Gabungan CBT Semester Ini' : selectedPaket
+              }.`}
+              kkm={effectiveKkm}
+              items={cbtCategoryItems}
+              totalQuestions={tpAnalysis.totalEvaluatedQuestions}
+              unmappedCount={tpAnalysis.unmappedQuestionCount}
+              onExportExcel={handleExportTpExcel}
+              scopeMode={tpScopeMode}
+              onChangeScopeMode={setTpScopeMode}
+            />
+          );
+        })()}
 
         {/* Blok Pengesahan Resmi Kepala Sekolah & Wali Kelas (Khusus Cetak / PDF) */}
         <div className="hidden print-only print-avoid-break pt-6 mt-4 border-t border-slate-300 text-xs text-slate-900">

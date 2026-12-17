@@ -24,43 +24,62 @@ import { getActiveSchoolNpsn } from './examAnswerKeyFirestore';
 import { IMMUTABLE_BUNDLE_IDS } from './immutableStorage';
 import { CP_TP_REGULER_COLLECTION } from './cpTpRegulerFirestore';
 import { INKLUSI_CP_TP_COLLECTION, getInklusiGroupDocId } from './inklusiCurriculumFirestore';
+import {
+  getActiveFilters,
+  getStoredSubjectsByClass,
+  saveStoredSubjectsByClassForTerm,
+  STORAGE_KEYS,
+} from './storage';
+import {
+  isDefaultInitialTerm,
+  isSemesterOneLabel,
+  makeTermSegment,
+  normalizeSemesterLabel,
+} from './semesterUtils';
 
-export async function clearAllCpTpRegulerStorageAndCloud(npsn?: string): Promise<number> {
+export async function clearAllCpTpRegulerStorageAndCloud(
+  npsn?: string,
+  academicYear?: string,
+  semester?: string
+): Promise<number> {
   guardReadOnlyFirestore('Kosongkan CP & TP Reguler');
   const tenant = getActiveSchoolNpsn(npsn);
+  const filters = getActiveFilters();
+  const targetYear = academicYear || filters.year;
+  const targetSem = normalizeSemesterLabel(semester || filters.semester);
+  const isDefaultTerm = isDefaultInitialTerm(targetYear, targetSem);
   let deletedCount = 0;
   let clearedByClass: Record<string, any[]> = {};
 
-  // 1. Bersihkan localStorage terkait subjek / CP TP reguler
+  // 1. Bersihkan localStorage terkait subjek / CP TP reguler pada term aktif saja
   try {
-    const rawSubjectsByClass = localStorage.getItem('serbu21_data_subjects_by_class');
-    if (rawSubjectsByClass) {
-      const parsed = JSON.parse(rawSubjectsByClass);
-      if (parsed && typeof parsed === 'object') {
-        Object.keys(parsed).forEach((cls) => {
-          if (Array.isArray(parsed[cls])) {
-            parsed[cls] = parsed[cls].map((sub: any) => ({
-              ...sub,
-              description: '',
-              tujuanPembelajaran: [],
-            }));
-            deletedCount += 1;
-          }
-        });
-        clearedByClass = parsed;
-        localStorage.setItem('serbu21_data_subjects_by_class', JSON.stringify(parsed));
-      }
+    const parsed = getStoredSubjectsByClass(targetYear, targetSem);
+    if (parsed && typeof parsed === 'object' && Object.keys(parsed).length > 0) {
+      Object.keys(parsed).forEach((cls) => {
+        if (Array.isArray(parsed[cls])) {
+          parsed[cls] = parsed[cls].map((sub: any) => ({
+            ...sub,
+            description: '',
+            tujuanPembelajaran: [],
+          }));
+          deletedCount += 1;
+        }
+      });
+      clearedByClass = parsed;
+      saveStoredSubjectsByClassForTerm(parsed, targetYear, targetSem);
     }
-    const rawSubjects = localStorage.getItem('serbu21_data_subjects');
-    if (rawSubjects) {
-      const parsed = JSON.parse(rawSubjects);
-      if (Array.isArray(parsed)) {
-        const cleared = parsed.map((sub: any) => ({
-          ...sub,
-          description: '',
-          tujuanPembelajaran: [],
-        }));
-        localStorage.setItem('serbu21_data_subjects', JSON.stringify(cleared));
+    if (isDefaultTerm) {
+      const rawSubjects = localStorage.getItem(STORAGE_KEYS.SUBJECTS);
+      if (rawSubjects) {
+        const parsedSubs = JSON.parse(rawSubjects);
+        if (Array.isArray(parsedSubs)) {
+          const cleared = parsedSubs.map((sub: any) => ({
+            ...sub,
+            description: '',
+            tujuanPembelajaran: [],
+          }));
+          localStorage.setItem(STORAGE_KEYS.SUBJECTS, JSON.stringify(cleared));
+        }
       }
     }
   } catch {}
@@ -74,13 +93,21 @@ export async function clearAllCpTpRegulerStorageAndCloud(npsn?: string): Promise
 
   try {
     const nowTs = Date.now();
-    // 2. Kosongkan seluruh dokumen terpisah pada `cp_tp_reguler`
-    const colSnap = await getDocs(query(collection(db, 'schools', tenant, CP_TP_REGULER_COLLECTION), limit(400)));
+    // 2. Kosongkan dokumen pada `cp_tp_reguler` yang sesuai dengan term aktif
+    const colSnap = await getDocs(query(collection(db, 'schools', tenant, CP_TP_REGULER_COLLECTION), limit(800)));
     if (!colSnap.empty) {
-      const docsList = colSnap.docs;
-      for (let i = 0; i < docsList.length; i += 150) {
+      const matchingDocs = colSnap.docs.filter((d) => {
+        const data = d.data() || {};
+        const docYear = String(data.tahunPelajaran || data.subject?.tahun_ajaran || '2026/2027').trim();
+        const docSem = String(data.semester || data.subject?.semester || 'Semester 1').trim();
+        return (
+          docYear === targetYear.trim() &&
+          isSemesterOneLabel(docSem) === isSemesterOneLabel(targetSem)
+        );
+      });
+      for (let i = 0; i < matchingDocs.length; i += 150) {
         const batch = writeBatch(db);
-        docsList.slice(i, i + 150).forEach((d) => {
+        matchingDocs.slice(i, i + 150).forEach((d) => {
           const data = d.data() || {};
           const prevSub = data.subject && typeof data.subject === 'object' ? data.subject : {};
           batch.set(
@@ -102,24 +129,45 @@ export async function clearAllCpTpRegulerStorageAndCloud(npsn?: string): Promise
       }
     }
 
-    // 3. Sinkronkan juga tombstone di bundled/cp_tp lama
+    // 3. Sinkronkan ke bundled/cp_tp sesuai term
     const ref = doc(db, 'schools', tenant, 'bundled', IMMUTABLE_BUNDLE_IDS.CP_TP);
-    await withFirestoreWriteTimeout(
-      setDoc(
-        ref,
-        sanitizeForFirestore({
-          bundleId: IMMUTABLE_BUNDLE_IDS.CP_TP,
-          npsn: tenant,
-          subjectsByClass: clearedByClass,
-          cpClearedAt: nowTs,
-          updatedAt: nowTs,
-          serverTime: serverTimestamp(),
-        }),
-        { merge: true }
-      ),
-      'clear_bundled_cp_tp_reguler',
-      8000
-    );
+    if (isDefaultTerm) {
+      await withFirestoreWriteTimeout(
+        setDoc(
+          ref,
+          sanitizeForFirestore({
+            bundleId: IMMUTABLE_BUNDLE_IDS.CP_TP,
+            npsn: tenant,
+            subjectsByClass: clearedByClass,
+            cpClearedAt: nowTs,
+            updatedAt: nowTs,
+            serverTime: serverTimestamp(),
+          }),
+          { merge: true }
+        ),
+        'clear_bundled_cp_tp_reguler',
+        8000
+      );
+    } else {
+      const termSeg = makeTermSegment(targetYear, targetSem);
+      await withFirestoreWriteTimeout(
+        setDoc(
+          ref,
+          sanitizeForFirestore({
+            bundleId: IMMUTABLE_BUNDLE_IDS.CP_TP,
+            npsn: tenant,
+            subjectsByTerm: {
+              [termSeg]: clearedByClass,
+            },
+            updatedAt: nowTs,
+            serverTime: serverTimestamp(),
+          }),
+          { merge: true }
+        ),
+        'clear_bundled_cp_tp_reguler_term',
+        8000
+      );
+    }
   } catch (err) {
     if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
     const tech = formatFirebaseTechnicalError(err);
@@ -133,22 +181,35 @@ export async function clearAllCpTpRegulerStorageAndCloud(npsn?: string): Promise
 
 export async function clearAllCpTpInklusiStorageAndCloud(
   npsn?: string,
-  academicYear?: string
+  academicYear?: string,
+  semester?: string
 ): Promise<number> {
   guardReadOnlyFirestore('Kosongkan CP & TP Inklusi');
   const tenant = getActiveSchoolNpsn(npsn);
   let count = 0;
   let remainingList: any[] = [];
 
+  const matchesTargetTerm = (it: any): boolean => {
+    if (academicYear && academicYear !== 'ALL') {
+      const itYear = String(it?.tahun_ajaran || '2026/2027').trim();
+      if (itYear !== academicYear.trim()) return false;
+    }
+    if (semester && semester !== 'ALL') {
+      const itSem = String(it?.semester || '1').trim();
+      if (!itSem.toLowerCase().includes('semua') && isSemesterOneLabel(itSem) !== isSemesterOneLabel(semester)) {
+        return false;
+      }
+    }
+    return true;
+  };
+
   try {
     const raw = localStorage.getItem('serbu21_data_inklusi_cp_tp');
     if (raw) {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) {
-        if (academicYear && academicYear !== 'ALL') {
-          remainingList = parsed.filter(
-            (it: any) => String(it.tahun_ajaran || '2026/2027').trim() !== academicYear.trim()
-          );
+        if ((academicYear && academicYear !== 'ALL') || (semester && semester !== 'ALL')) {
+          remainingList = parsed.filter((it: any) => !matchesTargetTerm(it));
           count = parsed.length - remainingList.length;
           localStorage.setItem('serbu21_data_inklusi_cp_tp', JSON.stringify(remainingList));
         } else {
@@ -173,8 +234,11 @@ export async function clearAllCpTpInklusiStorageAndCloud(
       query(collection(db, 'schools', tenant, INKLUSI_CP_TP_COLLECTION), limit(500))
     );
 
+    const hasTermFilter =
+      (academicYear && academicYear !== 'ALL') || (semester && semester !== 'ALL');
+
     if (!colSnap.empty) {
-      if (academicYear && academicYear !== 'ALL') {
+      if (hasTermFilter) {
         const remainingByDoc = new Map<string, Record<string, any>>();
         remainingList.forEach((it) => {
           const dId = getInklusiGroupDocId(it.jenis_inklusi, it.kelas_fase, it.mata_pelajaran);
@@ -192,7 +256,7 @@ export async function clearAllCpTpInklusiStorageAndCloud(
               const filtered: Record<string, any> = {};
               let removed = false;
               Object.entries(data.itemsById).forEach(([k, val]: [string, any]) => {
-                if (String(val?.tahun_ajaran || '2026/2027').trim() === academicYear.trim()) {
+                if (matchesTargetTerm(val)) {
                   removed = true;
                 } else {
                   filtered[k] = val;
@@ -212,7 +276,7 @@ export async function clearAllCpTpInklusiStorageAndCloud(
                   );
                 }
               }
-            } else if (String(data?.tahun_ajaran || '2026/2027').trim() === academicYear.trim()) {
+            } else if (matchesTargetTerm(data)) {
               batch.delete(d.ref);
             }
           });
@@ -230,7 +294,7 @@ export async function clearAllCpTpInklusiStorageAndCloud(
 
     // Sinkronkan juga ke bundled/cp_tp lama
     const ref = doc(db, 'schools', tenant, 'bundled', IMMUTABLE_BUNDLE_IDS.CP_TP);
-    if (academicYear && academicYear !== 'ALL') {
+    if (hasTermFilter) {
       const inklusiById: Record<string, any> = {};
       remainingList.forEach((it: any) => {
         inklusiById[it.id] = sanitizeForFirestore(it);
@@ -279,8 +343,12 @@ export async function clearAllCpTpInklusiStorageAndCloud(
   return Math.max(1, count);
 }
 
-export async function clearAllCpTpGlobalStorageAndCloud(npsn?: string): Promise<number> {
-  const cReg = await clearAllCpTpRegulerStorageAndCloud(npsn);
-  const cInk = await clearAllCpTpInklusiStorageAndCloud(npsn);
+export async function clearAllCpTpGlobalStorageAndCloud(
+  npsn?: string,
+  academicYear?: string,
+  semester?: string
+): Promise<number> {
+  const cReg = await clearAllCpTpRegulerStorageAndCloud(npsn, academicYear, semester);
+  const cInk = await clearAllCpTpInklusiStorageAndCloud(npsn, academicYear, semester);
   return cReg + cInk;
 }

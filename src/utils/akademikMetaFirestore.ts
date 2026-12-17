@@ -15,19 +15,29 @@ import {
 } from './firebase';
 import {
   IMMUTABLE_BUNDLE_IDS,
-  sanitizeBundleSegment,
   stripUndefinedDeep,
   subscribeToBundledDoc,
 } from './immutableStorage';
 import {
   STORAGE_KEYS,
+  getActiveFilters,
   getStoredReportNotesForTerm,
   saveStoredReportNotesForTerm,
   runWithoutStorageSync,
   safeSetLocalStorage,
   saveStoredTKACpTp,
+  saveStoredEkskulListForTerm,
+  saveStoredCBTDurations,
+  saveStoredCBTActivePackages,
+  saveStoredTKADurations,
+  saveStoredTKAActivePackages,
 } from './storage';
-import { isSemesterOneLabel } from './semesterUtils';
+import {
+  isDefaultInitialTerm,
+  isSemesterOneLabel,
+  makeTermSegment,
+  normalizeSemesterLabel,
+} from './semesterUtils';
 import { StudentReportNotes, TKACpTp } from '../types';
 
 export interface EkskulItem {
@@ -62,14 +72,65 @@ export interface AkademikMetaBundlePayload {
   >;
   ekskulList?: EkskulItem[];
   ekskulListUpdatedAt?: number;
+  ekskulListByTerm?: Record<
+    string,
+    {
+      year: string;
+      semester: string;
+      list: EkskulItem[];
+      updatedAt: number;
+    }
+  >;
   assessmentCounts?: Record<string, number>;
   tkaCpTp?: TKACpTp[];
   tkaCpTpUpdatedAt?: number;
+  tkaCpTpByTerm?: Record<
+    string,
+    {
+      year: string;
+      semester: string;
+      list: TKACpTp[];
+      updatedAt: number;
+    }
+  >;
+  cbtDurationsByTerm?: Record<
+    string,
+    {
+      year: string;
+      semester: string;
+      durations: Record<string, number>;
+      updatedAt: number;
+    }
+  >;
+  cbtActivePackagesByTerm?: Record<
+    string,
+    {
+      year: string;
+      semester: string;
+      activePackages: Record<string, boolean>;
+      updatedAt: number;
+    }
+  >;
+  tkaDurationsByTerm?: Record<
+    string,
+    {
+      year: string;
+      semester: string;
+      durations: Record<string, number>;
+      updatedAt: number;
+    }
+  >;
+  tkaActivePackagesByTerm?: Record<
+    string,
+    {
+      year: string;
+      semester: string;
+      activePackages: Record<string, boolean>;
+      updatedAt: number;
+    }
+  >;
   updatedAt?: number;
 }
-
-const makeTermSegment = (year: string, semester: string): string =>
-  `${sanitizeBundleSegment(year)}__${sanitizeBundleSegment(semester)}`;
 
 function emitAkademikMetaUpdated(detail?: Record<string, any>): void {
   if (typeof window === 'undefined') return;
@@ -77,32 +138,15 @@ function emitAkademikMetaUpdated(detail?: Record<string, any>): void {
   window.dispatchEvent(new Event('sekolahku-cloud-sync-updated'));
 }
 
-export async function saveReportNotesForTermToCloud(
-  year: string,
-  semester: string,
-  notes: Record<string, StudentReportNotes>,
-  npsnInput?: string
+async function writeAkademikMetaPatch(
+  payload: Record<string, any>,
+  actionLabel: string,
+  npsnInput?: string,
+  throwOnError = false
 ): Promise<boolean> {
   if (isCurrentSessionReadOnly()) return false;
-  guardReadOnlyFirestore('Simpan Catatan Wali Kelas');
+  guardReadOnlyFirestore(actionLabel);
   const npsn = resolveTenantNpsn(npsnInput);
-  const termSeg = makeTermSegment(year, semester);
-  const nowTs = Date.now();
-  const cleanNotes = stripUndefinedDeep(notes || {});
-
-  const payload = {
-    bundleId: IMMUTABLE_BUNDLE_IDS.AKADEMIK_META,
-    npsn,
-    reportNotesByTerm: {
-      [termSeg]: {
-        year,
-        semester,
-        notes: cleanNotes,
-        updatedAt: nowTs,
-      },
-    },
-    updatedAt: nowTs,
-  };
 
   if (isFirestoreQuotaPaused()) {
     enqueueOutboxWrite(
@@ -112,120 +156,10 @@ export async function saveReportNotesForTermToCloud(
       true
     );
     notifyCloudSyncState('offline');
-    return false;
-  }
-
-  try {
-    await setDoc(
-      doc(db, 'schools', npsn, 'bundled', IMMUTABLE_BUNDLE_IDS.AKADEMIK_META),
-      sanitizeForFirestore({ ...payload, serverTime: serverTimestamp() }),
-      { merge: true }
-    );
-    notifyCloudSyncState('connected');
-    return true;
-  } catch (err) {
-    if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
-    if (!isPermissionDeniedError(err)) {
-      enqueueOutboxWrite(
-        ['schools', npsn, 'bundled', IMMUTABLE_BUNDLE_IDS.AKADEMIK_META],
-        'set',
-        payload,
-        true
-      );
+    if (throwOnError) {
+      throw new Error('[resource-exhausted] Kuota tulis harian Firestore sedang terjeda sementara.');
     }
-    console.warn('Simpan report notes cloud error:', formatFirebaseTechnicalError(err).display);
     return false;
-  }
-}
-
-export async function savePenilaianEkskulForTermToCloud(
-  year: string,
-  semester: string,
-  data: Record<string, any[]>,
-  npsnInput?: string
-): Promise<boolean> {
-  if (isCurrentSessionReadOnly()) return false;
-  guardReadOnlyFirestore('Simpan Penilaian Ekskul');
-  const npsn = resolveTenantNpsn(npsnInput);
-  const termSeg = makeTermSegment(year, semester);
-  const nowTs = Date.now();
-  const cleanData = sanitizeForFirestore(data || {});
-
-  const payload = sanitizeForFirestore({
-    bundleId: IMMUTABLE_BUNDLE_IDS.AKADEMIK_META,
-    npsn,
-    penilaianEkskulByTerm: {
-      [termSeg]: {
-        year,
-        semester,
-        data: cleanData,
-        updatedAt: nowTs,
-      },
-    },
-    updatedAt: nowTs,
-  });
-
-  if (isFirestoreQuotaPaused()) {
-    enqueueOutboxWrite(
-      ['schools', npsn, 'bundled', IMMUTABLE_BUNDLE_IDS.AKADEMIK_META],
-      'set',
-      payload,
-      true
-    );
-    notifyCloudSyncState('offline');
-    return false;
-  }
-
-  try {
-    await setDoc(
-      doc(db, 'schools', npsn, 'bundled', IMMUTABLE_BUNDLE_IDS.AKADEMIK_META),
-      sanitizeForFirestore({ ...payload, serverTime: serverTimestamp() }),
-      { merge: true }
-    );
-    notifyCloudSyncState('connected');
-    return true;
-  } catch (err) {
-    if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
-    if (!isPermissionDeniedError(err)) {
-      enqueueOutboxWrite(
-        ['schools', npsn, 'bundled', IMMUTABLE_BUNDLE_IDS.AKADEMIK_META],
-        'set',
-        payload,
-        true
-      );
-    }
-    console.warn('Simpan penilaian ekskul cloud error:', formatFirebaseTechnicalError(err).display);
-    return false;
-  }
-}
-
-export async function saveEkskulListToCloud(
-  ekskulList: EkskulItem[],
-  npsnInput?: string
-): Promise<boolean> {
-  if (isCurrentSessionReadOnly()) return false;
-  guardReadOnlyFirestore('Simpan Daftar Ekstrakurikuler');
-  const npsn = resolveTenantNpsn(npsnInput);
-  const nowTs = Date.now();
-  const cleanList = sanitizeForFirestore(ekskulList || []);
-
-  const payload = sanitizeForFirestore({
-    bundleId: IMMUTABLE_BUNDLE_IDS.AKADEMIK_META,
-    npsn,
-    ekskulList: cleanList,
-    ekskulListUpdatedAt: nowTs,
-    updatedAt: nowTs,
-  });
-
-  if (isFirestoreQuotaPaused()) {
-    enqueueOutboxWrite(
-      ['schools', npsn, 'bundled', IMMUTABLE_BUNDLE_IDS.AKADEMIK_META],
-      'set',
-      payload,
-      true
-    );
-    notifyCloudSyncState('offline');
-    throw new Error('[resource-exhausted] Kuota tulis harian Firestore sedang terjeda sementara.');
   }
 
   try {
@@ -247,10 +181,107 @@ export async function saveEkskulListToCloud(
       );
     }
     const tech = formatFirebaseTechnicalError(err);
-    const e = new Error(tech.display) as Error & { code?: string };
-    e.code = tech.code;
-    throw e;
+    console.warn(`${actionLabel} cloud error:`, tech.display);
+    if (throwOnError) {
+      const e = new Error(tech.display) as Error & { code?: string };
+      e.code = tech.code;
+      throw e;
+    }
+    return false;
   }
+}
+
+export async function saveReportNotesForTermToCloud(
+  year: string,
+  semester: string,
+  notes: Record<string, StudentReportNotes>,
+  npsnInput?: string
+): Promise<boolean> {
+  const npsn = resolveTenantNpsn(npsnInput);
+  const termSeg = makeTermSegment(year, semester);
+  const nowTs = Date.now();
+  const cleanNotes = stripUndefinedDeep(notes || {});
+
+  const payload = {
+    bundleId: IMMUTABLE_BUNDLE_IDS.AKADEMIK_META,
+    npsn,
+    reportNotesByTerm: {
+      [termSeg]: {
+        year,
+        semester,
+        notes: cleanNotes,
+        updatedAt: nowTs,
+      },
+    },
+    updatedAt: nowTs,
+  };
+
+  return writeAkademikMetaPatch(payload, 'Simpan Catatan Wali Kelas', npsnInput, false);
+}
+
+export async function savePenilaianEkskulForTermToCloud(
+  year: string,
+  semester: string,
+  data: Record<string, any[]>,
+  npsnInput?: string
+): Promise<boolean> {
+  const npsn = resolveTenantNpsn(npsnInput);
+  const termSeg = makeTermSegment(year, semester);
+  const nowTs = Date.now();
+  const cleanData = sanitizeForFirestore(data || {});
+
+  const payload = sanitizeForFirestore({
+    bundleId: IMMUTABLE_BUNDLE_IDS.AKADEMIK_META,
+    npsn,
+    penilaianEkskulByTerm: {
+      [termSeg]: {
+        year,
+        semester,
+        data: cleanData,
+        updatedAt: nowTs,
+      },
+    },
+    updatedAt: nowTs,
+  });
+
+  return writeAkademikMetaPatch(payload, 'Simpan Penilaian Ekskul', npsnInput, false);
+}
+
+export async function saveEkskulListToCloud(
+  ekskulList: EkskulItem[],
+  npsnInput?: string,
+  year?: string,
+  semester?: string
+): Promise<boolean> {
+  const filters = getActiveFilters();
+  const targetYear = year || filters.year;
+  const targetSem = normalizeSemesterLabel(semester || filters.semester);
+  const npsn = resolveTenantNpsn(npsnInput);
+  const termSeg = makeTermSegment(targetYear, targetSem);
+  const nowTs = Date.now();
+  const cleanList = sanitizeForFirestore(ekskulList || []);
+
+  const payload = sanitizeForFirestore({
+    bundleId: IMMUTABLE_BUNDLE_IDS.AKADEMIK_META,
+    npsn,
+    ...(isDefaultInitialTerm(targetYear, targetSem)
+      ? {
+          ekskulList: cleanList,
+          ekskulListUpdatedAt: nowTs,
+        }
+      : {}),
+    ekskulListByTerm: {
+      [termSeg]: {
+        year: targetYear,
+        semester: targetSem,
+        list: cleanList,
+        updatedAt: nowTs,
+      },
+    },
+    updatedAt: nowTs,
+  });
+
+  return writeAkademikMetaPatch(payload, 'Simpan Daftar Ekstrakurikuler', npsnInput, true);
 }
 
 export async function saveAssessmentCountsMapToCloud(
@@ -270,66 +301,144 @@ export async function saveAssessmentCountsMapToCloud(
     updatedAt: nowTs,
   });
 
-  if (isFirestoreQuotaPaused()) {
-    enqueueOutboxWrite(
-      ['schools', npsn, 'bundled', IMMUTABLE_BUNDLE_IDS.AKADEMIK_META],
-      'set',
-      payload,
-      true
-    );
-    return false;
-  }
-
-  try {
-    await setDoc(
-      doc(db, 'schools', npsn, 'bundled', IMMUTABLE_BUNDLE_IDS.AKADEMIK_META),
-      sanitizeForFirestore({ ...payload, serverTime: serverTimestamp() }),
-      { merge: true }
-    );
-    return true;
-  } catch (err) {
-    if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
-    return false;
-  }
+  return writeAkademikMetaPatch(payload, 'Simpan Kolom Asesmen', npsnInput, false);
 }
 
 export async function saveTkaCpTpToCloud(
   cpList: any[],
+  npsnInput?: string,
+  year?: string,
+  semester?: string
+): Promise<boolean> {
+  const filters = getActiveFilters();
+  const targetYear = year || filters.year;
+  const targetSem = normalizeSemesterLabel(semester || filters.semester);
+  const npsn = resolveTenantNpsn(npsnInput);
+  const termSeg = makeTermSegment(targetYear, targetSem);
+  const nowTs = Date.now();
+  const cleanList = sanitizeForFirestore(cpList || []);
+
+  const payload = sanitizeForFirestore({
+    bundleId: IMMUTABLE_BUNDLE_IDS.AKADEMIK_META,
+    npsn,
+    ...(isDefaultInitialTerm(targetYear, targetSem)
+      ? {
+          tkaCpTp: cleanList,
+          tkaCpTpUpdatedAt: nowTs,
+        }
+      : {}),
+    tkaCpTpByTerm: {
+      [termSeg]: {
+        year: targetYear,
+        semester: targetSem,
+        list: cleanList,
+        updatedAt: nowTs,
+      },
+    },
+    updatedAt: nowTs,
+  });
+
+  return writeAkademikMetaPatch(payload, 'Simpan CP & TP TKA', npsnInput, false);
+}
+
+export async function saveCbtDurationsForTermToCloud(
+  year: string,
+  semester: string,
+  durations: Record<string, number>,
   npsnInput?: string
 ): Promise<boolean> {
-  if (isCurrentSessionReadOnly()) return false;
-  guardReadOnlyFirestore('Simpan CP & TP TKA');
   const npsn = resolveTenantNpsn(npsnInput);
+  const termSeg = makeTermSegment(year, semester);
   const nowTs = Date.now();
   const payload = sanitizeForFirestore({
     bundleId: IMMUTABLE_BUNDLE_IDS.AKADEMIK_META,
     npsn,
-    tkaCpTp: sanitizeForFirestore(cpList || []),
-    tkaCpTpUpdatedAt: nowTs,
+    cbtDurationsByTerm: {
+      [termSeg]: {
+        year,
+        semester: normalizeSemesterLabel(semester),
+        durations: sanitizeForFirestore(durations || {}),
+        updatedAt: nowTs,
+      },
+    },
     updatedAt: nowTs,
   });
+  return writeAkademikMetaPatch(payload, 'Simpan Durasi CBT', npsnInput, false);
+}
 
-  if (isFirestoreQuotaPaused()) {
-    enqueueOutboxWrite(
-      ['schools', npsn, 'bundled', IMMUTABLE_BUNDLE_IDS.AKADEMIK_META],
-      'set',
-      payload,
-      true
-    );
-    return false;
-  }
+export async function saveCbtActivePackagesForTermToCloud(
+  year: string,
+  semester: string,
+  activePackages: Record<string, boolean>,
+  npsnInput?: string
+): Promise<boolean> {
+  const npsn = resolveTenantNpsn(npsnInput);
+  const termSeg = makeTermSegment(year, semester);
+  const nowTs = Date.now();
+  const payload = sanitizeForFirestore({
+    bundleId: IMMUTABLE_BUNDLE_IDS.AKADEMIK_META,
+    npsn,
+    cbtActivePackagesByTerm: {
+      [termSeg]: {
+        year,
+        semester: normalizeSemesterLabel(semester),
+        activePackages: sanitizeForFirestore(activePackages || {}),
+        updatedAt: nowTs,
+      },
+    },
+    updatedAt: nowTs,
+  });
+  return writeAkademikMetaPatch(payload, 'Simpan Status Aktif CBT', npsnInput, false);
+}
 
-  try {
-    await setDoc(
-      doc(db, 'schools', npsn, 'bundled', IMMUTABLE_BUNDLE_IDS.AKADEMIK_META),
-      sanitizeForFirestore({ ...payload, serverTime: serverTimestamp() }),
-      { merge: true }
-    );
-    return true;
-  } catch (err) {
-    if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
-    return false;
-  }
+export async function saveTkaDurationsForTermToCloud(
+  year: string,
+  semester: string,
+  durations: Record<string, number>,
+  npsnInput?: string
+): Promise<boolean> {
+  const npsn = resolveTenantNpsn(npsnInput);
+  const termSeg = makeTermSegment(year, semester);
+  const nowTs = Date.now();
+  const payload = sanitizeForFirestore({
+    bundleId: IMMUTABLE_BUNDLE_IDS.AKADEMIK_META,
+    npsn,
+    tkaDurationsByTerm: {
+      [termSeg]: {
+        year,
+        semester: normalizeSemesterLabel(semester),
+        durations: sanitizeForFirestore(durations || {}),
+        updatedAt: nowTs,
+      },
+    },
+    updatedAt: nowTs,
+  });
+  return writeAkademikMetaPatch(payload, 'Simpan Durasi TKA', npsnInput, false);
+}
+
+export async function saveTkaActivePackagesForTermToCloud(
+  year: string,
+  semester: string,
+  activePackages: Record<string, boolean>,
+  npsnInput?: string
+): Promise<boolean> {
+  const npsn = resolveTenantNpsn(npsnInput);
+  const termSeg = makeTermSegment(year, semester);
+  const nowTs = Date.now();
+  const payload = sanitizeForFirestore({
+    bundleId: IMMUTABLE_BUNDLE_IDS.AKADEMIK_META,
+    npsn,
+    tkaActivePackagesByTerm: {
+      [termSeg]: {
+        year,
+        semester: normalizeSemesterLabel(semester),
+        activePackages: sanitizeForFirestore(activePackages || {}),
+        updatedAt: nowTs,
+      },
+    },
+    updatedAt: nowTs,
+  });
+  return writeAkademikMetaPatch(payload, 'Simpan Status Aktif TKA', npsnInput, false);
 }
 
 export function subscribeToAkademikMetaBundle(
@@ -370,9 +479,17 @@ export function subscribeToAkademikMetaBundle(
         });
       }
 
-      if (Array.isArray(bundleData.ekskulList)) {
+      if (bundleData.ekskulListByTerm && typeof bundleData.ekskulListByTerm === 'object') {
+        Object.values(bundleData.ekskulListByTerm).forEach((entry) => {
+          if (!entry || !entry.year || !entry.semester || !Array.isArray(entry.list)) return;
+          runWithoutStorageSync(() => {
+            saveStoredEkskulListForTerm(entry.list as any, entry.year, entry.semester);
+          });
+          changed = true;
+        });
+      } else if (Array.isArray(bundleData.ekskulList)) {
         runWithoutStorageSync(() => {
-          safeSetLocalStorage('sekolahku_ekskul_list', JSON.stringify(bundleData.ekskulList));
+          saveStoredEkskulListForTerm(bundleData.ekskulList as any, '2026/2027', 'Semester 1');
         });
         changed = true;
       }
@@ -389,12 +506,61 @@ export function subscribeToAkademikMetaBundle(
         } catch {}
       }
 
+      if (bundleData.tkaCpTpByTerm && typeof bundleData.tkaCpTpByTerm === 'object') {
+        Object.values(bundleData.tkaCpTpByTerm).forEach((entry) => {
+          if (!entry || !entry.year || !entry.semester || !Array.isArray(entry.list)) return;
+          runWithoutStorageSync(() => {
+            saveStoredTKACpTp(entry.list, entry.year, entry.semester);
+          });
+          changed = true;
+        });
+      }
       if (Array.isArray(bundleData.tkaCpTp)) {
         const nextTkaCpTp = bundleData.tkaCpTp;
         runWithoutStorageSync(() => {
-          saveStoredTKACpTp(nextTkaCpTp);
+          saveStoredTKACpTp(nextTkaCpTp, '2026/2027', 'Semester 1');
         });
         changed = true;
+      }
+
+      if (bundleData.cbtDurationsByTerm && typeof bundleData.cbtDurationsByTerm === 'object') {
+        Object.values(bundleData.cbtDurationsByTerm).forEach((entry) => {
+          if (!entry || !entry.year || !entry.semester || !entry.durations) return;
+          runWithoutStorageSync(() => {
+            saveStoredCBTDurations(entry.durations, entry.year, entry.semester);
+          });
+          changed = true;
+        });
+      }
+
+      if (bundleData.cbtActivePackagesByTerm && typeof bundleData.cbtActivePackagesByTerm === 'object') {
+        Object.values(bundleData.cbtActivePackagesByTerm).forEach((entry) => {
+          if (!entry || !entry.year || !entry.semester || !entry.activePackages) return;
+          runWithoutStorageSync(() => {
+            saveStoredCBTActivePackages(entry.activePackages, entry.year, entry.semester);
+          });
+          changed = true;
+        });
+      }
+
+      if (bundleData.tkaDurationsByTerm && typeof bundleData.tkaDurationsByTerm === 'object') {
+        Object.values(bundleData.tkaDurationsByTerm).forEach((entry) => {
+          if (!entry || !entry.year || !entry.semester || !entry.durations) return;
+          runWithoutStorageSync(() => {
+            saveStoredTKADurations(entry.durations, entry.year, entry.semester);
+          });
+          changed = true;
+        });
+      }
+
+      if (bundleData.tkaActivePackagesByTerm && typeof bundleData.tkaActivePackagesByTerm === 'object') {
+        Object.values(bundleData.tkaActivePackagesByTerm).forEach((entry) => {
+          if (!entry || !entry.year || !entry.semester || !entry.activePackages) return;
+          runWithoutStorageSync(() => {
+            saveStoredTKAActivePackages(entry.activePackages, entry.year, entry.semester);
+          });
+          changed = true;
+        });
       }
 
       if (changed) {

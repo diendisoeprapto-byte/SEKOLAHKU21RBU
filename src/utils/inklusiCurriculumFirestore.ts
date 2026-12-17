@@ -1087,7 +1087,9 @@ export function resolveAdaptiveCurriculumForStudent(params: {
   const explicitInklusiAmbang = getExplicitInclusionKktpForSubject(
     className,
     subject,
-    inclusionKktpMap
+    inclusionKktpMap,
+    academicYear,
+    semester
   );
   const fallbackInklusiAmbang =
     explicitInklusiAmbang ?? Math.min(defaultAmbang, DEFAULT_INKLUSI_KKTP);
@@ -1105,13 +1107,12 @@ export function resolveAdaptiveCurriculumForStudent(params: {
       : 'fase c'
     : '';
   const semNum = semester.toLowerCase().includes('2') ? '2' : '1';
+  const targetYear = (academicYear || '2026/2027').trim();
 
-  const matchesSubjectAndTerm = (item: InklusiCpTpItem, strictYear = false) => {
-    if (strictYear && academicYear) {
-      const itYear = String(item.tahun_ajaran || '').trim();
-      if (itYear && itYear !== 'Semua' && itYear !== academicYear.trim()) {
-        return false;
-      }
+  const matchesSubjectAndTerm = (item: InklusiCpTpItem) => {
+    const itYear = String(item.tahun_ajaran || '2026/2027').trim();
+    if (itYear && itYear !== 'Semua' && itYear !== targetYear) {
+      return false;
     }
     const mapelOk =
       !subjectNameLower ||
@@ -1126,28 +1127,19 @@ export function resolveAdaptiveCurriculumForStudent(params: {
       kelasVal.includes('semua') ||
       (gradeStr && kelasVal.includes(gradeStr)) ||
       (faseStr && kelasVal.includes(faseStr));
-    const semVal = item.semester.toLowerCase();
+    const semVal = String(item.semester || '1').toLowerCase();
     const semOk = semVal.includes('semua') || semVal.includes(semNum);
     return mapelOk && kelasOk && semOk;
   };
 
-  let ppiMatches = student.nisn
+  const ppiMatches = student.nisn
     ? inklusiItems.filter(
         (item) =>
           item.nisn_siswa &&
           item.nisn_siswa.trim() === student.nisn.trim() &&
-          matchesSubjectAndTerm(item, true)
+          matchesSubjectAndTerm(item)
       )
     : [];
-
-  if (ppiMatches.length === 0 && student.nisn) {
-    ppiMatches = inklusiItems.filter(
-      (item) =>
-        item.nisn_siswa &&
-        item.nisn_siswa.trim() === student.nisn.trim() &&
-        matchesSubjectAndTerm(item, false)
-    );
-  }
 
   if (ppiMatches.length > 0) {
     return {
@@ -1156,30 +1148,19 @@ export function resolveAdaptiveCurriculumForStudent(params: {
       isPpiMatch: true,
       cpDescription: ppiMatches[0].deskripsi_cp || defaultCp,
       tps: ppiMatches.map((m) => `${m.kode_tp ? `[${m.kode_tp}] ` : ''}${m.deskripsi_tp}`),
-      ambangKktp: ppiMatches[0].ambang_kktp || fallbackInklusiAmbang,
+      ambangKktp: explicitInklusiAmbang ?? ppiMatches[0].ambang_kktp ?? fallbackInklusiAmbang,
       matchedItems: ppiMatches,
     };
   }
 
-  let typeMatches = inklusiItems.filter((item) => {
+  const typeMatches = inklusiItems.filter((item) => {
     const itemJenis = item.jenis_inklusi.toLowerCase();
     const jenisOk =
       itemJenis === jenisFull.toLowerCase() ||
       (jenisShort && itemJenis.includes(jenisShort)) ||
       itemJenis.includes('semua');
-    return jenisOk && !item.nisn_siswa?.trim() && matchesSubjectAndTerm(item, true);
+    return jenisOk && !item.nisn_siswa?.trim() && matchesSubjectAndTerm(item);
   });
-
-  if (typeMatches.length === 0) {
-    typeMatches = inklusiItems.filter((item) => {
-      const itemJenis = item.jenis_inklusi.toLowerCase();
-      const jenisOk =
-        itemJenis === jenisFull.toLowerCase() ||
-        (jenisShort && itemJenis.includes(jenisShort)) ||
-        itemJenis.includes('semua');
-      return jenisOk && !item.nisn_siswa?.trim() && matchesSubjectAndTerm(item, false);
-    });
-  }
 
   if (typeMatches.length > 0) {
     return {
