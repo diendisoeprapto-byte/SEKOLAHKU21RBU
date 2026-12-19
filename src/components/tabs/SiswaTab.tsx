@@ -27,6 +27,7 @@ import {
 import { collection, doc, getDocs, writeBatch } from 'firebase/firestore';
 import { db, formatFirebaseTechnicalError, guardReadOnlyFirestore, isFirestoreQuotaPaused, isQuotaExhaustedError, markFirestoreQuotaPaused, sanitizeForFirestore } from '../../utils/firebase';
 import { Student, SchoolProfile, ReligionType, KEBUTUHAN_KHUSUS_OPTIONS, isSiswaInklusi } from '../../types';
+import { getGradeNumberFromClass } from '../../data/classCurriculumData';
 import { VerifikasiInklusiTab } from './VerifikasiInklusiTab';
 import { MAPEL_LIST } from '../../data/defaultData';
 import { getLocalTodayStr, getLocalTimeStr } from '../../utils/dateUtils';
@@ -328,6 +329,9 @@ interface Props {
   profile: SchoolProfile;
   activeClass: string;
   activeYear: string;
+  activeSemester?: string;
+  onSetActiveYear?: (year: string) => void;
+  onSetActiveSemester?: (sem: string) => void;
   attendanceRecords?: Record<string, AttendanceRecordItem>;
   liveTodayStr?: string;
   showToast: (msg: string, type?: 'success' | 'error') => void;
@@ -342,6 +346,9 @@ export const SiswaTab: React.FC<Props> = ({
   profile,
   activeClass,
   activeYear,
+  activeSemester,
+  onSetActiveYear,
+  onSetActiveSemester,
   attendanceRecords,
   liveTodayStr,
   showToast,
@@ -350,6 +357,76 @@ export const SiswaTab: React.FC<Props> = ({
   initialSubTab = 'daftar',
 }) => {
   const [activeSubTab, setActiveSubTab] = useState<'daftar' | 'inklusi'>(initialSubTab);
+
+  const [isPromotionModalOpen, setIsPromotionModalOpen] = useState(false);
+  const [isClassTransferModalOpen, setIsClassTransferModalOpen] = useState(false);
+  const [isPromoting, setIsPromoting] = useState(false);
+
+  const isSemester2 = (activeSemester || '').toLowerCase().includes('2') || activeSemester === 'Semester 2';
+
+  const getNextAcademicYear = (yearStr: string): string => {
+    const match = (yearStr || '').match(/(\d{4})\D+(\d{4})/);
+    if (match) {
+      const startY = parseInt(match[1], 10);
+      const endY = parseInt(match[2], 10);
+      return `${startY + 1}/${endY + 1}`;
+    }
+    return '2027/2028';
+  };
+
+  const getPromotedClass = (kelasName: string): string => {
+    if (!kelasName) return kelasName;
+    const gradeNum = getGradeNumberFromClass(kelasName);
+    if (gradeNum >= 6) return kelasName;
+    const nextGrade = gradeNum + 1;
+    const replaced = kelasName.replace(/\b([1-5])\b/, String(nextGrade));
+    if (replaced !== kelasName) return replaced;
+    return kelasName.replace(/(\d+)/, String(nextGrade));
+  };
+
+  const handleProcessGradePromotion = async () => {
+    if (!onSetActiveYear || !onSetActiveSemester) {
+      showToast('Fungsi perpindahan tahun ajaran belum terhubung.', 'error');
+      return;
+    }
+    const nextYear = getNextAcademicYear(activeYear);
+    const nextSemester = 'Semester 1';
+
+    try {
+      setIsPromoting(true);
+      const batch = writeBatch(db);
+      const schoolNpsn = (profile?.npsn || 'DEFAULT_SCHOOL').trim();
+      const updatedStudents = students.map((s) => {
+        const gradeNum = getGradeNumberFromClass(s.kelas);
+        if (gradeNum >= 6) {
+          return s;
+        }
+        const promotedClass = getPromotedClass(s.kelas);
+        const updated = {
+          ...s,
+          kelas: promotedClass,
+          updatedAt: new Date().toISOString(),
+        };
+        const studentDocRef = doc(db, `schools/${schoolNpsn}/students`, s.id);
+        batch.set(studentDocRef, sanitizeForFirestore(updated), { merge: true });
+        return updated;
+      });
+
+      await batch.commit();
+      onSaveStudents(updatedStudents, true);
+      onSetActiveYear(nextYear);
+      onSetActiveSemester(nextSemester);
+
+      setIsPromotionModalOpen(false);
+      showToast(`Berhasil menaikkan kelas siswa (1-5) ke tahun ajaran baru ${nextYear} Semester 1!`, 'success');
+    } catch (err) {
+      if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
+      console.error('Gagal proses kenaikan kelas:', err);
+      showToast(`Gagal memproses kenaikan kelas: ${formatFirebaseTechnicalError(err).display}`, 'error');
+    } finally {
+      setIsPromoting(false);
+    }
+  };
 
   useEffect(() => {
     setActiveSubTab(initialSubTab);
@@ -1752,6 +1829,28 @@ export const SiswaTab: React.FC<Props> = ({
               )}
             </div>
 
+            {/* Tombol Kenaikan Kelas (1-5) Semester 2 */}
+            {isSemester2 && (
+              <button
+                type="button"
+                onClick={() => setIsPromotionModalOpen(true)}
+                className="bg-indigo-600 hover:bg-indigo-700 text-white font-display font-extrabold px-3.5 py-1.5 rounded-xl text-xs flex items-center gap-1.5 shadow-xs transition cursor-pointer"
+                title="Proses Kenaikan Kelas (1-5) ke Tahun Ajaran Baru"
+              >
+                <ArrowUp className="w-4 h-4" /> Naik Kelas (1-5)
+              </button>
+            )}
+
+            {/* Tombol Menu Pindah Kelas */}
+            <button
+              type="button"
+              onClick={() => setIsClassTransferModalOpen(true)}
+              className="bg-sky-600 hover:bg-sky-700 text-white font-display font-extrabold px-3.5 py-1.5 rounded-xl text-xs flex items-center gap-1.5 shadow-xs transition cursor-pointer"
+              title="Menu Pindah Kelas untuk siswa yang salah kelas"
+            >
+              <ArrowUpDown className="w-4 h-4" /> Pindah Kelas
+            </button>
+
             {/* Tombol Luluskan Kelas 6 */}
             {grade6Students.length > 0 && (
               <button
@@ -2939,6 +3038,116 @@ export const SiswaTab: React.FC<Props> = ({
           ))}
         </div>
       </div>
+
+      {/* Modal Proses Kenaikan Kelas (1-5) Semester 2 */}
+      {isPromotionModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-slate-100 space-y-4 animate-in fade-in zoom-in-95 duration-200">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <h3 className="font-display font-extrabold text-base text-slate-900 flex items-center gap-2">
+                <ArrowUp className="w-5 h-5 text-indigo-600" />
+                Proses Kenaikan Kelas (1–5) — {activeYear} ({activeSemester})
+              </h3>
+              <button
+                type="button"
+                onClick={() => setIsPromotionModalOpen(false)}
+                className="p-1.5 rounded-xl text-slate-400 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="text-xs text-slate-600 space-y-2">
+              <p>
+                Fitur ini akan menaikkan kelas seluruh siswa aktif dari <strong>Kelas 1 s.d. 5</strong> ke kelas berikutnya secara otomatis (misal: Kelas 1A → Kelas 2A, Kelas 5B → Kelas 6B), memperbarui Tahun Pelajaran ke <strong>{getNextAcademicYear(activeYear)}</strong>, dan beralih ke <strong>Semester 1</strong>.
+              </p>
+              <div className="p-3 bg-indigo-50 border border-indigo-200 rounded-2xl text-[11px] text-indigo-900 space-y-1">
+                <div className="font-bold">Ringkasan Calon Naik Kelas:</div>
+                <div>• Siswa Kelas 1–5: {students.filter(s => getGradeNumberFromClass(s.kelas) < 6).length} siswa</div>
+                <div>• Siswa Kelas 6: {grade6Students.length} siswa (Gunakan tombol Luluskan Kelas 6 untuk arsip Alumni)</div>
+                <div>• Tahun Ajaran Tujuan: {getNextAcademicYear(activeYear)} (Semester 1)</div>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setIsPromotionModalOpen(false)}
+                disabled={isPromoting}
+                className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100 cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={handleProcessGradePromotion}
+                disabled={isPromoting}
+                className="px-5 py-2 rounded-xl text-xs font-extrabold bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {isPromoting ? 'Memproses Kenaikan...' : '🚀 Mulai Proses Naik Kelas'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Menu Pindah Kelas (Koreksi Siswa Salah Kelas) */}
+      {isClassTransferModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-2xl w-full p-6 shadow-2xl border border-slate-100 space-y-4 max-h-[85vh] flex flex-col animate-in fade-in zoom-in-95 duration-200">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100 shrink-0">
+              <h3 className="font-display font-extrabold text-base text-slate-900 flex items-center gap-2">
+                <ArrowUpDown className="w-5 h-5 text-sky-600" />
+                Menu Pindah Kelas (Koreksi Siswa Salah Kelas)
+              </h3>
+              <button
+                type="button"
+                onClick={() => setIsClassTransferModalOpen(false)}
+                className="p-1.5 rounded-xl text-slate-400 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="text-xs text-slate-500 shrink-0">
+              Pilih siswa yang salah kelas dan tentukan kelas tujuan yang benar. Perubahan akan langsung disimpan ke data sekolah & Firestore.
+            </div>
+            <div className="flex-1 overflow-y-auto space-y-2 pr-1">
+              {students.map((s) => (
+                <div key={s.id} className="p-3 bg-slate-50 hover:bg-sky-50/50 border border-slate-200 rounded-2xl flex items-center justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="font-bold text-slate-900 text-xs truncate">{s.nama}</div>
+                    <div className="font-mono text-[11px] text-slate-500">NIS: {s.nis || s.nipd || '-'} • NISN: {s.nisn || '-'}</div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="text-[11px] text-slate-500 font-semibold">Kelas Saat Ini:</span>
+                    <select
+                      value={s.kelas}
+                      onChange={(e) => {
+                        const newTarget = e.target.value;
+                        handleClassChange(s.id, newTarget);
+                      }}
+                      className="px-2.5 py-1.5 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-800 cursor-pointer shadow-2xs"
+                    >
+                      {allAvailableClasses.map((c) => (
+                        <option key={c} value={c}>
+                          {c}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="pt-3 border-t border-slate-100 flex justify-end shrink-0">
+              <button
+                type="button"
+                onClick={() => setIsClassTransferModalOpen(false)}
+                className="px-5 py-2 rounded-xl text-xs font-extrabold bg-sky-600 hover:bg-sky-700 text-white shadow-xs cursor-pointer"
+              >
+                Selesai
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Modal Cetak Massal Kartu Barcode Satu Lembar Per Kelas */}
       <BarcodePrintModal

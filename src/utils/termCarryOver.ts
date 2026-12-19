@@ -23,6 +23,7 @@ import {
 import {
   ACADEMIC_YEARS,
   CLASSES_LIST,
+  isKelas6Class,
   getActiveFilters,
   getStoredAdminPassword,
   getStoredCBTActivePackages,
@@ -2362,5 +2363,433 @@ export async function copyTermData(params: CopyTermDataParams): Promise<CopyTerm
     copiedCounts,
     warnings,
     totalCopiedItems,
+  };
+}
+
+export function getNextAcademicYear(yearStr: string): string {
+  const match = (yearStr || '').match(/(\d{4})\D+(\d{4})/);
+  if (match) {
+    const startY = parseInt(match[1], 10);
+    const endY = parseInt(match[2], 10);
+    return `${startY + 1}/${endY + 1}`;
+  }
+  return '2027/2028';
+}
+
+export function getPromotedClass(kelasName: string): string {
+  if (!kelasName) return kelasName;
+  const gradeNum = getGradeNumberFromClass(kelasName);
+  if (gradeNum >= 6) return kelasName;
+  const nextGrade = gradeNum + 1;
+  const replaced = kelasName.replace(/\b([1-5])\b/, String(nextGrade));
+  if (replaced !== kelasName) return replaced;
+  return kelasName.replace(/(\d+)/, String(nextGrade));
+}
+
+export interface PromoteAcademicYearParams {
+  sourceYear: string;
+  sourceSemester: string;
+  targetYear: string;
+  targetSemester: string;
+  promotionMap: Record<string, string>; // studentId -> targetClass
+  graduatedStudentIds: string[]; // Grade 6 student IDs to graduate & archive
+  copyKktp: boolean;
+  copyExamBank: boolean;
+  overwriteExisting: boolean;
+  updatedBy?: string;
+  npsn?: string;
+  onProgress?: (progress: SemesterCopyProgress) => void;
+}
+
+export interface PromoteAcademicYearResult {
+  sourceCode: string;
+  targetCode: string;
+  targetYear: string;
+  targetSemester: 'Semester 1' | 'Semester 2';
+  counts: {
+    graduatedCount: number;
+    promotedCount: number;
+    subjectsCopied: number;
+    kktpEntriesCopied: number;
+    cbtExamsCopied: number;
+    tkaQuestionsCopied: number;
+    totalFirestoreOps: number;
+    firestoreBatches: number;
+  };
+  warnings: string[];
+}
+
+export async function executePromoteAcademicYear(
+  params: PromoteAcademicYearParams
+): Promise<PromoteAcademicYearResult> {
+  if (isCurrentSessionReadOnly()) {
+    throw new Error('Akses ditolak: akun hanya-baca tidak dapat memproses kenaikan tahun ajaran.');
+  }
+  guardReadOnlyFirestore('Ganti Tahun Ajaran Baru & Naik Kelas');
+
+  const sourceYear = String(params.sourceYear || '2026/2027').trim();
+  const sourceSem = normalizeSemesterLabel(params.sourceSemester || 'Semester 2');
+  const targetYear = String(params.targetYear || '2027/2028').trim();
+  const targetSem = 'Semester 1';
+
+  if (sourceYear === targetYear) {
+    throw new Error(`Tahun ajaran sumber dan tujuan tidak boleh sama (${sourceYear}).`);
+  }
+
+  const npsn = resolveTenantNpsn(params.npsn);
+  const updatedBy = String(params.updatedBy || 'admin').trim() || 'admin';
+  const nowIso = new Date().toISOString();
+  const nowTs = Date.now();
+  const sourceCode = formatSemesterCode(sourceYear, sourceSem);
+  const targetCode = formatSemesterCode(targetYear, targetSem);
+  const targetTermSeg = makeTermSegment(targetYear, targetSem);
+  const isDefaultTarget = isDefaultInitialTerm(targetYear, targetSem);
+  const warnings: string[] = [];
+
+  const reportProgress = (
+    stepKey: string,
+    stepLabel: string,
+    percent: number,
+    completedOps?: number,
+    totalOps?: number
+  ) => {
+    params.onProgress?.({ stepKey, stepLabel, percent, completedOps, totalOps });
+  };
+
+  reportProgress('init', 'Mempersiapkan kenaikan tahun ajaran & rombel siswa...', 5);
+  const writer = new ChunkedBatchWriter();
+
+  const currentProfile = getStoredProfile();
+  const nextProfile: SchoolProfile = {
+    ...currentProfile,
+    activeAcademicYear: targetYear,
+    activeSemester: targetSem,
+    academicYears: Array.from(
+      new Set([...(currentProfile.academicYears || []), sourceYear, targetYear])
+    ),
+    raporTanggal: '',
+    raporTanggalSemester1: '',
+    raporTanggalSemester2: '',
+    reportDate: null,
+  };
+  saveStoredProfile(nextProfile);
+
+  const primarySyncPatch = {
+    profile: nextProfile,
+    activeYear: targetYear,
+    activeSemester: targetSem,
+    reportDate: null,
+    lastUpdated: nowIso,
+    updatedBy,
+  };
+  writer.add(['school_data', 'primary_data'], primarySyncPatch, true);
+  writer.add(['schools', npsn, 'school_data', 'primary_data'], primarySyncPatch, true);
+  writer.add(
+    ['schools', npsn, 'settings', makeSafeDocKey(`semester_config_${targetTermSeg}`, 180)],
+    {
+      id: `semester_config_${targetTermSeg}`,
+      npsn,
+      semesterCode: targetCode,
+      activeYear: targetYear,
+      activeSemester: targetSem,
+      copiedFromCode: sourceCode,
+      reportDate: null,
+      updatedAt: nowIso,
+      updatedBy,
+    },
+    true
+  );
+
+  reportProgress('teachers', 'Menyalin data guru, wali kelas & hak akses akun...', 20);
+  const localTeachers = sortTeachersAlphabetically(getStoredTeachers());
+  const teacherItemsById: Record<string, Teacher> = {};
+  localTeachers.forEach((t, idx) => {
+    const tid = t.id || `t_${Date.now()}_${idx}`;
+    const docId = makeSafeDocKey(tid || t.username || t.nip || `teacher_${idx}`, 128);
+    const updatedTeacher: Teacher = { ...t, id: tid };
+    teacherItemsById[tid] = updatedTeacher;
+    writer.add(['schools', npsn, TEACHERS_COLLECTION, docId], { ...updatedTeacher, docKey: docId, npsn, updatedAt: nowIso }, true);
+  });
+  if (localTeachers.length > 0) {
+    writer.add(
+      ['schools', npsn, 'bundled', IMMUTABLE_BUNDLE_IDS.TEACHERS],
+      {
+        bundleId: IMMUTABLE_BUNDLE_IDS.TEACHERS,
+        npsn,
+        list: localTeachers,
+        itemsById: teacherItemsById,
+        count: localTeachers.length,
+        updatedAt: nowTs,
+      },
+      true
+    );
+  }
+
+  reportProgress('students', 'Memproses kelulusan Kelas 6 & kenaikan kelas siswa 1–5...', 40);
+  const rawStudents = getStoredStudents();
+  const graduatedIdSet = new Set(params.graduatedStudentIds || []);
+  let graduatedCount = 0;
+  let promotedCount = 0;
+  const activeNewStudents: Student[] = [];
+
+  rawStudents.forEach((s) => {
+    if (graduatedIdSet.has(s.id) || isKelas6Class(s.kelas)) {
+      graduatedCount += 1;
+      const alumniDocId = makeStudentDocId({ id: s.id, nisn: s.nisn });
+      const alumniPayload = {
+        ...s,
+        status: 'graduated',
+        isAlumni: true,
+        graduatedYear: targetYear,
+        updatedAt: nowIso,
+      };
+      writer.add(['schools', npsn, 'alumni', alumniDocId], alumniPayload, true);
+      return;
+    }
+
+    if (isStudentInactiveForNextTerm(s)) {
+      return;
+    }
+
+    const targetClass = params.promotionMap[s.id] || getPromotedClass(s.kelas) || s.kelas;
+    const derivedIsMbk =
+      typeof s.isMBK === 'boolean'
+        ? s.isMBK
+        : isSiswaInklusi(s.kebutuhanKhusus) || s.learningStatus === 'inklusi';
+    const derivedMbkType = s.mbkType || (derivedIsMbk ? s.kebutuhanKhusus || 'Inklusi / PDBK' : '');
+    const derivedStickerId = s.stickerId || s.barcodeId || '';
+
+    const promotedStudent: Student = {
+      ...s,
+      kelas: targetClass,
+      tahunPelajaran: targetYear,
+      semester: targetSem,
+      status: 'active',
+      isMBK: derivedIsMbk,
+      mbkType: derivedMbkType,
+      stickerId: derivedStickerId,
+      barcodeId: s.barcodeId || derivedStickerId,
+      tkaCompleted: false,
+      attendanceSummary: { sakit: 0, izin: 0, alpa: 0 },
+      updatedAt: nowIso,
+    };
+    activeNewStudents.push(promotedStudent);
+    promotedCount += 1;
+  });
+
+  const sortedNewStudents = sortStudentsAlphabetically(activeNewStudents);
+  saveStoredStudents(sortedNewStudents);
+
+  const studentItemsById: Record<string, Record<string, any>> = {};
+  sortedNewStudents.forEach((st) => {
+    const docId = makeStudentDocId({ id: st.id, nisn: st.nisn });
+    const payload = sanitizeForFirestore({ ...st, docKey: docId, npsn, updatedAt: nowIso });
+    studentItemsById[st.id] = payload;
+    writer.add(['schools', npsn, STUDENTS_COLLECTION, docId], payload, true);
+  });
+
+  if (sortedNewStudents.length > 0) {
+    writer.add(
+      ['schools', npsn, 'bundled', IMMUTABLE_BUNDLE_IDS.STUDENTS],
+      {
+        bundleId: IMMUTABLE_BUNDLE_IDS.STUDENTS,
+        npsn,
+        list: Object.values(studentItemsById),
+        itemsById: studentItemsById,
+        count: sortedNewStudents.length,
+        updatedAt: nowTs,
+      },
+      true
+    );
+  }
+
+  reportProgress('subjects', 'Menyalin struktur mata pelajaran & pengaturan tahun baru...', 65);
+  const sourceByClass = getStoredSubjectsByClass(sourceYear, sourceSem);
+  const nextTargetByClass: Record<string, Subject[]> = {};
+  const uniqueGradeSubjectDocs = new Map<string, Record<string, any>>();
+  let subjectsCopied = 0;
+  let kktpEntriesCopied = 0;
+
+  const nextRegularKktpMap: Record<string, any> = {};
+
+  CLASSES_LIST.forEach((cls) => {
+    const srcList = sourceByClass[cls] || [];
+    nextTargetByClass[cls] = srcList.map((s) => {
+      const effectiveKktp = params.copyKktp && typeof s.kktp === 'number' ? s.kktp : 75;
+      const cleaned: Subject = {
+        ...s,
+        id: `sub_${cls.replace(/\s+/g, '')}_${s.code || s.name}`.toLowerCase(),
+        kktp: effectiveKktp,
+        description: '',
+        tujuanPembelajaran: [],
+        kelas: cls,
+        tahun_ajaran: targetYear,
+        semester: targetSem,
+      };
+      subjectsCopied += 1;
+
+      if (params.copyKktp) {
+        const computedInterval = computeKktpIntervals(effectiveKktp);
+        const kktpEntry = {
+          kelas: cls,
+          subjectId: cleaned.id,
+          subjectName: cleaned.name,
+          kktp: effectiveKktp,
+          intervalWidth: computedInterval.intervalWidth,
+          brackets: computedInterval.brackets,
+          tahunPelajaran: targetYear,
+          semester: targetSem,
+          semesterId: targetCode,
+          updatedAt: nowIso,
+          updatedBy,
+        };
+        const mapKey = `${cls}__${cleaned.id}`;
+        nextRegularKktpMap[mapKey] = kktpEntry;
+        kktpEntriesCopied += 1;
+      }
+      return cleaned;
+    });
+  });
+
+  const syncedSubjectsByClass = syncSubjectsByClassPerGrade(nextTargetByClass, targetYear, targetSem);
+  saveStoredSubjectsByClassForTerm(syncedSubjectsByClass, targetYear, targetSem);
+
+  Object.entries(syncedSubjectsByClass).forEach(([clsName, subList]) => {
+    const grade = getGradeNumberFromClass(clsName);
+    const jenjangKelas = `Kelas ${grade}`;
+    subList.forEach((sub) => {
+      const kodeMapel = String(sub.code || sub.id || sub.name || 'MAPEL').trim();
+      const docId = getCpTpRegulerDocId(jenjangKelas, kodeMapel, targetYear, targetSem);
+      if (!uniqueGradeSubjectDocs.has(docId)) {
+        uniqueGradeSubjectDocs.set(docId, {
+          id: docId,
+          npsn,
+          grade,
+          jenjang_kelas: jenjangKelas,
+          kode_mapel: kodeMapel,
+          nama_mapel: sub.name || kodeMapel,
+          tahunPelajaran: targetYear,
+          semester: targetSem,
+          semesterId: targetCode,
+          subject: { ...sub, description: '', tujuanPembelajaran: [] },
+          updatedAt: nowIso,
+          updatedBy,
+        });
+      }
+    });
+  });
+
+  uniqueGradeSubjectDocs.forEach((payload, docId) => {
+    writer.add(['schools', npsn, CP_TP_REGULER_COLLECTION, docId], payload, true);
+  });
+
+  if (params.copyKktp && Object.keys(nextRegularKktpMap).length > 0) {
+    saveInclusionKktpMapForTerm({
+      map: nextRegularKktpMap,
+      year: targetYear,
+      semester: targetSem,
+      npsn,
+    });
+    writer.add(
+      ['schools', npsn, 'bundled', IMMUTABLE_BUNDLE_IDS.KKTP_SETTINGS],
+      {
+        bundleId: IMMUTABLE_BUNDLE_IDS.KKTP_SETTINGS,
+        npsn,
+        ...(isDefaultTarget
+          ? { byClassAndSubject: nextRegularKktpMap }
+          : { byTerm: { [targetTermSeg]: nextRegularKktpMap } }),
+        updatedAt: nowTs,
+      },
+      true
+    );
+  }
+
+  const srcEkskul = getStoredEkskulListForTerm(sourceYear, sourceSem);
+  const nextEkskul = srcEkskul.map((e, idx) => ({ ...e, id: `eks_${nowTs}_${idx}`, anggotaIds: [] }));
+  saveStoredEkskulListForTerm(nextEkskul, targetYear, targetSem);
+
+  CLASSES_LIST.forEach((cls) => {
+    const srcCfg = getStoredKokurikulerConfig(sourceYear, sourceSem, cls);
+    const docId = buildKokurikulerDocId(targetYear, targetSem, cls);
+    const nextCfg: KokurikulerTermConfig = {
+      ...srcCfg,
+      id: docId,
+      academicYear: targetYear,
+      semester: targetSem,
+      className: cls,
+      selectedDimensionIds: [...(srcCfg.selectedDimensionIds || [])],
+      ratings: {},
+      studentNotes: {},
+      updatedAt: nowIso,
+      updatedBy,
+    };
+    saveKokurikulerConfig(nextCfg, npsn).catch(() => {});
+  });
+
+  let cbtExamsCopied = 0;
+  let tkaQuestionsCopied = 0;
+  if (params.copyExamBank) {
+    reportProgress('exam_bank', 'Menyalin Bank Soal CBT & TKA ke tahun ajaran baru...', 85);
+    const allExams = getStoredCBTExams();
+    const sourceExams = allExams.filter((ex) => doesRecordMatchTerm(ex, sourceYear, sourceSem));
+    const copiedExams: CBTExam[] = sourceExams.map((src) => ({
+      ...src,
+      id: makeTargetCbtExamId(src.id, targetYear, targetSem),
+      tahunPelajaran: targetYear,
+      semester: targetSem,
+      aktif: false,
+      isPublished: false,
+      completedBy: [],
+      scores: {},
+      soalList: (src.soalList || []).map((soal) => ({ ...soal })),
+    }));
+    if (copiedExams.length > 0) {
+      saveStoredCBTExams([...allExams.filter((ex) => !doesRecordMatchTerm(ex, targetYear, targetSem)), ...copiedExams]);
+      await saveCbtExamsBatchToFirestore(copiedExams).catch(() => {});
+      cbtExamsCopied = copiedExams.length;
+    }
+
+    const allTkaQ = getStoredTKAQuestions();
+    const sourceTkaQ = allTkaQ.filter((q) => doesRecordMatchTerm(q, sourceYear, sourceSem));
+    const copiedTkaQ: TKAQuestion[] = sourceTkaQ.map((q, idx) => ({
+      ...q,
+      id: `tka_copy_${nowTs}_${idx}`,
+      tahunPelajaran: targetYear,
+      semester: targetSem,
+      aktif: false,
+      isPublished: false,
+      completedBy: [],
+      scores: {},
+    }));
+    if (copiedTkaQ.length > 0) {
+      saveStoredTKAQuestions([...allTkaQ.filter((q) => !doesRecordMatchTerm(q, targetYear, targetSem)), ...copiedTkaQ]);
+      await saveTkaQuestionsBatchToFirestore(copiedTkaQ).catch(() => {});
+      tkaQuestionsCopied = copiedTkaQ.length;
+    }
+  }
+
+  reportProgress('commit', 'Menyimpan perubahan ke Firestore...', 95);
+  const commitResult = await writer.commitAll((comp, tot) => {
+    reportProgress('commit', `Menyimpan data ke Firestore (${comp}/${tot} operasi)...`, Math.round(90 + (comp / tot) * 9));
+  });
+
+  emitGlobalCopyRefreshEvents();
+
+  return {
+    sourceCode,
+    targetCode,
+    targetYear,
+    targetSemester: targetSem,
+    counts: {
+      graduatedCount,
+      promotedCount,
+      subjectsCopied,
+      kktpEntriesCopied,
+      cbtExamsCopied,
+      tkaQuestionsCopied,
+      totalFirestoreOps: commitResult.committedOps,
+      firestoreBatches: commitResult.batchesCommitted,
+    },
+    warnings,
   };
 }
