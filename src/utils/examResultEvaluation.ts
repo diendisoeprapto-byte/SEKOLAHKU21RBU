@@ -1,12 +1,9 @@
-import { doc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
+import { doc, onSnapshot } from 'firebase/firestore';
 import { CBTQuestion, Subject } from '../types';
 import {
   db,
-  enqueueOutboxWrite,
   guardReadOnlyFirestore,
-  isFirestoreQuotaPaused,
-  isQuotaExhaustedError,
-  markFirestoreQuotaPaused,
+  safeFirestoreWrite,
 } from './firebase';
 import { safeSetLocalStorage } from './storage';
 import { evaluateQuestionScore } from './answerChecker';
@@ -179,27 +176,14 @@ export async function saveExamEvalSettingsToFirestore(
     updatedBy: normalized.updatedBy || 'guru',
   };
 
-  if (isFirestoreQuotaPaused()) {
-    enqueueOutboxWrite(['schools', safeNpsn, 'settings', 'exam_result_eval'], 'set', payload, true);
-    return normalized;
-  }
+  const result = await safeFirestoreWrite(
+    ['schools', safeNpsn, 'settings', 'exam_result_eval'],
+    payload,
+    true
+  );
 
-  try {
-    await setDoc(
-      doc(db, 'schools', safeNpsn, 'settings', 'exam_result_eval'),
-      {
-        ...payload,
-        serverUpdatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
-  } catch (err) {
-    if (isQuotaExhaustedError(err)) {
-      markFirestoreQuotaPaused(err);
-      enqueueOutboxWrite(['schools', safeNpsn, 'settings', 'exam_result_eval'], 'set', payload, true);
-      return normalized;
-    }
-    throw err;
+  if (!result.ok && !result.queued) {
+    throw new Error(result.error || 'Gagal menyimpan pengaturan KKM ke Firestore.');
   }
 
   return normalized;

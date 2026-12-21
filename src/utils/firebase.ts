@@ -339,8 +339,27 @@ const MAX_QUOTA_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 let inMemoryQuotaPausedUntil = 0;
 let lastQuotaWarnLoggedAt = 0;
 let isFirestoreNetworkDisabled = false;
+let pendingEnableNetworkPromise: Promise<void> | null = null;
 let circuitBreakerRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
 let recoveryFlushHook: (() => Promise<void>) | null = null;
+
+async function ensureFirestoreNetworkEnabled(waitMs: number = 4000): Promise<void> {
+  if (!isFirestoreNetworkDisabled && !pendingEnableNetworkPromise) return;
+  if (isFirestoreNetworkDisabled) {
+    isFirestoreNetworkDisabled = false;
+    pendingEnableNetworkPromise = enableNetwork(db)
+      .catch(() => {})
+      .finally(() => {
+        pendingEnableNetworkPromise = null;
+      });
+  }
+  const activePromise = pendingEnableNetworkPromise;
+  if (!activePromise) return;
+  await Promise.race([
+    activePromise,
+    new Promise<void>((resolve) => setTimeout(resolve, waitMs)),
+  ]);
+}
 
 function isDailyWriteQuotaError(error: unknown): boolean {
   const msg = formatFirestoreErrorSummary(error).toLowerCase();
@@ -537,7 +556,11 @@ export function clearFirestoreQuotaPause(): void {
   }
   if (isFirestoreNetworkDisabled) {
     isFirestoreNetworkDisabled = false;
-    void enableNetwork(db).catch(() => {});
+    pendingEnableNetworkPromise = enableNetwork(db)
+      .catch(() => {})
+      .finally(() => {
+        pendingEnableNetworkPromise = null;
+      });
   }
 }
 
@@ -550,39 +573,46 @@ function installFirestoreSdkQuotaObserver(): void {
   if ((globalThis as any)[markerKey]) return;
   (globalThis as any)[markerKey] = true;
 
+  const inspectSdkLog = (args: unknown[]): 'quota' | 'offline' | null => {
+    const joined = args
+      .map((arg) => {
+        if (typeof arg === 'string') return arg;
+        if (arg instanceof Error) return arg.message;
+        try {
+          return String(arg);
+        } catch {
+          return '';
+        }
+      })
+      .join(' ');
+
+    const isFirestoreSdkQuotaLog =
+      joined.includes('@firebase/firestore') &&
+      (joined.includes('resource-exhausted') ||
+        joined.includes('Quota limit exceeded') ||
+        joined.includes('Free daily write units') ||
+        joined.includes('Free daily read units') ||
+        joined.includes('Using maximum backoff delay'));
+
+    if (isFirestoreSdkQuotaLog) return 'quota';
+
+    const isOfflineLog =
+      joined.includes('Failed to get document because the client is offline') ||
+      (joined.includes('@firebase/firestore') && joined.includes('client is offline'));
+
+    if (isOfflineLog) return 'offline';
+    return null;
+  };
+
   const origConsoleError = console.error.bind(console);
   console.error = (...args: unknown[]) => {
     try {
-      const joined = args
-        .map((arg) => {
-          if (typeof arg === 'string') return arg;
-          if (arg instanceof Error) return arg.message;
-          try {
-            return String(arg);
-          } catch {
-            return '';
-          }
-        })
-        .join(' ');
-
-      const isFirestoreSdkQuotaLog =
-        joined.includes('@firebase/firestore') &&
-        (joined.includes('resource-exhausted') ||
-          joined.includes('Quota limit exceeded') ||
-          joined.includes('Free daily write units') ||
-          joined.includes('Free daily read units') ||
-          joined.includes('Using maximum backoff delay'));
-
-      if (isFirestoreSdkQuotaLog) {
+      const kind = inspectSdkLog(args);
+      if (kind === 'quota') {
         markFirestoreQuotaPaused('resource-exhausted');
         return;
       }
-
-      const isOfflineLog =
-        joined.includes('Failed to get document because the client is offline') ||
-        (joined.includes('@firebase/firestore') && joined.includes('client is offline'));
-
-      if (isOfflineLog) {
+      if (kind === 'offline') {
         notifyCloudSyncState('offline');
         return;
       }
@@ -590,6 +620,20 @@ function installFirestoreSdkQuotaObserver(): void {
       // Never block error logging
     }
     origConsoleError(...args);
+  };
+
+  const origConsoleWarn = console.warn.bind(console);
+  console.warn = (...args: unknown[]) => {
+    try {
+      const kind = inspectSdkLog(args);
+      if (kind === 'quota') {
+        markFirestoreQuotaPaused('resource-exhausted');
+        return;
+      }
+    } catch {
+      // Never block warning logging
+    }
+    origConsoleWarn(...args);
   };
 }
 
@@ -803,6 +847,245 @@ export function enqueueOutboxWrite(
   writePendingSyncQueue(existing);
 }
 
+function toFirestoreRestValue(val: unknown): Record<string, any> {
+  if (val === undefined || val === null) {
+    return { nullValue: null };
+  }
+  if (typeof val === 'boolean') {
+    return { booleanValue: val };
+  }
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val)) return { nullValue: null };
+    if (Number.isInteger(val) && Math.abs(val) <= Number.MAX_SAFE_INTEGER) {
+      return { integerValue: String(val) };
+    }
+    return { doubleValue: val };
+  }
+  if (typeof val === 'string') {
+    return { stringValue: val };
+  }
+  if (val instanceof Date) {
+    return { timestampValue: val.toISOString() };
+  }
+  if (typeof (val as { toDate?: unknown }).toDate === 'function') {
+    try {
+      const dt = (val as { toDate: () => Date }).toDate();
+      return { timestampValue: dt.toISOString() };
+    } catch {
+      return { nullValue: null };
+    }
+  }
+  if (isFirestoreSentinelOrSpecial(val)) {
+    return { timestampValue: new Date().toISOString() };
+  }
+  if (Array.isArray(val)) {
+    return {
+      arrayValue: {
+        values: val.map((item) => toFirestoreRestValue(item)),
+      },
+    };
+  }
+  if (typeof val === 'object') {
+    const fields: Record<string, any> = {};
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      if (!k) continue;
+      fields[k] = toFirestoreRestValue(v === undefined ? null : v);
+    }
+    return { mapValue: { fields } };
+  }
+  return { stringValue: String(val) };
+}
+
+function escapeFirestoreFieldSegment(segment: string): string {
+  return /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(segment)
+    ? segment
+    : `\`${segment.replace(/`/g, '\\`')}\``;
+}
+
+function collectFirestoreUpdateMaskPaths(
+  obj: Record<string, any>,
+  prefix = ''
+): string[] {
+  const paths: string[] = [];
+  for (const [k, v] of Object.entries(obj)) {
+    if (!k) continue;
+    const escaped = escapeFirestoreFieldSegment(k);
+    const fullPath = prefix ? `${prefix}.${escaped}` : escaped;
+    if (
+      v &&
+      typeof v === 'object' &&
+      !Array.isArray(v) &&
+      !isFirestoreSentinelOrSpecial(v)
+    ) {
+      const nestedKeys = Object.keys(v).filter(Boolean);
+      if (nestedKeys.length > 0) {
+        paths.push(...collectFirestoreUpdateMaskPaths(v, fullPath));
+        continue;
+      }
+    }
+    paths.push(fullPath);
+  }
+  return paths;
+}
+
+function buildFirestoreRestDocUrl(pathSegments: string[]): string {
+  const encodedPath = pathSegments.map((s) => encodeURIComponent(s)).join('/');
+  return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    USER_FIREBASE_CONFIG.projectId
+  )}/databases/${encodeURIComponent(
+    FIRESTORE_DATABASE_ID
+  )}/documents/${encodedPath}`;
+}
+
+async function getOptionalAuthHeaders(): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  try {
+    const token = await auth.currentUser?.getIdToken?.();
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+  } catch {
+    // Tetap lanjut memakai API key jika tidak memakai Firebase Auth token
+  }
+  return headers;
+}
+
+function createRestFirestoreError(status: number, bodyText: string): Error & { code?: string } {
+  let apiStatus = '';
+  let apiMessage = bodyText;
+  try {
+    const parsed = JSON.parse(bodyText);
+    apiStatus = String(parsed?.error?.status || '').toUpperCase();
+    apiMessage = String(parsed?.error?.message || bodyText);
+  } catch {
+    // gunakan bodyText apa adanya
+  }
+
+  let code = 'firestore-error';
+  if (status === 429 || apiStatus === 'RESOURCE_EXHAUSTED') {
+    code = 'resource-exhausted';
+  } else if (status === 403 || status === 401 || apiStatus === 'PERMISSION_DENIED') {
+    code = 'permission-denied';
+  } else if (status === 408 || status === 504 || apiStatus === 'DEADLINE_EXCEEDED') {
+    code = 'deadline-exceeded';
+  } else if (status === 503 || apiStatus === 'UNAVAILABLE') {
+    code = 'unavailable';
+  }
+
+  const err = new Error(apiMessage || `Firestore REST HTTP ${status}`) as Error & {
+    code?: string;
+  };
+  err.code = code;
+  return err;
+}
+
+function shouldFallbackToRest(err: unknown): boolean {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+  if (isQuotaExhaustedError(err) || isPermissionDeniedError(err) || isFirestoreQuotaPaused()) {
+    return false;
+  }
+  if (err instanceof Error && err.message.startsWith('firestore-write-timeout:')) {
+    return true;
+  }
+  const summary = formatFirestoreErrorSummary(err).toLowerCase();
+  return (
+    summary.includes('unavailable') ||
+    summary.includes('deadline-exceeded') ||
+    summary.includes('client is offline') ||
+    summary.includes('failed to fetch') ||
+    summary.includes('network')
+  );
+}
+
+async function writeViaFirestoreRestFallback(
+  pathSegments: string[],
+  payload: Record<string, any>,
+  merge = true,
+  timeoutMs = 10000
+): Promise<void> {
+  const cleanPayload = sanitizeForFirestore(payload || {});
+  const fields: Record<string, any> = {};
+  for (const [k, v] of Object.entries(cleanPayload)) {
+    if (!k) continue;
+    fields[k] = toFirestoreRestValue(v);
+  }
+
+  const params = new URLSearchParams();
+  params.set('key', USER_FIREBASE_CONFIG.apiKey);
+  if (merge) {
+    const maskPaths = collectFirestoreUpdateMaskPaths(cleanPayload);
+    if (maskPaths.length === 0) return;
+    maskPaths.forEach((fp) => params.append('updateMask.fieldPaths', fp));
+  }
+
+  const url = `${buildFirestoreRestDocUrl(pathSegments)}?${params.toString()}`;
+  const headers = await getOptionalAuthHeaders();
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+
+  try {
+    const resp = await fetch(url, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ fields }),
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    if (!resp.ok) {
+      const txt = await resp.text().catch(() => '');
+      throw createRestFirestoreError(resp.status, txt);
+    }
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      const timeoutErr = new Error(
+        `firestore-write-timeout:${pathSegments.join('/')}`
+      ) as Error & { code?: string };
+      timeoutErr.code = 'deadline-exceeded';
+      throw timeoutErr;
+    }
+    throw err;
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+}
+
+async function deleteViaFirestoreRestFallback(
+  pathSegments: string[],
+  timeoutMs = 10000
+): Promise<void> {
+  const params = new URLSearchParams();
+  params.set('key', USER_FIREBASE_CONFIG.apiKey);
+  const url = `${buildFirestoreRestDocUrl(pathSegments)}?${params.toString()}`;
+  const headers = await getOptionalAuthHeaders();
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+
+  try {
+    const resp = await fetch(url, {
+      method: 'DELETE',
+      headers,
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    if (resp.status === 404) return;
+    if (!resp.ok) {
+      const txt = await resp.text().catch(() => '');
+      throw createRestFirestoreError(resp.status, txt);
+    }
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      const timeoutErr = new Error(
+        `firestore-write-timeout:${pathSegments.join('/')}`
+      ) as Error & { code?: string };
+      timeoutErr.code = 'deadline-exceeded';
+      throw timeoutErr;
+    }
+    throw err;
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+}
+
 /**
  * Menyimpan data ke Firestore (dengan merge) dan otomatis mencatat ke antrean lokal
  * `serbu21_pending_sync_queue` jika kuota Firestore habis atau perangkat offline.
@@ -850,15 +1133,25 @@ export async function safeSaveToCloud(
 
   notifyCloudSyncState('syncing');
   try {
+    await ensureFirestoreNetworkEnabled();
     const ref = doc(db, pathSegments[0], ...pathSegments.slice(1));
     await withFirestoreWriteTimeout(
       setDoc(ref, bodyToSave, { merge: true }),
       pathSegments.join('/'),
-      8000
+      12000
     );
     notifyCloudSyncState('connected');
     return { ok: true, queued: false };
   } catch (err) {
+    if (shouldFallbackToRest(err)) {
+      try {
+        await writeViaFirestoreRestFallback(pathSegments, bodyToSave, true, 10000);
+        notifyCloudSyncState('connected');
+        return { ok: true, queued: false };
+      } catch (restErr) {
+        err = restErr;
+      }
+    }
     if (isQuotaExhaustedError(err) || isFirestoreQuotaPaused()) {
       markFirestoreQuotaPaused(err);
       queueItem();
@@ -899,15 +1192,25 @@ export async function safeFirestoreWrite(
   }
   notifyCloudSyncState('syncing');
   try {
+    await ensureFirestoreNetworkEnabled();
     const ref = doc(db, pathSegments[0], ...pathSegments.slice(1));
     await withFirestoreWriteTimeout(
       setDoc(ref, safePayload, { merge }),
       pathSegments.join('/'),
-      8000
+      12000
     );
     notifyCloudSyncState('connected');
     return { ok: true, queued: false };
   } catch (err) {
+    if (shouldFallbackToRest(err)) {
+      try {
+        await writeViaFirestoreRestFallback(pathSegments, safePayload, merge, 10000);
+        notifyCloudSyncState('connected');
+        return { ok: true, queued: false };
+      } catch (restErr) {
+        err = restErr;
+      }
+    }
     if (isQuotaExhaustedError(err) || isFirestoreQuotaPaused()) {
       markFirestoreQuotaPaused(err);
       enqueueOutboxWrite(pathSegments, 'set', safePayload, merge);
@@ -943,10 +1246,19 @@ export async function safeFirestoreDelete(
     return { ok: false, queued: true, error: 'offline' };
   }
   try {
+    await ensureFirestoreNetworkEnabled();
     const ref = doc(db, pathSegments[0], ...pathSegments.slice(1));
-    await withFirestoreWriteTimeout(deleteDoc(ref), pathSegments.join('/'), 5500);
+    await withFirestoreWriteTimeout(deleteDoc(ref), pathSegments.join('/'), 10000);
     return { ok: true, queued: false };
   } catch (err) {
+    if (shouldFallbackToRest(err)) {
+      try {
+        await deleteViaFirestoreRestFallback(pathSegments, 10000);
+        return { ok: true, queued: false };
+      } catch (restErr) {
+        err = restErr;
+      }
+    }
     if (isQuotaExhaustedError(err) || isFirestoreQuotaPaused()) {
       markFirestoreQuotaPaused(err);
       enqueueOutboxWrite(pathSegments, 'delete');
@@ -996,6 +1308,7 @@ export async function autoSyncPendingData(): Promise<{
   let synced = 0;
 
   try {
+    await ensureFirestoreNetworkEnabled();
     for (let idx = 0; idx < queue.length; idx++) {
       const item = queue[idx];
       const segments =
@@ -1012,33 +1325,58 @@ export async function autoSyncPendingData(): Promise<{
         break;
       }
 
+      const isDelete = item.method === 'delete';
+      const rawWrite = isDelete
+        ? {}
+        : item.fieldKey &&
+          (!item.payload ||
+            typeof item.payload !== 'object' ||
+            !(item.fieldKey in item.payload))
+        ? { [item.fieldKey]: item.payload }
+        : item.payload || {};
+      const dataToWrite = isDelete ? {} : sanitizeForFirestore(rawWrite);
+      const mergeWrite = item.merge !== false;
+
       try {
         const ref = doc(db, segments[0], ...segments.slice(1));
-        if (item.method === 'delete') {
-          await withFirestoreWriteTimeout(deleteDoc(ref), item.id, 8000);
+        if (isDelete) {
+          await withFirestoreWriteTimeout(deleteDoc(ref), item.id, 12000);
         } else {
-          const rawWrite =
-            item.fieldKey &&
-            (!item.payload ||
-              typeof item.payload !== 'object' ||
-              !(item.fieldKey in item.payload))
-              ? { [item.fieldKey]: item.payload }
-              : item.payload || {};
-          const dataToWrite = sanitizeForFirestore(rawWrite);
           await withFirestoreWriteTimeout(
-            setDoc(ref, dataToWrite, { merge: item.merge !== false }),
+            setDoc(ref, dataToWrite, { merge: mergeWrite }),
             item.id,
-            8000
+            12000
           );
         }
         synced += 1;
       } catch (err) {
+        if (shouldFallbackToRest(err)) {
+          try {
+            if (isDelete) {
+              await deleteViaFirestoreRestFallback(segments, 10000);
+            } else {
+              await writeViaFirestoreRestFallback(segments, dataToWrite, mergeWrite, 10000);
+            }
+            synced += 1;
+            continue;
+          } catch (restErr) {
+            err = restErr;
+          }
+        }
+
         const tech = formatFirebaseTechnicalError(err);
         errors.push({ id: item.id, ...tech });
         if (isQuotaExhaustedError(err) || isFirestoreQuotaPaused()) {
           markFirestoreQuotaPaused(err);
           remainingItems.push(...queue.slice(idx));
           break;
+        }
+        if (isPermissionDeniedError(err)) {
+          logFirestoreError(
+            err,
+            isDelete ? OperationType.DELETE : OperationType.WRITE,
+            segments.join('/')
+          );
         }
         remainingItems.push(item);
         if (err instanceof Error && err.message.startsWith('firestore-write-timeout:')) {
@@ -1084,8 +1422,8 @@ export async function forceSyncPendingQueueNow(): Promise<{
   clearFirestoreQuotaPause();
   notifyCloudSyncState('syncing');
 
-  // Beri jeda singkat agar enableNetwork(db) aktif sebelum menulis
-  await new Promise((resolve) => setTimeout(resolve, 60));
+  // Tunggu jaringan Firestore aktif kembali sebelum menulis antrean
+  await ensureFirestoreNetworkEnabled(4000);
 
   const res = await autoSyncPendingData();
   const hookErrors: Array<{ id: string; code: string; message: string; display: string }> = [...res.errors];
