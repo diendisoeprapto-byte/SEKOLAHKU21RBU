@@ -333,6 +333,7 @@ const KkgLibraryTab = lazyNamed(() => import('./components/tabs/KkgLibraryTab'),
 const SarahAssistantTab = lazyNamed(() => import('./components/tabs/SarahAssistantTab'), 'SarahAssistantTab');
 const SarahStudentWidget = lazyNamed(() => import('./components/SarahStudentWidget'), 'SarahStudentWidget');
 const StudentDashboard = lazyNamed(() => import('./components/StudentDashboard'), 'StudentDashboard');
+const KartuPelajarTab = lazyNamed(() => import('./components/tabs/KartuPelajarTab'), 'KartuPelajarTab');
 
 const TabLoadingFallback: React.FC = () => (
   <div className="bg-white/95 dark:bg-slate-900/85 rounded-3xl border border-slate-200/80 dark:border-slate-800 p-6 shadow-sm space-y-4 animate-pulse">
@@ -2557,6 +2558,20 @@ export default function App() {
                   onOpenZoom={(url, title) => setZoomModal({ isOpen: true, url, title })}
                   onSelectClass={setActiveClass}
                   initialSubTab={activeTab === 'verifikasi-inklusi' ? 'inklusi' : 'daftar'}
+                  onOpenKartuPelajar={() => setActiveTab('kartu-pelajar')}
+                />
+              )}
+
+              {/* Tab 2.1b: Cetak Kartu Pelajar CR80 */}
+              {!isReadOnlyRole(activeUser.role) && activeUser.role !== 'siswa' && activeTab === 'kartu-pelajar' && (
+                <KartuPelajarTab
+                  students={students}
+                  profile={profile}
+                  activeUser={activeUser}
+                  activeClass={activeClass}
+                  activeYear={activeYear}
+                  showToast={showToast}
+                  onSaveStudents={handleSaveStudents}
                 />
               )}
 

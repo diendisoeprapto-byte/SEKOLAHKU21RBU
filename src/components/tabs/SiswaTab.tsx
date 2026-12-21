@@ -23,6 +23,7 @@ import {
   ShieldAlert,
   Sparkles,
   MessageCircle,
+  CreditCard,
 } from 'lucide-react';
 import { collection, doc, getDocs, writeBatch } from 'firebase/firestore';
 import { db, formatFirebaseTechnicalError, guardReadOnlyFirestore, isFirestoreQuotaPaused, isQuotaExhaustedError, markFirestoreQuotaPaused, sanitizeForFirestore } from '../../utils/firebase';
@@ -38,6 +39,7 @@ import {
   generateAccountUsername,
 } from '../../utils/excel';
 import { renderBarcodeToCanvas } from '../../utils/barcode';
+import { compressQuestionImage } from '../../utils/imageUtils';
 import { BarcodePrintModal } from '../BarcodePrintModal';
 import {
   CLASSES_LIST,
@@ -338,6 +340,7 @@ interface Props {
   onOpenZoom: (url: string, title: string) => void;
   onSelectClass?: (kelas: string) => void;
   initialSubTab?: 'daftar' | 'inklusi';
+  onOpenKartuPelajar?: () => void;
 }
 
 export const SiswaTab: React.FC<Props> = ({
@@ -355,6 +358,7 @@ export const SiswaTab: React.FC<Props> = ({
   onOpenZoom,
   onSelectClass,
   initialSubTab = 'daftar',
+  onOpenKartuPelajar,
 }) => {
   const [activeSubTab, setActiveSubTab] = useState<'daftar' | 'inklusi'>(initialSubTab);
 
@@ -1036,22 +1040,37 @@ export const SiswaTab: React.FC<Props> = ({
     }
   };
 
-  const processStudentPhotoFile = (file: File, isEdit = false) => {
+  const processStudentPhotoFile = async (file: File, isEdit = false) => {
     if (!file.type.startsWith('image/') && !/\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(file.name)) {
       showToast('File harus berupa gambar (PNG, JPG, WEBP, dll.)!', 'error');
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      const resultUrl = reader.result as string;
+    try {
+      const resultUrl = await compressQuestionImage(file, {
+        maxWidth: 480,
+        maxHeight: 600,
+        quality: 0.85,
+        skipThresholdBytes: 60 * 1024,
+      });
       if (isEdit) {
         setEditingStudent((prev) => (prev ? { ...prev, fotoUrl: resultUrl } : prev));
       } else {
         setNewFoto(resultUrl);
       }
-      showToast('Foto siswa berhasil dimuat!', 'success');
-    };
-    reader.readAsDataURL(file);
+      showToast('Foto siswa berhasil dimuat & disesuaikan!', 'success');
+    } catch {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const fallbackUrl = reader.result as string;
+        if (isEdit) {
+          setEditingStudent((prev) => (prev ? { ...prev, fotoUrl: fallbackUrl } : prev));
+        } else {
+          setNewFoto(fallbackUrl);
+        }
+        showToast('Foto siswa berhasil dimuat!', 'success');
+      };
+      reader.readAsDataURL(file);
+    }
   };
 
   const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>, isEdit = false) => {
@@ -2921,6 +2940,15 @@ export const SiswaTab: React.FC<Props> = ({
               ))}
               <option value="SEMUA">Semua Kelas ({students.length})</option>
             </select>
+            {onOpenKartuPelajar && (
+              <button
+                type="button"
+                onClick={onOpenKartuPelajar}
+                className="bg-red-700 hover:bg-red-800 text-white font-display font-extrabold px-3.5 py-2 rounded-xl text-xs flex items-center gap-1.5 cursor-pointer shadow-xs"
+              >
+                <CreditCard className="w-4 h-4" /> Kartu Pelajar CR80 (Depan–Belakang)
+              </button>
+            )}
             <a
               href={`/kartu-pelajar.html?sekolah=${encodeURIComponent(profile.name)}&tahun=${encodeURIComponent(activeYear)}&kelas=${encodeURIComponent(selectedFilterClass === 'SEMUA' ? activeClass : selectedFilterClass)}`}
               target="_blank"

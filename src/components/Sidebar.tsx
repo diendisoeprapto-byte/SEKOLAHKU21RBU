@@ -45,6 +45,7 @@ import {
   CheckCircle2,
   Sliders,
   Copy,
+  CreditCard,
 } from 'lucide-react';
 import {
   ActiveExamHeaderStatus,
@@ -80,6 +81,7 @@ export type TabId =
   | 'guru'
   | 'rombel'
   | 'siswa'
+  | 'kartu-pelajar'
   | 'verifikasi-inklusi'
   | 'absensi'
   | 'kalender'
@@ -737,6 +739,19 @@ export const Sidebar: React.FC<Props> = ({
                     >
                       <Users className="w-4 h-4" />
                       <span>Data Siswa</span>
+                    </button>
+                  )}
+                  {(!searchQuery || 'cetak kartu pelajar cr80 ktp id card barcode qr stempel ttd'.includes(searchQuery.toLowerCase())) && (
+                    <button
+                      onClick={() => onSelectTab('kartu-pelajar')}
+                      className={`w-full px-3 py-2 rounded-xl font-display font-extrabold text-xs flex items-center gap-2.5 text-left transition ${
+                        activeTab === 'kartu-pelajar'
+                          ? 'bg-red-700 text-white shadow-xs'
+                          : 'text-slate-700 hover:bg-red-50'
+                      }`}
+                    >
+                      <CreditCard className="w-4 h-4" />
+                      <span>Cetak Kartu Pelajar</span>
                     </button>
                   )}
                   {(!searchQuery || 'scan absensi barcode wajah kamera face id jadwal jam masuk sesi pagi siang'.includes(searchQuery.toLowerCase())) && (
