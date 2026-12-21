@@ -201,6 +201,9 @@ const StudentQrImage: React.FC<{ value: string; sizeMm?: number }> = ({
 };
 
 export type CardOrientation = 'landscape' | 'portrait';
+export type CardTemplateStyle = 'nisn' | 'serbu_red';
+
+export const CARD_NISN_TEMPLATE_BG_URL = '/assets/aistudio/image_60654117.png';
 
 export interface StudentCardSideProps {
   student: Student;
@@ -212,6 +215,7 @@ export interface StudentCardSideProps {
   photoFit?: 'cover' | 'contain';
   photoPositionY?: number;
   orientation?: CardOrientation;
+  templateStyle?: CardTemplateStyle;
 }
 
 const CARD_BASE_STYLE: React.CSSProperties = {
@@ -242,6 +246,7 @@ export const StudentCardFront: React.FC<StudentCardSideProps> = ({
   photoFit = 'cover',
   photoPositionY = 18,
   orientation = 'landscape',
+  templateStyle = 'nisn',
 }) => {
   const [photoFailed, setPhotoFailed] = useState(false);
 
@@ -273,6 +278,478 @@ export const StudentCardFront: React.FC<StudentCardSideProps> = ({
       : student.status === 'moved_out'
       ? 'PINDAH'
       : 'MURID AKTIF';
+
+  // === MODEL KARTU NISN / DAPODIK ===
+  if (templateStyle === 'nisn') {
+    if (orientation === 'portrait') {
+      return (
+        <div
+          className="cr80-card-item flex flex-col justify-between select-none relative"
+          style={{
+            ...CARD_PORTRAIT_STYLE,
+            background: 'linear-gradient(180deg, #9AD6F5 0%, #DFF2FD 24%, #FFFFFF 48%, #FFFFFF 88%, #BCE6FB 100%)',
+            border: showCutLine ? '0.35mm dashed #64748b' : '0.3mm solid #94a3b8',
+          }}
+        >
+          {/* Watermark Logo Sekolah Tipis */}
+          {logoSrc && (
+            <img
+              src={logoSrc}
+              alt=""
+              aria-hidden="true"
+              style={{
+                position: 'absolute',
+                left: '50%',
+                top: '56%',
+                transform: 'translate(-50%, -50%)',
+                width: '32mm',
+                height: '32mm',
+                objectFit: 'contain',
+                opacity: 0.055,
+                pointerEvents: 'none',
+                zIndex: 0,
+              }}
+            />
+          )}
+
+          {/* Header Biru Langit Model NISN Portrait */}
+          <div
+            className="shrink-0 relative z-10 flex flex-col items-center text-center"
+            style={{
+              padding: '1.5mm 2.2mm 1.2mm',
+              height: '15.2mm',
+              boxSizing: 'border-box',
+            }}
+          >
+            <div className="w-full flex items-center justify-between gap-1 shrink-0">
+              <div
+                className="bg-white rounded-full flex items-center justify-center shrink-0 overflow-hidden shadow-xs"
+                style={{
+                  width: '7mm',
+                  height: '7mm',
+                  border: '0.4mm solid #0284C7',
+                  padding: '0.4mm',
+                }}
+              >
+                {logoSrc ? (
+                  <img src={logoSrc} alt="Logo Sekolah" className="w-full h-full object-contain" />
+                ) : (
+                  <span className="font-black text-sky-700 leading-none" style={{ fontSize: '4.6pt' }}>
+                    SD
+                  </span>
+                )}
+              </div>
+
+              <div className="flex-1 min-w-0 flex flex-col items-center">
+                <div
+                  className="font-black uppercase leading-none"
+                  style={{
+                    fontSize: '6.3pt',
+                    color: '#0C4A6E',
+                    letterSpacing: '0.07em',
+                    textShadow: '0 0.25mm 0 rgba(255,255,255,0.9)',
+                  }}
+                >
+                  KARTU NISN
+                </div>
+                <div
+                  className="font-extrabold uppercase leading-none"
+                  style={{ fontSize: '3.7pt', color: '#0369A1', marginTop: '0.35mm', letterSpacing: '0.04em' }}
+                >
+                  KARTU PELAJAR DAPODIK
+                </div>
+              </div>
+
+              <div
+                className="shrink-0 flex flex-col items-center justify-center font-black uppercase text-white shadow-xs"
+                style={{
+                  background: 'linear-gradient(135deg, #0369A1 0%, #0C4A6E 100%)',
+                  border: '0.35mm solid #FFFFFF',
+                  borderRadius: '1.2mm',
+                  padding: '0.45mm 1.25mm',
+                  lineHeight: 1.02,
+                }}
+              >
+                <span style={{ fontSize: '3.5pt', color: '#BAE6FD', letterSpacing: '0.04em' }}>SERBU</span>
+                <span style={{ fontSize: '5.2pt', letterSpacing: '0.04em' }}>21</span>
+              </div>
+            </div>
+
+            <div className="w-full leading-tight" style={{ marginTop: '0.65mm' }}>
+              <div
+                className="font-black uppercase truncate"
+                style={{ fontSize: '5.3pt', color: '#0F172A', lineHeight: 1.08 }}
+              >
+                {getDisplaySchoolName(profile)}
+              </div>
+              <div
+                className="font-bold truncate"
+                style={{ fontSize: '3.85pt', color: '#0369A1', marginTop: '0.2mm', lineHeight: 1.05 }}
+              >
+                {getDisplayLocation(profile)}
+              </div>
+            </div>
+          </div>
+
+          {/* Body Portrait Model NISN */}
+          <div
+            className="flex-1 min-h-0 relative z-10 flex flex-col items-center justify-between"
+            style={{ padding: '0.6mm 2.6mm 1.2mm', gap: '1mm', boxSizing: 'border-box' }}
+          >
+            {/* Baris TA & Status */}
+            <div className="w-full flex items-center justify-between text-[4.2pt] font-black uppercase shrink-0" style={{ padding: '0 0.4mm' }}>
+              <span style={{ color: '#0369A1' }}>{formatAcademicYearBadge(activeYear)}</span>
+              <span style={{ color: statusLabel === 'MURID AKTIF' ? '#15803D' : '#B91C1C' }}>
+                {statusLabel}
+              </span>
+            </div>
+
+            {/* Panel Biru Muda Kolom Foto khas NISN */}
+            <div
+              className="flex flex-col items-center justify-center shrink-0"
+              style={{
+                background: 'linear-gradient(180deg, #8AD2F4 0%, #BAE6FD 100%)',
+                borderRadius: '2mm',
+                padding: '1.3mm 2.2mm',
+                border: '0.35mm solid rgba(2, 132, 199, 0.35)',
+                boxShadow: '0 0.5mm 1.5mm rgba(12, 74, 110, 0.12)',
+              }}
+            >
+              <div
+                className="overflow-hidden bg-white flex items-center justify-center"
+                style={{
+                  width: '21.6mm',
+                  height: '27mm',
+                  borderRadius: '1.4mm',
+                  border: '0.5mm solid #FFFFFF',
+                  boxShadow: '0 0 0 0.3mm #0284C7',
+                  boxSizing: 'border-box',
+                }}
+              >
+                <img
+                  src={photoSrc}
+                  alt={student.nama}
+                  onError={() => setPhotoFailed(true)}
+                  className="w-full h-full"
+                  style={{
+                    objectFit: photoFit,
+                    objectPosition: photoFit === 'cover' ? `50% ${photoPositionY}%` : 'center center',
+                  }}
+                />
+              </div>
+            </div>
+
+            {/* Identitas Siswa */}
+            <div className="w-full min-h-0 flex-1 flex flex-col justify-center overflow-hidden">
+              <div
+                className="font-black uppercase text-slate-900 text-center"
+                style={{
+                  fontSize: '5.8pt',
+                  lineHeight: 1.12,
+                  display: '-webkit-box',
+                  WebkitLineClamp: 2,
+                  WebkitBoxOrient: 'vertical',
+                  overflow: 'hidden',
+                  marginBottom: '0.7mm',
+                }}
+              >
+                {student.nama || '-'}
+              </div>
+
+              <div
+                className="grid grid-cols-12 rounded-md"
+                style={{
+                  gap: '0.4mm 0.6mm',
+                  fontSize: '4.4pt',
+                  lineHeight: 1.18,
+                  color: '#0F172A',
+                  backgroundColor: 'rgba(240, 249, 255, 0.85)',
+                  border: '0.25mm solid #BAE6FD',
+                  padding: '0.9mm 1.4mm',
+                }}
+              >
+                <div className="col-span-4 font-bold uppercase text-sky-800">NISN</div>
+                <div className="col-span-8 font-mono font-black text-sky-950 truncate">
+                  : {nisnText}
+                </div>
+
+                <div className="col-span-4 font-bold uppercase text-sky-800">NIS / KELAS</div>
+                <div className="col-span-8 font-black text-slate-900 truncate">
+                  : {nisText} · {student.kelas || '-'}
+                </div>
+
+                <div className="col-span-4 font-bold uppercase text-sky-800">TTL</div>
+                <div className="col-span-8 font-bold text-slate-800 truncate">
+                  : {formatStudentTtl(student)}
+                </div>
+
+                <div className="col-span-4 font-bold uppercase text-sky-800">STATUS</div>
+                <div className="col-span-8 font-extrabold text-emerald-700 truncate">
+                  : {statusLabel}
+                </div>
+              </div>
+            </div>
+
+            {/* Barcode Code128 */}
+            <div
+              className="w-full flex items-center justify-center bg-white shrink-0 overflow-hidden"
+              style={{
+                height: '9.4mm',
+                padding: '0.3mm 1.2mm',
+                borderRadius: '1.3mm',
+                border: '0.3mm solid rgba(2, 132, 199, 0.4)',
+                borderLeft: '1.05mm solid #0284C7',
+                borderRight: '1.05mm solid #0C4A6E',
+                boxSizing: 'border-box',
+              }}
+            >
+              <Code128BarcodeSvg value={codeValue} maxHeightMm={8.1} barHeight={16} compact />
+            </div>
+          </div>
+
+          {/* Gelombang Biru Bawah khas Kartu NISN */}
+          <div
+            className="shrink-0 relative z-10 flex items-center justify-center overflow-hidden"
+            style={{ height: '4.6mm' }}
+          >
+            <svg
+              viewBox="0 0 216 20"
+              preserveAspectRatio="none"
+              className="absolute inset-0 w-full h-full"
+              aria-hidden="true"
+            >
+              <path d="M0,7 C55,0 135,14 216,4 L216,20 L0,20 Z" fill="#38BDF8" opacity="0.55" />
+              <path d="M0,10 C65,16 145,2 216,9 L216,20 L0,20 Z" fill="#0284C7" />
+            </svg>
+            <span
+              className="relative z-10 font-bold text-white truncate px-2"
+              style={{ fontSize: '3.6pt', textShadow: '0 0.2mm 0.4mm rgba(12, 74, 110, 0.85)' }}
+            >
+              SERBU 21 • Berlaku selama menjadi siswa aktif
+            </span>
+          </div>
+        </div>
+      );
+    }
+
+    // === KARTU NISN / DAPODIK LANDSCAPE (85.6 x 54 mm) — memakai background upload langsung ===
+    return (
+      <div
+        className="cr80-card-item select-none relative"
+        style={{
+          ...CARD_BASE_STYLE,
+          backgroundColor: '#FFFFFF',
+          border: showCutLine ? '0.35mm dashed #64748b' : '0.3mm solid #94a3b8',
+        }}
+      >
+        {/* Background Template Kartu NISN / Dapodik yang di-upload */}
+        <img
+          src={CARD_NISN_TEMPLATE_BG_URL}
+          alt=""
+          aria-hidden="true"
+          style={{
+            position: 'absolute',
+            inset: 0,
+            width: '100%',
+            height: '100%',
+            objectFit: 'cover',
+            pointerEvents: 'none',
+            zIndex: 0,
+          }}
+        />
+
+        {/* Foto Siswa di dalam kolom biru kiri tepat di bawah tulisan NISN */}
+        <div
+          className="absolute z-10 overflow-hidden bg-white flex items-center justify-center"
+          style={{
+            left: '5.1mm',
+            top: '25.2mm',
+            width: '16.2mm',
+            height: '20.2mm',
+            borderRadius: '1.2mm',
+            border: '0.48mm solid #FFFFFF',
+            boxShadow: '0 0.35mm 1.1mm rgba(12, 74, 110, 0.32)',
+            boxSizing: 'border-box',
+          }}
+        >
+          <img
+            src={photoSrc}
+            alt={student.nama}
+            onError={() => setPhotoFailed(true)}
+            className="w-full h-full"
+            style={{
+              objectFit: photoFit,
+              objectPosition: photoFit === 'cover' ? `50% ${photoPositionY}%` : 'center center',
+            }}
+          />
+        </div>
+
+        {/* Header Sekolah & Judul Kartu di Area Tengah-Atas (di sebelah kiri logo DAPODIK) */}
+        <div
+          className="absolute z-10 flex items-center gap-1.5"
+          style={{
+            left: '26.2mm',
+            top: '2.4mm',
+            width: '29.2mm',
+            height: '10.6mm',
+          }}
+        >
+          <div
+            className="bg-white rounded-full flex items-center justify-center shrink-0 overflow-hidden shadow-xs"
+            style={{
+              width: '7mm',
+              height: '7mm',
+              border: '0.35mm solid #0284C7',
+              padding: '0.35mm',
+            }}
+          >
+            {logoSrc ? (
+              <img src={logoSrc} alt="Logo Sekolah" className="w-full h-full object-contain" />
+            ) : (
+              <span className="font-black text-sky-700 leading-none" style={{ fontSize: '4.6pt' }}>
+                SD
+              </span>
+            )}
+          </div>
+          <div className="min-w-0 flex-1 leading-tight">
+            <div
+              className="font-black uppercase"
+              style={{
+                fontSize: '5.5pt',
+                color: '#0C4A6E',
+                letterSpacing: '0.04em',
+                lineHeight: 1.05,
+                textShadow: '0 0.2mm 0 rgba(255,255,255,0.9)',
+              }}
+            >
+              KARTU PELAJAR
+            </div>
+            <div
+              className="font-extrabold uppercase"
+              style={{ fontSize: '3.9pt', color: '#0369A1', marginTop: '0.25mm', lineHeight: 1.05 }}
+            >
+              NOMOR INDUK SISWA
+            </div>
+            <div
+              className="font-bold uppercase"
+              style={{ fontSize: '3.7pt', color: '#B45309', marginTop: '0.25mm', lineHeight: 1.05 }}
+            >
+              {formatAcademicYearBadge(activeYear)}
+            </div>
+          </div>
+        </div>
+
+        {/* Nama Sekolah & NPSN / Lokasi + Biodata + Barcode di Area Putih Kanan */}
+        <div
+          className="absolute z-10 flex flex-col justify-between"
+          style={{
+            left: '26.2mm',
+            right: '3.0mm',
+            top: '13.8mm',
+            bottom: '7.4mm',
+          }}
+        >
+          {/* Identitas Sekolah */}
+          <div
+            style={{
+              borderBottom: '0.3mm solid rgba(2, 132, 199, 0.35)',
+              paddingBottom: '0.55mm',
+            }}
+          >
+            <div
+              className="font-black uppercase truncate"
+              style={{ fontSize: '5.75pt', color: '#0F172A', lineHeight: 1.08 }}
+            >
+              {getDisplaySchoolName(profile)}
+            </div>
+            <div
+              className="font-bold truncate"
+              style={{ fontSize: '3.95pt', color: '#0369A1', lineHeight: 1.08, marginTop: '0.15mm' }}
+            >
+              {getDisplayLocation(profile)}
+            </div>
+          </div>
+
+          {/* Biodata Siswa */}
+          <div className="flex flex-col justify-center min-h-0" style={{ gap: '0.45mm', marginTop: '0.4mm' }}>
+            <div
+              className="font-black uppercase text-slate-900 truncate"
+              style={{ fontSize: '5.85pt', lineHeight: 1.1 }}
+              title={student.nama}
+            >
+              {student.nama || '-'}
+            </div>
+
+            <div className="grid grid-cols-12" style={{ gap: '0.35mm 0.6mm', lineHeight: 1.14 }}>
+              <div className="col-span-4 font-bold uppercase text-sky-800" style={{ fontSize: '4.25pt' }}>
+                NISN
+              </div>
+              <div className="col-span-8 font-mono font-black text-sky-950 truncate" style={{ fontSize: '4.65pt' }}>
+                : {nisnText}
+              </div>
+
+              <div className="col-span-4 font-bold uppercase text-sky-800" style={{ fontSize: '4.25pt' }}>
+                NIS / KELAS
+              </div>
+              <div className="col-span-8 font-black text-slate-900 truncate" style={{ fontSize: '4.55pt' }}>
+                : {nisText} · {student.kelas || '-'}
+              </div>
+
+              <div className="col-span-4 font-bold uppercase text-sky-800" style={{ fontSize: '4.25pt' }}>
+                TTL
+              </div>
+              <div className="col-span-8 font-bold text-slate-800 truncate" style={{ fontSize: '4.4pt' }}>
+                : {formatStudentTtl(student)}
+              </div>
+
+              <div className="col-span-4 font-bold uppercase text-sky-800" style={{ fontSize: '4.25pt' }}>
+                STATUS
+              </div>
+              <div
+                className="col-span-8 font-extrabold truncate"
+                style={{
+                  fontSize: '4.4pt',
+                  color: statusLabel === 'MURID AKTIF' ? '#15803D' : '#B91C1C',
+                }}
+              >
+                : {statusLabel}
+              </div>
+            </div>
+          </div>
+
+          {/* Barcode Code128 */}
+          <div
+            className="w-full flex items-center justify-center bg-white shrink-0 overflow-hidden"
+            style={{
+              height: '8.7mm',
+              padding: '0.25mm 1.4mm',
+              borderRadius: '1.1mm',
+              border: '0.28mm solid rgba(2, 132, 199, 0.4)',
+              borderLeft: '1mm solid #0284C7',
+              borderRight: '1mm solid #0C4A6E',
+              boxSizing: 'border-box',
+              marginTop: '0.3mm',
+            }}
+          >
+            <Code128BarcodeSvg value={codeValue} maxHeightMm={7.6} barHeight={15} />
+          </div>
+        </div>
+
+        {/* Footer di atas gelombang biru bawah */}
+        <div
+          className="absolute bottom-0 left-0 right-0 z-10 flex items-center justify-center truncate px-3 font-bold text-white"
+          style={{
+            height: '4.2mm',
+            fontSize: '3.75pt',
+            letterSpacing: '0.02em',
+            textShadow: '0 0.2mm 0.45mm rgba(12, 74, 110, 0.9)',
+          }}
+        >
+          SERBU 21 • {profile.name || 'SDN Rawa Badak Utara 21'} • Berlaku selama menjadi siswa aktif
+        </div>
+      </div>
+    );
+  }
 
   if (orientation === 'portrait') {
     return (
@@ -829,11 +1306,23 @@ export const StudentCardBack: React.FC<StudentCardSideProps> = ({
   assets,
   showCutLine = true,
   orientation = 'landscape',
+  templateStyle = 'nisn',
 }) => {
   const logoSrc = assets.logoUrl || profile.logoSekolahUrl || '';
   const codeValue = useMemo(() => getStudentCardCodeValue(student), [student]);
   const headmasterName = (assets.headmasterName || profile.kepalaSekolah?.nama || 'Darti Isyanti, M.Pd.').trim();
   const headmasterNip = (assets.headmasterNip ?? profile.kepalaSekolah?.nip ?? '').trim();
+
+  const isNisn = templateStyle === 'nisn';
+  const headerGrad = isNisn
+    ? 'linear-gradient(145deg, #0C4A6E 0%, #0284C7 68%, #0369A1 100%)'
+    : 'linear-gradient(155deg, #1E293B 0%, #991B1B 65%, #B91C1C 100%)';
+  const headerBorderColor = isNisn ? '#7DD3FC' : '#D97706';
+  const accentPrimary = isNisn ? '#0284C7' : '#B91C1C';
+  const accentTextClass = isNisn ? 'text-sky-800' : 'text-red-800';
+  const footerBg = isNisn ? '#0C4A6E' : '#1E293B';
+  const footerBorder = isNisn ? '#38BDF8' : '#B91C1C';
+  const cardBg = isNisn ? 'linear-gradient(180deg, #F0F9FF 0%, #FFFFFF 35%, #FFFFFF 86%, #E0F2FE 100%)' : '#FFFDF9';
 
   if (orientation === 'portrait') {
     return (
@@ -841,18 +1330,19 @@ export const StudentCardBack: React.FC<StudentCardSideProps> = ({
         className="cr80-card-item flex flex-col justify-between select-none"
         style={{
           ...CARD_PORTRAIT_STYLE,
+          background: cardBg,
           border: showCutLine ? '0.35mm dashed #94a3b8' : '0.3mm solid #cbd5e1',
         }}
       >
-        {/* Header Merah / Navy Portrait */}
+        {/* Header Portrait */}
         <div
           className="text-white shrink-0 relative z-10 text-center flex flex-col items-center justify-start"
           style={{
-            background: 'linear-gradient(155deg, #1E293B 0%, #991B1B 65%, #B91C1C 100%)',
+            background: headerGrad,
             padding: '1.1mm 2.2mm 2.1mm',
             height: '10.6mm',
             boxSizing: 'border-box',
-            borderBottom: '0.6mm solid #D97706',
+            borderBottom: `0.6mm solid ${headerBorderColor}`,
           }}
         >
           <div
@@ -862,10 +1352,15 @@ export const StudentCardBack: React.FC<StudentCardSideProps> = ({
             IDENTITAS DIGITAL &amp; TATA TERTIB
           </div>
           <div
-            className="font-extrabold uppercase text-amber-200 leading-none truncate w-full"
-            style={{ fontSize: '4pt', marginTop: '0.45mm', letterSpacing: '0.05em' }}
+            className="font-extrabold uppercase leading-none truncate w-full"
+            style={{
+              fontSize: '4pt',
+              marginTop: '0.45mm',
+              letterSpacing: '0.05em',
+              color: isNisn ? '#E0F2FE' : '#FDE68A',
+            }}
           >
-            SERBU 21 • {getDisplaySchoolName(profile)}
+            {isNisn ? 'KARTU NISN • SERBU 21' : 'SERBU 21'} • {getDisplaySchoolName(profile)}
           </div>
         </div>
 
@@ -904,16 +1399,16 @@ export const StudentCardBack: React.FC<StudentCardSideProps> = ({
             style={{
               width: '31mm',
               borderRadius: '1.8mm',
-              border: '0.35mm solid rgba(185, 28, 28, 0.4)',
-              borderTop: '1mm solid #B91C1C',
-              boxShadow: 'inset 0 0 0 0.15mm rgba(217, 119, 6, 0.25)',
+              border: `0.35mm solid ${isNisn ? 'rgba(2, 132, 199, 0.4)' : 'rgba(185, 28, 28, 0.4)'}`,
+              borderTop: `1mm solid ${accentPrimary}`,
+              boxShadow: `inset 0 0 0 0.15mm ${isNisn ? 'rgba(56, 189, 248, 0.25)' : 'rgba(217, 119, 6, 0.25)'}`,
               padding: '1.4mm 1.2mm 1.1mm',
               boxSizing: 'border-box',
             }}
           >
             <StudentQrImage value={codeValue} sizeMm={24.5} />
             <div
-              className="text-center font-black uppercase text-red-800 leading-tight"
+              className={`text-center font-black uppercase ${accentTextClass} leading-tight`}
               style={{ fontSize: '3.9pt', marginTop: '0.9mm', letterSpacing: '0.02em' }}
             >
               PINDAI UNTUK ABSENSI &amp; CBT (SERBU 21)
@@ -929,7 +1424,7 @@ export const StudentCardBack: React.FC<StudentCardSideProps> = ({
           {/* 3 Tata Tertib Kartu */}
           <div className="w-full relative z-10">
             <div
-              className="font-black uppercase text-red-800 flex items-center gap-1"
+              className={`font-black uppercase ${accentTextClass} flex items-center gap-1`}
               style={{ fontSize: '4.6pt', marginBottom: '0.7mm', letterSpacing: '0.03em' }}
             >
               <span
@@ -938,7 +1433,7 @@ export const StudentCardBack: React.FC<StudentCardSideProps> = ({
                   width: '1.2mm',
                   height: '1.2mm',
                   borderRadius: '99px',
-                  backgroundColor: '#D97706',
+                  backgroundColor: isNisn ? '#0284C7' : '#D97706',
                 }}
               />
               Ketentuan Penggunaan Kartu:
@@ -1033,13 +1528,14 @@ export const StudentCardBack: React.FC<StudentCardSideProps> = ({
 
         {/* Footer Alamat Portrait */}
         <div
-          className="text-center font-semibold text-amber-100 shrink-0 truncate relative z-10 flex items-center justify-center"
+          className="text-center font-semibold shrink-0 truncate relative z-10 flex items-center justify-center"
           style={{
-            backgroundColor: '#1E293B',
+            backgroundColor: footerBg,
+            color: isNisn ? '#E0F2FE' : '#FEF3C7',
             height: '3.8mm',
             padding: '0 1.8mm',
             fontSize: '3.7pt',
-            borderTop: '0.4mm solid #B91C1C',
+            borderTop: `0.4mm solid ${footerBorder}`,
             boxSizing: 'border-box',
           }}
         >
@@ -1054,23 +1550,27 @@ export const StudentCardBack: React.FC<StudentCardSideProps> = ({
       className="cr80-card-item flex flex-col justify-between select-none"
       style={{
         ...CARD_BASE_STYLE,
+        background: cardBg,
         border: showCutLine ? '0.35mm dashed #94a3b8' : '0.3mm solid #cbd5e1',
       }}
     >
-      {/* Header Merah / Gelap Sisi Belakang */}
+      {/* Header Sisi Belakang */}
       <div
         className="flex items-start justify-between text-white shrink-0 relative z-10"
         style={{
-          background: 'linear-gradient(135deg, #1E293B 0%, #991B1B 65%, #B91C1C 100%)',
+          background: headerGrad,
           padding: '1.1mm 2.6mm 1.85mm',
-          borderBottom: '0.6mm solid #D97706',
+          borderBottom: `0.6mm solid ${headerBorderColor}`,
         }}
       >
         <div className="font-black uppercase tracking-wider leading-none" style={{ fontSize: '5.7pt' }}>
           IDENTITAS DIGITAL &amp; TATA TERTIB
         </div>
-        <div className="font-extrabold uppercase text-amber-200 leading-none" style={{ fontSize: '4.6pt' }}>
-          SERBU 21
+        <div
+          className="font-extrabold uppercase leading-none"
+          style={{ fontSize: '4.6pt', color: isNisn ? '#E0F2FE' : '#FDE68A' }}
+        >
+          {isNisn ? 'KARTU NISN • SERBU 21' : 'SERBU 21'}
         </div>
       </div>
 
@@ -1105,16 +1605,16 @@ export const StudentCardBack: React.FC<StudentCardSideProps> = ({
           style={{
             width: '26.5mm',
             borderRadius: '1.6mm',
-            border: '0.35mm solid rgba(185, 28, 28, 0.4)',
-            borderTop: '1mm solid #B91C1C',
-            boxShadow: 'inset 0 0 0 0.15mm rgba(217, 119, 6, 0.25)',
+            border: `0.35mm solid ${isNisn ? 'rgba(2, 132, 199, 0.4)' : 'rgba(185, 28, 28, 0.4)'}`,
+            borderTop: `1mm solid ${accentPrimary}`,
+            boxShadow: `inset 0 0 0 0.15mm ${isNisn ? 'rgba(56, 189, 248, 0.25)' : 'rgba(217, 119, 6, 0.25)'}`,
             padding: '1.1mm 1mm',
             boxSizing: 'border-box',
           }}
         >
           <StudentQrImage value={codeValue} />
           <div
-            className="text-center font-black uppercase text-red-800 leading-tight"
+            className={`text-center font-black uppercase ${accentTextClass} leading-tight`}
             style={{ fontSize: '4pt', marginTop: '0.9mm', letterSpacing: '0.02em' }}
           >
             PINDAI UNTUK ABSENSI &amp; CBT (SERBU 21)
@@ -1131,7 +1631,7 @@ export const StudentCardBack: React.FC<StudentCardSideProps> = ({
         <div className="relative z-10 flex-1 min-w-0 flex flex-col justify-between">
           <div>
             <div
-              className="font-black uppercase text-red-800 flex items-center gap-1"
+              className={`font-black uppercase ${accentTextClass} flex items-center gap-1`}
               style={{ fontSize: '4.9pt', marginBottom: '0.8mm', letterSpacing: '0.03em' }}
             >
               <span
@@ -1140,7 +1640,7 @@ export const StudentCardBack: React.FC<StudentCardSideProps> = ({
                   width: '1.3mm',
                   height: '1.3mm',
                   borderRadius: '99px',
-                  backgroundColor: '#D97706',
+                  backgroundColor: isNisn ? '#0284C7' : '#D97706',
                 }}
               />
               Ketentuan Penggunaan Kartu:
@@ -1241,12 +1741,13 @@ export const StudentCardBack: React.FC<StudentCardSideProps> = ({
 
       {/* Footer Alamat */}
       <div
-        className="text-center font-semibold text-amber-100 shrink-0 truncate relative z-10"
+        className="text-center font-semibold shrink-0 truncate relative z-10"
         style={{
-          backgroundColor: '#1E293B',
+          backgroundColor: footerBg,
+          color: isNisn ? '#E0F2FE' : '#FEF3C7',
           padding: '0.8mm 2mm',
           fontSize: '4.1pt',
-          borderTop: '0.4mm solid #B91C1C',
+          borderTop: `0.4mm solid ${footerBorder}`,
         }}
       >
         {profile.alamat ? `${profile.alamat} • ` : ''}

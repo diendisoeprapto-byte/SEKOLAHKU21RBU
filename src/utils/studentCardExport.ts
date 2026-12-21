@@ -6,7 +6,9 @@ import { SchoolProfile, Student } from '../types';
 import { StoredFaceProfile } from './faceRecognition';
 import { StudentCardAssets } from './studentCardSettings';
 import {
+  CARD_NISN_TEMPLATE_BG_URL,
   CardOrientation,
+  CardTemplateStyle,
   formatAcademicYearBadge,
   formatStudentTtl,
   getDisplayLocation,
@@ -23,6 +25,7 @@ export interface CardExportOptions {
   activeYear: string;
   faceProfiles?: Record<string, StoredFaceProfile>;
   orientation: CardOrientation;
+  templateStyle?: CardTemplateStyle;
   photoFit: 'cover' | 'contain';
   photoPositionY: number;
   showCutLines: boolean;
@@ -224,6 +227,7 @@ export async function renderStudentCardSideCanvas(
   opts: CardExportOptions
 ): Promise<HTMLCanvasElement> {
   const isPortrait = opts.orientation === 'portrait';
+  const isNisn = (opts.templateStyle || 'nisn') === 'nisn';
   const widthMm = isPortrait ? 54 : 85.6;
   const heightMm = isPortrait ? 85.6 : 54;
 
@@ -236,11 +240,14 @@ export async function renderStudentCardSideCanvas(
   const logoSrc = opts.assets.logoUrl || opts.profile.logoSekolahUrl || '';
   const photoSrc = resolveCardPhotoUrl(student, opts.faceProfiles);
 
-  const [logoImg, photoImg, signImg, stampImg] = await Promise.all([
+  const [logoImg, photoImg, signImg, stampImg, nisnBgImg] = await Promise.all([
     loadImageSafe(logoSrc),
     side === 'front' ? loadImageSafe(photoSrc) : Promise.resolve(null),
     side === 'back' ? loadImageSafe(opts.assets.signatureUrl) : Promise.resolve(null),
     side === 'back' ? loadImageSafe(opts.assets.stampUrl) : Promise.resolve(null),
+    isNisn && side === 'front' && !isPortrait
+      ? loadImageSafe(CARD_NISN_TEMPLATE_BG_URL)
+      : Promise.resolve(null),
   ]);
 
   const cardW = canvas.width;
@@ -251,9 +258,33 @@ export async function renderStudentCardSideCanvas(
   drawRoundedRectPath(ctx, 0, 0, cardW, cardH, radius);
   ctx.clip();
 
-  // Background krem bersih
-  ctx.fillStyle = '#FFFDF9';
-  ctx.fillRect(0, 0, cardW, cardH);
+  // Background dasar kartu
+  if (isNisn) {
+    if (side === 'front' && !isPortrait) {
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, cardW, cardH);
+    } else if (side === 'front' && isPortrait) {
+      const bgGrad = ctx.createLinearGradient(0, 0, 0, cardH);
+      bgGrad.addColorStop(0, '#9AD6F5');
+      bgGrad.addColorStop(0.24, '#DFF2FD');
+      bgGrad.addColorStop(0.48, '#FFFFFF');
+      bgGrad.addColorStop(0.88, '#FFFFFF');
+      bgGrad.addColorStop(1, '#BCE6FB');
+      ctx.fillStyle = bgGrad;
+      ctx.fillRect(0, 0, cardW, cardH);
+    } else {
+      const backGrad = ctx.createLinearGradient(0, 0, 0, cardH);
+      backGrad.addColorStop(0, '#F0F9FF');
+      backGrad.addColorStop(0.35, '#FFFFFF');
+      backGrad.addColorStop(0.86, '#FFFFFF');
+      backGrad.addColorStop(1, '#E0F2FE');
+      ctx.fillStyle = backGrad;
+      ctx.fillRect(0, 0, cardW, cardH);
+    }
+  } else {
+    ctx.fillStyle = '#FFFDF9';
+    ctx.fillRect(0, 0, cardW, cardH);
+  }
 
   const codeValue = getStudentCardCodeValue(student);
   const schoolName = getDisplaySchoolName(opts.profile);
@@ -264,9 +295,345 @@ export async function renderStudentCardSideCanvas(
       : student.status === 'moved_out'
       ? 'PINDAH'
       : 'MURID AKTIF';
+  const nisText = (student.nis || student.nipd || '-').trim() || '-';
+  const nisnText = (student.nisn || '-').trim() || '-';
 
   if (side === 'front') {
-    if (isPortrait) {
+    if (isNisn && isPortrait) {
+      // === FRONT NISN PORTRAIT (54 x 85.6 mm) ===
+      if (logoImg) {
+        ctx.save();
+        ctx.globalAlpha = 0.055;
+        drawImageFitted(ctx, logoImg, cardW / 2 - mm(16), cardH * 0.56 - mm(16), mm(32), mm(32), 'contain');
+        ctx.restore();
+      }
+
+      // Logo kiri atas
+      const logoCx = mm(2.2 + 3.5);
+      const logoCy = mm(1.5 + 3.5);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.arc(logoCx, logoCy, mm(3.5), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#0284C7';
+      ctx.lineWidth = mm(0.4);
+      ctx.stroke();
+      if (logoImg) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(logoCx, logoCy, mm(3.0), 0, Math.PI * 2);
+        ctx.clip();
+        drawImageFitted(ctx, logoImg, logoCx - mm(3.0), logoCy - mm(3.0), mm(6.0), mm(6.0), 'contain');
+        ctx.restore();
+      }
+
+      // Badge SERBU 21 biru tua kanan atas
+      const badgeW = mm(8.2);
+      const badgeH = mm(5.8);
+      const badgeX = cardW - mm(2.2) - badgeW;
+      const badgeY = mm(1.5);
+      const bGrad = ctx.createLinearGradient(badgeX, badgeY, badgeX + badgeW, badgeY + badgeH);
+      bGrad.addColorStop(0, '#0369A1');
+      bGrad.addColorStop(1, '#0C4A6E');
+      ctx.fillStyle = bGrad;
+      drawRoundedRectPath(ctx, badgeX, badgeY, badgeW, badgeH, mm(1.2));
+      ctx.fill();
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = mm(0.35);
+      ctx.stroke();
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#BAE6FD';
+      ctx.font = `900 ${pt(3.5)}px sans-serif`;
+      ctx.fillText('SERBU', badgeX + badgeW / 2, badgeY + mm(2.4));
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = `900 ${pt(5.2)}px sans-serif`;
+      ctx.fillText('21', badgeX + badgeW / 2, badgeY + mm(4.95));
+
+      // Judul KARTU NISN
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#0C4A6E';
+      ctx.font = `900 ${pt(6.2)}px sans-serif`;
+      ctx.fillText('KARTU NISN', cardW / 2, mm(4.3));
+      ctx.fillStyle = '#0369A1';
+      ctx.font = `800 ${pt(3.7)}px sans-serif`;
+      ctx.fillText('KARTU PELAJAR DAPODIK', cardW / 2, mm(6.5));
+
+      // Nama Sekolah & NPSN
+      ctx.fillStyle = '#0F172A';
+      ctx.font = `900 ${pt(5.2)}px sans-serif`;
+      ctx.fillText(truncateTextToWidth(ctx, schoolName, cardW - mm(4.4)), cardW / 2, mm(11.3));
+      ctx.fillStyle = '#0369A1';
+      ctx.font = `700 ${pt(3.85)}px sans-serif`;
+      ctx.fillText(truncateTextToWidth(ctx, schoolLoc, cardW - mm(4.4)), cardW / 2, mm(13.6));
+
+      // Baris TA & Status
+      ctx.font = `900 ${pt(4.2)}px sans-serif`;
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#0369A1';
+      ctx.fillText(formatAcademicYearBadge(opts.activeYear), mm(3.0), mm(17.2));
+      ctx.textAlign = 'right';
+      ctx.fillStyle = statusLabel === 'MURID AKTIF' ? '#15803D' : '#B91C1C';
+      ctx.fillText(statusLabel, cardW - mm(3.0), mm(17.2));
+
+      // Panel biru lembut kolom foto
+      const panelW = mm(26.0);
+      const panelH = mm(29.6);
+      const panelX = (cardW - panelW) / 2;
+      const panelY = mm(18.6);
+      const pGrad = ctx.createLinearGradient(0, panelY, 0, panelY + panelH);
+      pGrad.addColorStop(0, '#8AD2F4');
+      pGrad.addColorStop(1, '#BAE6FD');
+      ctx.fillStyle = pGrad;
+      drawRoundedRectPath(ctx, panelX, panelY, panelW, panelH, mm(2.0));
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(2, 132, 199, 0.35)';
+      ctx.lineWidth = mm(0.35);
+      ctx.stroke();
+
+      // Foto 21.6 x 27 mm
+      const photoW = mm(21.6);
+      const photoH = mm(27.0);
+      const photoX = (cardW - photoW) / 2;
+      const photoY = panelY + (panelH - photoH) / 2;
+      ctx.fillStyle = '#FFFFFF';
+      drawRoundedRectPath(ctx, photoX, photoY, photoW, photoH, mm(1.4));
+      ctx.fill();
+      if (photoImg) {
+        ctx.save();
+        drawRoundedRectPath(ctx, photoX, photoY, photoW, photoH, mm(1.4));
+        ctx.clip();
+        drawImageFitted(ctx, photoImg, photoX, photoY, photoW, photoH, opts.photoFit, opts.photoPositionY);
+        ctx.restore();
+      }
+      ctx.strokeStyle = '#0284C7';
+      ctx.lineWidth = mm(0.3);
+      drawRoundedRectPath(ctx, photoX, photoY, photoW, photoH, mm(1.4));
+      ctx.stroke();
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = mm(0.5);
+      ctx.stroke();
+
+      // Nama Siswa
+      const nameY = panelY + panelH + mm(2.6);
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#0F172A';
+      ctx.font = `900 ${pt(5.7)}px sans-serif`;
+      const nameLines = wrapTextLines(ctx, (student.nama || '-').toUpperCase(), cardW - mm(5.4), 2);
+      nameLines.forEach((line, idx) => {
+        ctx.fillText(line, cardW / 2, nameY + idx * mm(2.3));
+      });
+
+      // Box Biodata #F0F9FF
+      const bioY = nameY + (nameLines.length > 1 ? mm(3.4) : mm(1.5));
+      const bioH = mm(12.0);
+      const bioX = mm(2.6);
+      const bioW = cardW - mm(5.2);
+      ctx.fillStyle = 'rgba(240, 249, 255, 0.88)';
+      drawRoundedRectPath(ctx, bioX, bioY, bioW, bioH, mm(1.2));
+      ctx.fill();
+      ctx.strokeStyle = '#BAE6FD';
+      ctx.lineWidth = mm(0.25);
+      ctx.stroke();
+
+      const rows: Array<[string, string, string]> = [
+        ['NISN', `: ${nisnText}`, '#082F49'],
+        ['NIS / KELAS', `: ${nisText} · ${student.kelas || '-'}`, '#0F172A'],
+        ['TTL', `: ${formatStudentTtl(student)}`, '#1E293B'],
+        ['STATUS', `: ${statusLabel}`, statusLabel === 'MURID AKTIF' ? '#15803D' : '#B91C1C'],
+      ];
+      rows.forEach(([label, val, color], idx) => {
+        const ry = bioY + mm(2.55 + idx * 2.8);
+        ctx.textAlign = 'left';
+        ctx.fillStyle = '#075985';
+        ctx.font = `700 ${pt(4.3)}px sans-serif`;
+        ctx.fillText(label, bioX + mm(1.4), ry);
+        ctx.fillStyle = color;
+        ctx.font = idx === 0 ? `900 ${pt(4.4)}px monospace` : `800 ${pt(4.35)}px sans-serif`;
+        ctx.fillText(truncateTextToWidth(ctx, val, bioW - mm(17.5)), bioX + mm(15.5), ry);
+      });
+
+      // Barcode Box Biru Langit
+      const footerH = mm(4.6);
+      const bcH = mm(9.4);
+      const bcY = cardH - footerH - mm(1.0) - bcH;
+      const bcX = mm(2.6);
+      const bcW = cardW - mm(5.2);
+      ctx.fillStyle = '#FFFFFF';
+      drawRoundedRectPath(ctx, bcX, bcY, bcW, bcH, mm(1.3));
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(2, 132, 199, 0.4)';
+      ctx.lineWidth = mm(0.3);
+      ctx.stroke();
+      ctx.fillStyle = '#0284C7';
+      ctx.fillRect(bcX, bcY, mm(1.05), bcH);
+      ctx.fillStyle = '#0C4A6E';
+      ctx.fillRect(bcX + bcW - mm(1.05), bcY, mm(1.05), bcH);
+
+      const bcCanvas = renderBarcodeCanvas(codeValue, true);
+      drawImageFitted(ctx, bcCanvas as unknown as HTMLImageElement, bcX + mm(1.6), bcY + mm(0.45), bcW - mm(3.2), bcH - mm(0.9), 'contain');
+
+      // Gelombang biru bawah
+      const waveTop = cardH - footerH;
+      ctx.save();
+      ctx.globalAlpha = 0.55;
+      ctx.fillStyle = '#38BDF8';
+      ctx.beginPath();
+      ctx.moveTo(0, waveTop + mm(1.6));
+      ctx.bezierCurveTo(cardW * 0.25, waveTop, cardW * 0.62, waveTop + mm(3.2), cardW, waveTop + mm(0.9));
+      ctx.lineTo(cardW, cardH);
+      ctx.lineTo(0, cardH);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+
+      ctx.fillStyle = '#0284C7';
+      ctx.beginPath();
+      ctx.moveTo(0, waveTop + mm(2.3));
+      ctx.bezierCurveTo(cardW * 0.3, waveTop + mm(3.7), cardW * 0.67, waveTop + mm(0.5), cardW, waveTop + mm(2.0));
+      ctx.lineTo(cardW, cardH);
+      ctx.lineTo(0, cardH);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.textAlign = 'center';
+      ctx.font = `700 ${pt(3.6)}px sans-serif`;
+      ctx.fillText('SERBU 21 • Berlaku selama menjadi siswa aktif', cardW / 2, cardH - mm(1.15));
+    } else if (isNisn && !isPortrait) {
+      // === FRONT NISN LANDSCAPE (85.6 x 54 mm) — menggunakan template upload langsung ===
+      if (nisnBgImg) {
+        drawImageFitted(ctx, nisnBgImg, 0, 0, cardW, cardH, 'cover', 50);
+      } else {
+        const fallbackGrad = ctx.createLinearGradient(0, 0, 0, cardH);
+        fallbackGrad.addColorStop(0, '#BCE6FB');
+        fallbackGrad.addColorStop(0.35, '#FFFFFF');
+        fallbackGrad.addColorStop(1, '#E0F2FE');
+        ctx.fillStyle = fallbackGrad;
+        ctx.fillRect(0, 0, cardW, cardH);
+      }
+
+      // Foto siswa di dalam kolom biru kiri tepat di bawah tulisan NISN
+      const photoX = mm(5.1);
+      const photoY = mm(25.2);
+      const photoW = mm(16.2);
+      const photoH = mm(20.2);
+      ctx.fillStyle = '#FFFFFF';
+      drawRoundedRectPath(ctx, photoX, photoY, photoW, photoH, mm(1.2));
+      ctx.fill();
+      if (photoImg) {
+        ctx.save();
+        drawRoundedRectPath(ctx, photoX, photoY, photoW, photoH, mm(1.2));
+        ctx.clip();
+        drawImageFitted(ctx, photoImg, photoX, photoY, photoW, photoH, opts.photoFit, opts.photoPositionY);
+        ctx.restore();
+      }
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = mm(0.48);
+      drawRoundedRectPath(ctx, photoX, photoY, photoW, photoH, mm(1.2));
+      ctx.stroke();
+
+      // Header Sekolah & Judul Kartu di area tengah-atas (sebelah kiri logo DAPODIK)
+      const hdrX = mm(26.2);
+      const hdrLogoCx = hdrX + mm(3.5);
+      const hdrLogoCy = mm(2.4 + 5.3);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.arc(hdrLogoCx, hdrLogoCy, mm(3.5), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#0284C7';
+      ctx.lineWidth = mm(0.35);
+      ctx.stroke();
+      if (logoImg) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(hdrLogoCx, hdrLogoCy, mm(3.0), 0, Math.PI * 2);
+        ctx.clip();
+        drawImageFitted(ctx, logoImg, hdrLogoCx - mm(3.0), hdrLogoCy - mm(3.0), mm(6.0), mm(6.0), 'contain');
+        ctx.restore();
+      }
+
+      const hdrTextX = hdrX + mm(8.4);
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#0C4A6E';
+      ctx.font = `900 ${pt(5.5)}px sans-serif`;
+      ctx.fillText('KARTU PELAJAR', hdrTextX, mm(5.6));
+      ctx.fillStyle = '#0369A1';
+      ctx.font = `800 ${pt(3.9)}px sans-serif`;
+      ctx.fillText('NOMOR INDUK SISWA', hdrTextX, mm(7.8));
+      ctx.fillStyle = '#B45309';
+      ctx.font = `700 ${pt(3.7)}px sans-serif`;
+      ctx.fillText(formatAcademicYearBadge(opts.activeYear), hdrTextX, mm(9.9));
+
+      // Area putih kanan: Identitas Sekolah + Biodata + Barcode
+      const rightX = mm(26.2);
+      const rightW = cardW - rightX - mm(3.0);
+
+      ctx.fillStyle = '#0F172A';
+      ctx.font = `900 ${pt(5.75)}px sans-serif`;
+      ctx.fillText(truncateTextToWidth(ctx, schoolName, rightW), rightX, mm(15.6));
+      ctx.fillStyle = '#0369A1';
+      ctx.font = `700 ${pt(3.95)}px sans-serif`;
+      ctx.fillText(truncateTextToWidth(ctx, schoolLoc, rightW), rightX, mm(17.5));
+
+      ctx.fillStyle = 'rgba(2, 132, 199, 0.35)';
+      ctx.fillRect(rightX, mm(18.5), rightW, mm(0.3));
+
+      // Nama Siswa
+      ctx.fillStyle = '#0F172A';
+      ctx.font = `900 ${pt(5.85)}px sans-serif`;
+      ctx.fillText(
+        truncateTextToWidth(ctx, (student.nama || '-').toUpperCase(), rightW),
+        rightX,
+        mm(21.1)
+      );
+
+      // Detail Biodata
+      const rows: Array<[string, string, string]> = [
+        ['NISN', `: ${nisnText}`, '#082F49'],
+        ['NIS / KELAS', `: ${nisText} · ${student.kelas || '-'}`, '#0F172A'],
+        ['TTL', `: ${formatStudentTtl(student)}`, '#1E293B'],
+        ['STATUS', `: ${statusLabel}`, statusLabel === 'MURID AKTIF' ? '#15803D' : '#B91C1C'],
+      ];
+      rows.forEach(([label, val, color], idx) => {
+        const ry = mm(23.8 + idx * 2.85);
+        ctx.fillStyle = '#075985';
+        ctx.font = `700 ${pt(4.25)}px sans-serif`;
+        ctx.fillText(label, rightX, ry);
+        ctx.fillStyle = color;
+        ctx.font = idx === 0 ? `900 ${pt(4.65)}px monospace` : `800 ${pt(4.5)}px sans-serif`;
+        ctx.fillText(truncateTextToWidth(ctx, val, rightW - mm(18.0)), rightX + mm(17.5), ry);
+      });
+
+      // Barcode Code128 di area putih kanan bawah
+      const bcH = mm(8.7);
+      const bcY = cardH - mm(7.4) - bcH;
+      const bcX = rightX;
+      const bcW = rightW;
+      ctx.fillStyle = '#FFFFFF';
+      drawRoundedRectPath(ctx, bcX, bcY, bcW, bcH, mm(1.1));
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(2, 132, 199, 0.4)';
+      ctx.lineWidth = mm(0.28);
+      ctx.stroke();
+      ctx.fillStyle = '#0284C7';
+      ctx.fillRect(bcX, bcY, mm(1.0), bcH);
+      ctx.fillStyle = '#0C4A6E';
+      ctx.fillRect(bcX + bcW - mm(1.0), bcY, mm(1.0), bcH);
+
+      const bcCanvas = renderBarcodeCanvas(codeValue, false);
+      drawImageFitted(ctx, bcCanvas as unknown as HTMLImageElement, bcX + mm(1.6), bcY + mm(0.4), bcW - mm(3.2), bcH - mm(0.8), 'contain');
+
+      // Footer text di atas gelombang biru template
+      ctx.save();
+      ctx.textAlign = 'center';
+      ctx.font = `700 ${pt(3.75)}px sans-serif`;
+      ctx.shadowColor = 'rgba(12, 74, 110, 0.9)';
+      ctx.shadowBlur = mm(0.45);
+      ctx.fillStyle = '#FFFFFF';
+      const fTxt = `SERBU 21 • ${opts.profile.name || 'SDN Rawa Badak Utara 21'} • Berlaku selama menjadi siswa aktif`;
+      ctx.fillText(truncateTextToWidth(ctx, fTxt, cardW - mm(6)), cardW / 2, cardH - mm(1.3));
+      ctx.restore();
+    } else if (isPortrait) {
       // === FRONT PORTRAIT (54 x 85.6 mm) ===
       const headerH = mm(16);
       const grad = ctx.createLinearGradient(0, 0, cardW, headerH);
@@ -651,21 +1018,31 @@ export async function renderStudentCardSideCanvas(
     if (isPortrait) {
       const headerH = mm(10.6);
       const grad = ctx.createLinearGradient(0, 0, cardW, headerH);
-      grad.addColorStop(0, '#1E293B');
-      grad.addColorStop(0.65, '#991B1B');
-      grad.addColorStop(1, '#B91C1C');
+      if (isNisn) {
+        grad.addColorStop(0, '#0C4A6E');
+        grad.addColorStop(0.68, '#0284C7');
+        grad.addColorStop(1, '#0369A1');
+      } else {
+        grad.addColorStop(0, '#1E293B');
+        grad.addColorStop(0.65, '#991B1B');
+        grad.addColorStop(1, '#B91C1C');
+      }
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, cardW, headerH);
-      ctx.fillStyle = '#D97706';
+      ctx.fillStyle = isNisn ? '#7DD3FC' : '#D97706';
       ctx.fillRect(0, headerH - mm(0.6), cardW, mm(0.6));
 
       ctx.textAlign = 'center';
       ctx.fillStyle = '#FFFFFF';
       ctx.font = `900 ${pt(5.0)}px sans-serif`;
       ctx.fillText('IDENTITAS DIGITAL & TATA TERTIB', cardW / 2, mm(3.8));
-      ctx.fillStyle = '#FDE68A';
+      ctx.fillStyle = isNisn ? '#E0F2FE' : '#FDE68A';
       ctx.font = `800 ${pt(4.0)}px sans-serif`;
-      ctx.fillText(truncateTextToWidth(ctx, `SERBU 21 • ${schoolName}`, cardW - mm(4)), cardW / 2, mm(6.9));
+      ctx.fillText(
+        truncateTextToWidth(ctx, `${isNisn ? 'KARTU NISN • SERBU 21' : 'SERBU 21'} • ${schoolName}`, cardW - mm(4)),
+        cardW / 2,
+        mm(6.9)
+      );
 
       if (logoImg) {
         ctx.save();
@@ -682,17 +1059,17 @@ export async function renderStudentCardSideCanvas(
       ctx.fillStyle = '#FFFFFF';
       drawRoundedRectPath(ctx, qrBoxX, qrBoxY, qrBoxW, qrBoxH, mm(1.8));
       ctx.fill();
-      ctx.strokeStyle = 'rgba(185, 28, 28, 0.4)';
+      ctx.strokeStyle = isNisn ? 'rgba(2, 132, 199, 0.4)' : 'rgba(185, 28, 28, 0.4)';
       ctx.lineWidth = mm(0.35);
       ctx.stroke();
-      ctx.fillStyle = '#B91C1C';
+      ctx.fillStyle = isNisn ? '#0284C7' : '#B91C1C';
       ctx.fillRect(qrBoxX, qrBoxY, qrBoxW, mm(0.9));
 
       const qrCanvas = await renderQrCanvas(codeValue, Math.round(mm(23.5)));
       ctx.drawImage(qrCanvas, (cardW - mm(23.5)) / 2, qrBoxY + mm(1.6), mm(23.5), mm(23.5));
 
       ctx.textAlign = 'center';
-      ctx.fillStyle = '#991B1B';
+      ctx.fillStyle = isNisn ? '#075985' : '#991B1B';
       ctx.font = `900 ${pt(3.8)}px sans-serif`;
       ctx.fillText('PINDAI UNTUK ABSENSI & CBT', cardW / 2, qrBoxY + mm(27.5));
       ctx.fillStyle = '#475569';
@@ -702,7 +1079,7 @@ export async function renderStudentCardSideCanvas(
       // Rules
       const rulesY = qrBoxY + qrBoxH + mm(3.2);
       ctx.textAlign = 'left';
-      ctx.fillStyle = '#991B1B';
+      ctx.fillStyle = isNisn ? '#075985' : '#991B1B';
       ctx.font = `900 ${pt(4.5)}px sans-serif`;
       ctx.fillText('Ketentuan Penggunaan Kartu:', mm(3), rulesY);
 
@@ -750,11 +1127,11 @@ export async function renderStudentCardSideCanvas(
       ctx.fillText(`NIP. ${headmasterNip || '-'}`, cardW / 2, signAreaY + mm(15.4));
 
       // Footer
-      ctx.fillStyle = '#1E293B';
+      ctx.fillStyle = isNisn ? '#0C4A6E' : '#1E293B';
       ctx.fillRect(0, cardH - footerH, cardW, footerH);
-      ctx.fillStyle = '#B91C1C';
+      ctx.fillStyle = isNisn ? '#38BDF8' : '#B91C1C';
       ctx.fillRect(0, cardH - footerH, cardW, mm(0.4));
-      ctx.fillStyle = '#FEF3C7';
+      ctx.fillStyle = isNisn ? '#E0F2FE' : '#FEF3C7';
       ctx.textAlign = 'center';
       ctx.font = `600 ${pt(3.7)}px sans-serif`;
       ctx.fillText(
@@ -766,12 +1143,18 @@ export async function renderStudentCardSideCanvas(
       // === BACK LANDSCAPE (85.6 x 54 mm) ===
       const headerH = mm(7.2);
       const grad = ctx.createLinearGradient(0, 0, cardW, headerH);
-      grad.addColorStop(0, '#1E293B');
-      grad.addColorStop(0.65, '#991B1B');
-      grad.addColorStop(1, '#B91C1C');
+      if (isNisn) {
+        grad.addColorStop(0, '#0C4A6E');
+        grad.addColorStop(0.68, '#0284C7');
+        grad.addColorStop(1, '#0369A1');
+      } else {
+        grad.addColorStop(0, '#1E293B');
+        grad.addColorStop(0.65, '#991B1B');
+        grad.addColorStop(1, '#B91C1C');
+      }
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, cardW, headerH);
-      ctx.fillStyle = '#D97706';
+      ctx.fillStyle = isNisn ? '#7DD3FC' : '#D97706';
       ctx.fillRect(0, headerH - mm(0.55), cardW, mm(0.55));
 
       ctx.textAlign = 'left';
@@ -779,9 +1162,9 @@ export async function renderStudentCardSideCanvas(
       ctx.font = `900 ${pt(5.6)}px sans-serif`;
       ctx.fillText('IDENTITAS DIGITAL & TATA TERTIB', mm(2.6), mm(4.1));
       ctx.textAlign = 'right';
-      ctx.fillStyle = '#FDE68A';
+      ctx.fillStyle = isNisn ? '#E0F2FE' : '#FDE68A';
       ctx.font = `800 ${pt(4.6)}px sans-serif`;
-      ctx.fillText('SERBU 21', cardW - mm(2.6), mm(4.0));
+      ctx.fillText(isNisn ? 'KARTU NISN • SERBU 21' : 'SERBU 21', cardW - mm(2.6), mm(4.0));
 
       if (logoImg) {
         ctx.save();
@@ -798,17 +1181,17 @@ export async function renderStudentCardSideCanvas(
       ctx.fillStyle = '#FFFFFF';
       drawRoundedRectPath(ctx, qrBoxX, qrBoxY, qrBoxW, qrBoxH, mm(1.6));
       ctx.fill();
-      ctx.strokeStyle = 'rgba(185, 28, 28, 0.4)';
+      ctx.strokeStyle = isNisn ? 'rgba(2, 132, 199, 0.4)' : 'rgba(185, 28, 28, 0.4)';
       ctx.lineWidth = mm(0.35);
       ctx.stroke();
-      ctx.fillStyle = '#B91C1C';
+      ctx.fillStyle = isNisn ? '#0284C7' : '#B91C1C';
       ctx.fillRect(qrBoxX, qrBoxY, qrBoxW, mm(0.9));
 
       const qrCanvas = await renderQrCanvas(codeValue, Math.round(mm(21.5)));
       ctx.drawImage(qrCanvas, qrBoxX + (qrBoxW - mm(21.5)) / 2, qrBoxY + mm(2.2), mm(21.5), mm(21.5));
 
       ctx.textAlign = 'center';
-      ctx.fillStyle = '#991B1B';
+      ctx.fillStyle = isNisn ? '#075985' : '#991B1B';
       ctx.font = `900 ${pt(4.0)}px sans-serif`;
       ctx.fillText('PINDAI UNTUK ABSENSI', qrBoxX + qrBoxW / 2, qrBoxY + mm(27.0));
       ctx.fillText('& CBT (SERBU 21)', qrBoxX + qrBoxW / 2, qrBoxY + mm(29.3));
@@ -820,7 +1203,7 @@ export async function renderStudentCardSideCanvas(
       const rightX = qrBoxX + qrBoxW + mm(2.8);
       const rightW = cardW - mm(2.6) - rightX;
       ctx.textAlign = 'left';
-      ctx.fillStyle = '#991B1B';
+      ctx.fillStyle = isNisn ? '#075985' : '#991B1B';
       ctx.font = `900 ${pt(4.9)}px sans-serif`;
       ctx.fillText('Ketentuan Penggunaan Kartu:', rightX, qrBoxY + mm(2.3));
 
@@ -873,11 +1256,11 @@ export async function renderStudentCardSideCanvas(
       ctx.fillText(`NIP. ${headmasterNip || '-'}`, cardW - mm(2.8), signAreaY + mm(15.6));
 
       // Footer
-      ctx.fillStyle = '#1E293B';
+      ctx.fillStyle = isNisn ? '#0C4A6E' : '#1E293B';
       ctx.fillRect(0, cardH - footerH, cardW, footerH);
-      ctx.fillStyle = '#B91C1C';
+      ctx.fillStyle = isNisn ? '#38BDF8' : '#B91C1C';
       ctx.fillRect(0, cardH - footerH, cardW, mm(0.4));
-      ctx.fillStyle = '#FEF3C7';
+      ctx.fillStyle = isNisn ? '#E0F2FE' : '#FEF3C7';
       ctx.textAlign = 'center';
       ctx.font = `600 ${pt(4.1)}px sans-serif`;
       const footerTxt = `${opts.profile.alamat ? `${opts.profile.alamat} • ` : ''}NPSN ${opts.profile.npsn || '20100673'} • ${opts.profile.kota || 'Jakarta Utara'}`;

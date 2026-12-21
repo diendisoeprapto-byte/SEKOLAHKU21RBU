@@ -57,7 +57,12 @@ import {
   readCachedStudentCardAssets,
   saveStudentCardAssets,
 } from '../../utils/studentCardSettings';
-import { CardOrientation, StudentCardBack, StudentCardFront } from '../StudentCardView';
+import {
+  CardOrientation,
+  CardTemplateStyle,
+  StudentCardBack,
+  StudentCardFront,
+} from '../StudentCardView';
 import {
   CardExportOptions,
   downloadCardsPdf,
@@ -116,6 +121,14 @@ export const KartuPelajarTab: React.FC<Props> = ({
   const [selectedStudentId, setSelectedStudentId] = useState<string>('');
   const [viewMode, setViewMode] = useState<CardViewMode>('both');
   const [orientation, setOrientation] = useState<CardOrientation>('landscape');
+  const [templateStyle, setTemplateStyle] = useState<CardTemplateStyle>(() => {
+    try {
+      const saved = localStorage.getItem('serbu21_card_template_style');
+      return saved === 'serbu_red' ? 'serbu_red' : 'nisn';
+    } catch {
+      return 'nisn';
+    }
+  });
   const [showCutLines, setShowCutLines] = useState<boolean>(true);
   const [photoFramePreset, setPhotoFramePreset] = useState<PhotoFramePreset>('cover-top');
   const [uploadingStudentId, setUploadingStudentId] = useState<string | null>(null);
@@ -181,6 +194,14 @@ export const KartuPelajarTab: React.FC<Props> = ({
     document.addEventListener('mousedown', handleOutside);
     return () => document.removeEventListener('mousedown', handleOutside);
   }, [isDownloadMenuOpen]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('serbu21_card_template_style', templateStyle);
+    } catch {
+      // abaikan
+    }
+  }, [templateStyle]);
 
   // Gunakan aset draft saat panel pengaturan terbuka agar slider langsung terlihat di preview
   const effectiveAssets = canManageAssets && isSettingsOpen ? draftAssets : assets;
@@ -344,6 +365,7 @@ export const KartuPelajarTab: React.FC<Props> = ({
     activeYear,
     faceProfiles,
     orientation,
+    templateStyle,
     photoFit,
     photoPositionY,
     showCutLines,
@@ -396,7 +418,7 @@ export const KartuPelajarTab: React.FC<Props> = ({
         : viewMode === 'front'
         ? 'Depan'
         : 'Belakang';
-    const fileLabel = `${classLabel}_${orientation}_${modeLabel}`;
+    const fileLabel = `${classLabel}_${templateStyle === 'nisn' ? 'NISN' : 'SERBU21'}_${orientation}_${modeLabel}`;
     const total = filteredStudents.length;
 
     setDownloadProgress({
@@ -598,6 +620,7 @@ export const KartuPelajarTab: React.FC<Props> = ({
                           photoFit={photoFit}
                           photoPositionY={photoPositionY}
                           orientation={orientation}
+                          templateStyle={templateStyle}
                         />
                         <StudentCardBack
                           student={s}
@@ -607,6 +630,7 @@ export const KartuPelajarTab: React.FC<Props> = ({
                           faceProfiles={faceProfiles}
                           showCutLine={showCutLines}
                           orientation={orientation}
+                          templateStyle={templateStyle}
                         />
                       </div>
                     ))}
@@ -637,6 +661,7 @@ export const KartuPelajarTab: React.FC<Props> = ({
                           photoFit={photoFit}
                           photoPositionY={photoPositionY}
                           orientation={orientation}
+                          templateStyle={templateStyle}
                         />
                       ) : (
                         <StudentCardBack
@@ -648,6 +673,7 @@ export const KartuPelajarTab: React.FC<Props> = ({
                           faceProfiles={faceProfiles}
                           showCutLine={showCutLines}
                           orientation={orientation}
+                          templateStyle={templateStyle}
                         />
                       )
                     )}
@@ -679,7 +705,7 @@ export const KartuPelajarTab: React.FC<Props> = ({
                 Cetak &amp; Unduh Kartu Pelajar (CR80 / KTP)
               </h2>
               <p className="text-xs sm:text-sm text-red-100 mt-1">
-                {profile.name || 'SDN Rawa Badak Utara 21'} • Ukuran standar 85,6 × 54 mm (Landscape / Portrait) siap cetak &amp; unduh
+                {profile.name || 'SDN Rawa Badak Utara 21'} • Model Kartu NISN Dapodik / Merah SERBU 21 (85,6 × 54 mm) siap cetak &amp; unduh
               </p>
             </div>
           </div>
@@ -741,7 +767,8 @@ export const KartuPelajarTab: React.FC<Props> = ({
                         Menu Unduh Kartu Pelajar
                       </div>
                       <div className="text-[11px] font-semibold text-slate-500 mt-0.5">
-                        Mode aktif: {orientation === 'portrait' ? 'Portrait' : 'Landscape'} •{' '}
+                        Model: {templateStyle === 'nisn' ? 'Kartu NISN' : 'Merah SERBU 21'} •{' '}
+                        {orientation === 'portrait' ? 'Portrait' : 'Landscape'} •{' '}
                         {viewMode === 'both'
                           ? 'Depan & Belakang'
                           : viewMode === 'front'
@@ -1375,6 +1402,34 @@ export const KartuPelajarTab: React.FC<Props> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
+            {/* Toggle Model Desain Kartu (Kartu NISN vs Merah SERBU 21) */}
+            <div className="flex items-center gap-1 bg-sky-50 p-1 rounded-xl border border-sky-200">
+              <button
+                type="button"
+                onClick={() => setTemplateStyle('nisn')}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-display font-extrabold transition cursor-pointer ${
+                  templateStyle === 'nisn'
+                    ? 'bg-sky-700 text-white shadow-2xs'
+                    : 'text-sky-800 hover:bg-sky-100'
+                }`}
+                title="Gunakan desain Kartu NISN / Dapodik biru-putih"
+              >
+                Kartu NISN
+              </button>
+              <button
+                type="button"
+                onClick={() => setTemplateStyle('serbu_red')}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-display font-extrabold transition cursor-pointer ${
+                  templateStyle === 'serbu_red'
+                    ? 'bg-red-700 text-white shadow-2xs'
+                    : 'text-slate-600 hover:bg-slate-100'
+                }`}
+                title="Gunakan desain Kartu Pelajar Merah SERBU 21"
+              >
+                Merah SERBU 21
+              </button>
+            </div>
+
             {/* Toggle Orientasi Landscape / Portrait */}
             <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200">
               <button
@@ -1495,6 +1550,7 @@ export const KartuPelajarTab: React.FC<Props> = ({
                             photoFit={photoFit}
                             photoPositionY={photoPositionY}
                             orientation={orientation}
+                            templateStyle={templateStyle}
                           />
                         </div>
                       </div>
@@ -1512,6 +1568,7 @@ export const KartuPelajarTab: React.FC<Props> = ({
                             faceProfiles={faceProfiles}
                             showCutLine={showCutLines}
                             orientation={orientation}
+                            templateStyle={templateStyle}
                           />
                         </div>
                       </div>
@@ -1611,6 +1668,7 @@ export const KartuPelajarTab: React.FC<Props> = ({
                             photoFit={photoFit}
                             photoPositionY={photoPositionY}
                             orientation={orientation}
+                            templateStyle={templateStyle}
                           />
                         ) : (
                           <StudentCardBack
@@ -1621,6 +1679,7 @@ export const KartuPelajarTab: React.FC<Props> = ({
                             faceProfiles={faceProfiles}
                             showCutLine={showCutLines}
                             orientation={orientation}
+                            templateStyle={templateStyle}
                           />
                         )}
                       </div>
