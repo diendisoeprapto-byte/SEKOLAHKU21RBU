@@ -8,6 +8,8 @@ import {
   deleteDoc,
   setDoc,
   serverTimestamp,
+  query,
+  where,
 } from 'firebase/firestore';
 import {
   db,
@@ -506,34 +508,120 @@ export async function deleteTkaQuestionFromFirestore(questionId: string): Promis
   if (isFirestoreQuotaPaused()) return false;
   try {
     const safeId = sanitizeQuestionId(questionId);
-    const localBefore = getStoredTKAQuestions();
-    const targetQ = localBefore.find((q) => q.id === safeId);
-    await deleteDoc(doc(db, TKA_QUESTIONS_COLLECTION, safeId));
-    try {
-      await deleteDoc(
-        doc(db, SCHOOLS_COLLECTION, getActiveSchoolNpsn(), TKA_QUESTIONS_COLLECTION, safeId)
-      );
-    } catch (tenantErr) {
-      if (isQuotaExhaustedError(tenantErr)) markFirestoreQuotaPaused(tenantErr);
-      console.warn('Hapus mirror soal TKA tenant warning:', tenantErr);
-    }
-    if (!isFirestoreQuotaPaused()) {
-      if (targetQ) {
-        const remainingBucket = localBefore.filter(
-          (q) =>
-            q.id !== safeId && q.jenisTka === targetQ.jenisTka && q.mapel === targetQ.mapel
-        );
-        await syncSeparatedTkaBucketToTenant(remainingBucket, targetQ.jenisTka, targetQ.mapel);
-      } else {
-        await syncSeparatedAllTkaQuestionsToTenant(localBefore.filter((q) => q.id !== safeId));
-      }
-    }
+    const activeNpsn = getActiveSchoolNpsn();
+    const batch = writeBatch(db);
+    batch.delete(doc(db, TKA_QUESTIONS_COLLECTION, safeId));
+    batch.delete(doc(db, SCHOOLS_COLLECTION, activeNpsn, TKA_QUESTIONS_COLLECTION, safeId));
+    await batch.commit();
     safeSetLocalStorage('sekolahku_tka_questions_seeded', 'true');
     return true;
   } catch (error) {
     if (isQuotaExhaustedError(error)) markFirestoreQuotaPaused(error);
     console.error(`Gagal menghapus soal TKA ${questionId} dari Firestore:`, error);
     return false;
+  }
+}
+
+/**
+ * Menghapus banyak butir soal TKA sekaligus menggunakan writeBatch (maks 400 operasi/batch).
+ * Setiap soal menghapus dokumen root + mirror tenant (2 ops), sehingga chunk maks 200 soal = 400 ops.
+ * Tidak melakukan refetch getDocs() setelah commit.
+ */
+export async function deleteTkaQuestionsBatchFromFirestore(
+  questionIds: string[],
+  options?: { paketName?: string; deleteSubmissions?: boolean }
+): Promise<{ success: boolean; deletedCount: number }> {
+  guardReadOnlyFirestore('Hapus Massal Soal TKA');
+  if (isFirestoreQuotaPaused()) return { success: false, deletedCount: 0 };
+  const uniqueIds = Array.from(
+    new Set((questionIds || []).map((id) => sanitizeQuestionId(id)).filter(Boolean))
+  );
+  if (uniqueIds.length === 0) return { success: true, deletedCount: 0 };
+
+  const activeNpsn = getActiveSchoolNpsn();
+  const MAX_IDS_PER_BATCH = 200; // 200 × 2 (root + tenant mirror) = 400 ops (di bawah batas 500 Firestore)
+  let deletedCount = 0;
+
+  try {
+    for (let i = 0; i < uniqueIds.length; i += MAX_IDS_PER_BATCH) {
+      if (isFirestoreQuotaPaused()) break;
+      const chunk = uniqueIds.slice(i, i + MAX_IDS_PER_BATCH);
+      const batch = writeBatch(db);
+      chunk.forEach((safeId) => {
+        batch.delete(doc(db, TKA_QUESTIONS_COLLECTION, safeId));
+        batch.delete(doc(db, SCHOOLS_COLLECTION, activeNpsn, TKA_QUESTIONS_COLLECTION, safeId));
+      });
+      await batch.commit();
+      deletedCount += chunk.length;
+    }
+
+    if (options?.deleteSubmissions && options.paketName) {
+      await deleteTkaSubmissionsByPaketInFirestore(options.paketName);
+    }
+
+    safeSetLocalStorage('sekolahku_tka_questions_seeded', 'true');
+    return { success: true, deletedCount };
+  } catch (error) {
+    if (isQuotaExhaustedError(error)) markFirestoreQuotaPaused(error);
+    console.error('Gagal menghapus batch soal TKA dari Firestore:', error);
+    return { success: false, deletedCount };
+  }
+}
+
+/**
+ * Mengosongkan field status selesai/nilai (`completedBy`, `scores`) pada dokumen soal TKA
+ * HANYA jika field tersebut memang ada, tanpa menghapus butir soal maupun ilustrasi 3D.
+ */
+export async function resetTkaQuestionsStatusFields(paketName?: string): Promise<number> {
+  guardReadOnlyFirestore('Reset Status Soal TKA');
+  if (isFirestoreQuotaPaused()) return 0;
+  try {
+    const colRef = collection(db, TKA_QUESTIONS_COLLECTION);
+    const snap = await withTkaFirestoreTimeout(
+      paketName && paketName !== 'all'
+        ? getDocs(query(colRef, where('jenisTka', '==', paketName)))
+        : getDocs(colRef),
+      4500,
+      null
+    );
+    if (!snap) return 0;
+
+    const docsToReset: string[] = [];
+    const activeNpsn = getActiveSchoolNpsn();
+    const docUpdates: Array<{ id: string; fields: Record<string, any> }> = [];
+    snap.forEach((docSnap) => {
+      const data = docSnap.data() as Record<string, any>;
+      const fields: Record<string, any> = {};
+      if (Array.isArray(data?.completedBy) && data.completedBy.length > 0) {
+        fields.completedBy = [];
+      }
+      if (data?.scores && typeof data.scores === 'object' && Object.keys(data.scores).length > 0) {
+        fields.scores = {};
+      }
+      if (Object.keys(fields).length > 0) {
+        docUpdates.push({ id: docSnap.id, fields });
+        docsToReset.push(docSnap.id);
+      }
+    });
+
+    if (docUpdates.length === 0) return 0;
+
+    const MAX_UPDATES_PER_BATCH = 200; // 200 × 2 (root + mirror) = 400 ops
+    for (let i = 0; i < docUpdates.length; i += MAX_UPDATES_PER_BATCH) {
+      if (isFirestoreQuotaPaused()) break;
+      const chunk = docUpdates.slice(i, i + MAX_UPDATES_PER_BATCH);
+      const batch = writeBatch(db);
+      chunk.forEach(({ id, fields }) => {
+        batch.set(doc(db, TKA_QUESTIONS_COLLECTION, id), fields, { merge: true });
+        batch.set(doc(db, SCHOOLS_COLLECTION, activeNpsn, TKA_QUESTIONS_COLLECTION, id), fields, { merge: true });
+      });
+      await batch.commit();
+    }
+    return docsToReset.length;
+  } catch (error) {
+    if (isQuotaExhaustedError(error)) markFirestoreQuotaPaused(error);
+    console.warn('Reset status field soal TKA warning:', error);
+    return 0;
   }
 }
 
@@ -1607,12 +1695,18 @@ export async function deleteSingleTkaSubmissionFromFirestore(docId: string): Pro
 
 export function subscribeToTkaSubmissionsCollection(
   onUpdate: (submissions: TKASubmissionItem[]) => void,
-  onError?: (err: any) => void
+  onError?: (err: any) => void,
+  paketId?: string
 ): () => void {
   try {
     const colRef = collection(db, TKA_SUBMISSIONS_COLLECTION);
+    const trimmedPaket = (paketId || '').trim();
+    const targetQuery =
+      trimmedPaket && trimmedPaket !== 'all'
+        ? query(colRef, where('paketDasar', '==', extractBaseTkaPaket(trimmedPaket)))
+        : colRef;
     return onSnapshot(
-      colRef,
+      targetQuery,
       (snapshot) => {
         const list: TKASubmissionItem[] = [];
         snapshot.forEach((docSnap) => {

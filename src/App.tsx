@@ -171,7 +171,7 @@ import {
 } from './utils/attendanceFirestore';
 import { flushPendingAssessmentsToFirestore } from './utils/assessmentFirestore';
 import {
-  subscribeToTkaQuestionsCollection,
+  fetchTkaQuestionsFromFirestore,
   subscribeToTkaSubmissionsCollection,
   getPendingTkaSubmissions,
   mergeTkaSubmissionLists,
@@ -180,7 +180,7 @@ import {
   syncTkaSubmissionsWithLiveStudents,
 } from './utils/tkaFirestore';
 import {
-  subscribeToCbtExamsCollection,
+  fetchCbtExamsFromFirestore,
 } from './utils/cbtFirestore';
 import {
   stripAnswerKeysFromCbtExam,
@@ -1524,43 +1524,45 @@ export default function App() {
     let mounted = true;
     const isStaffUser = !isStudentRole;
 
-    const unsubTkaQuestions = subscribeToTkaQuestionsCollection(
-      async (firestoreTkaQuestions) => {
-        if (!mounted) return;
-        const alreadySeeded = localStorage.getItem('sekolahku_tka_questions_seeded') === 'true';
-        if (firestoreTkaQuestions.length > 0) {
-          tkaQuestionsCollectionLoadedRef.current = true;
-          markLargeCollectionHydratedFromCloud('sekolahku_tka_questions');
-          runWithoutStorageSync(() => {
-            safeSetLocalStorage('sekolahku_tka_questions_seeded', 'true');
-          });
-          const storedPayload = isStaffUser
-            ? firestoreTkaQuestions
-            : firestoreTkaQuestions.map((q) => stripAnswerKeysFromQuestion(q));
-          const nextSig = `${isStaffUser ? 'staff' : 'stu'}:${buildExamCollectionSignature(storedPayload)}`;
-          if (lastTkaQuestionsSigRef.current !== nextSig) {
-            lastTkaQuestionsSigRef.current = nextSig;
+    // Ambil Bank Soal TKA 1 kali per sesi menggunakan getDocs() (tanpa onSnapshot agar hemat read kuota Spark)
+    if (!tkaQuestionsCollectionLoadedRef.current) {
+      fetchTkaQuestionsFromFirestore()
+        .then((firestoreTkaQuestions) => {
+          if (!mounted) return;
+          const alreadySeeded = localStorage.getItem('sekolahku_tka_questions_seeded') === 'true';
+          if (firestoreTkaQuestions.length > 0) {
+            tkaQuestionsCollectionLoadedRef.current = true;
+            markLargeCollectionHydratedFromCloud('sekolahku_tka_questions');
             runWithoutStorageSync(() => {
-              saveStoredTKAQuestions(storedPayload);
+              safeSetLocalStorage('sekolahku_tka_questions_seeded', 'true');
+            });
+            const storedPayload = isStaffUser
+              ? firestoreTkaQuestions
+              : firestoreTkaQuestions.map((q) => stripAnswerKeysFromQuestion(q));
+            const nextSig = `${isStaffUser ? 'staff' : 'stu'}:${buildExamCollectionSignature(storedPayload)}`;
+            if (lastTkaQuestionsSigRef.current !== nextSig) {
+              lastTkaQuestionsSigRef.current = nextSig;
+              runWithoutStorageSync(() => {
+                saveStoredTKAQuestions(storedPayload);
+              });
+            }
+          } else if (!alreadySeeded && isStaffUser) {
+            tkaQuestionsCollectionLoadedRef.current = true;
+            runWithoutStorageSync(() => {
+              safeSetLocalStorage('sekolahku_tka_questions_seeded', 'true');
+            });
+          } else {
+            tkaQuestionsCollectionLoadedRef.current = true;
+            markLargeCollectionHydratedFromCloud('sekolahku_tka_questions');
+            runWithoutStorageSync(() => {
+              saveStoredTKAQuestions([]);
             });
           }
-        } else if (!tkaQuestionsCollectionLoadedRef.current && !alreadySeeded && isStaffUser) {
-          tkaQuestionsCollectionLoadedRef.current = true;
-          runWithoutStorageSync(() => {
-            safeSetLocalStorage('sekolahku_tka_questions_seeded', 'true');
-          });
-        } else {
-          tkaQuestionsCollectionLoadedRef.current = true;
-          markLargeCollectionHydratedFromCloud('sekolahku_tka_questions');
-          runWithoutStorageSync(() => {
-            saveStoredTKAQuestions([]);
-          });
-        }
-      },
-      (err) => {
-        console.warn('TKA questions scoped listener warning:', err);
-      }
-    );
+        })
+        .catch((err) => {
+          console.warn('TKA questions one-time fetch warning:', err);
+        });
+    }
 
     let tkaEmptyReconcileAttempted = false;
     const unsubTkaSubmissions = subscribeToTkaSubmissionsCollection(
@@ -1631,7 +1633,6 @@ export default function App() {
 
     return () => {
       mounted = false;
-      unsubTkaQuestions();
       unsubTkaSubmissions();
     };
   }, [activeUser?.role, activeUser?.username, activeTab]);
@@ -1658,43 +1659,45 @@ export default function App() {
     let mounted = true;
     const isStaffUser = !isStudentRole;
 
-    const unsubCbtExams = subscribeToCbtExamsCollection(
-      async (firestoreCbtExams) => {
-        if (!mounted) return;
-        const alreadySeeded = localStorage.getItem('sekolahku_cbt_exams_seeded') === 'true';
-        if (firestoreCbtExams.length > 0) {
-          cbtExamsCollectionLoadedRef.current = true;
-          markLargeCollectionHydratedFromCloud('sekolahku_cbt_exams');
-          runWithoutStorageSync(() => {
-            safeSetLocalStorage('sekolahku_cbt_exams_seeded', 'true');
-          });
-          const storedPayload = isStaffUser
-            ? firestoreCbtExams
-            : firestoreCbtExams.map((ex) => stripAnswerKeysFromCbtExam(ex));
-          const nextSig = `${isStaffUser ? 'staff' : 'stu'}:${buildExamCollectionSignature(storedPayload)}`;
-          if (lastCbtExamsSigRef.current !== nextSig) {
-            lastCbtExamsSigRef.current = nextSig;
+    // Ambil Bank Soal CBT 1 kali per sesi menggunakan getDocs() (tanpa onSnapshot agar hemat read kuota Spark)
+    if (!cbtExamsCollectionLoadedRef.current) {
+      fetchCbtExamsFromFirestore()
+        .then((firestoreCbtExams) => {
+          if (!mounted) return;
+          const alreadySeeded = localStorage.getItem('sekolahku_cbt_exams_seeded') === 'true';
+          if (firestoreCbtExams.length > 0) {
+            cbtExamsCollectionLoadedRef.current = true;
+            markLargeCollectionHydratedFromCloud('sekolahku_cbt_exams');
             runWithoutStorageSync(() => {
-              saveStoredCBTExams(storedPayload);
+              safeSetLocalStorage('sekolahku_cbt_exams_seeded', 'true');
+            });
+            const storedPayload = isStaffUser
+              ? firestoreCbtExams
+              : firestoreCbtExams.map((ex) => stripAnswerKeysFromCbtExam(ex));
+            const nextSig = `${isStaffUser ? 'staff' : 'stu'}:${buildExamCollectionSignature(storedPayload)}`;
+            if (lastCbtExamsSigRef.current !== nextSig) {
+              lastCbtExamsSigRef.current = nextSig;
+              runWithoutStorageSync(() => {
+                saveStoredCBTExams(storedPayload);
+              });
+            }
+          } else if (!alreadySeeded && isStaffUser) {
+            cbtExamsCollectionLoadedRef.current = true;
+            runWithoutStorageSync(() => {
+              safeSetLocalStorage('sekolahku_cbt_exams_seeded', 'true');
+            });
+          } else {
+            cbtExamsCollectionLoadedRef.current = true;
+            markLargeCollectionHydratedFromCloud('sekolahku_cbt_exams');
+            runWithoutStorageSync(() => {
+              saveStoredCBTExams([]);
             });
           }
-        } else if (!cbtExamsCollectionLoadedRef.current && !alreadySeeded && isStaffUser) {
-          cbtExamsCollectionLoadedRef.current = true;
-          runWithoutStorageSync(() => {
-            safeSetLocalStorage('sekolahku_cbt_exams_seeded', 'true');
-          });
-        } else {
-          cbtExamsCollectionLoadedRef.current = true;
-          markLargeCollectionHydratedFromCloud('sekolahku_cbt_exams');
-          runWithoutStorageSync(() => {
-            saveStoredCBTExams([]);
-          });
-        }
-      },
-      (err) => {
-        console.warn('CBT exams scoped listener warning:', err);
-      }
-    );
+        })
+        .catch((err) => {
+          console.warn('CBT exams one-time fetch warning:', err);
+        });
+    }
 
     const unsubCbtResults = subscribeToCbtResultsCollection(
       async (cloudCbtResults) => {
@@ -1709,7 +1712,6 @@ export default function App() {
 
     return () => {
       mounted = false;
-      unsubCbtExams();
       unsubCbtResults();
     };
   }, [activeUser?.role, activeUser?.username, activeTab]);

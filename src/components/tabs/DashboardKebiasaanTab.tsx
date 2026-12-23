@@ -29,7 +29,7 @@ import {
   TrendingDown,
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
-import { collection, onSnapshot, query, orderBy, deleteDoc, doc, addDoc } from 'firebase/firestore';
+import { collection, onSnapshot, query, where, deleteDoc, doc, writeBatch } from 'firebase/firestore';
 import { db, guardReadOnlyFirestore, isFirestoreQuotaPaused, isQuotaExhaustedError, markFirestoreQuotaPaused } from '../../utils/firebase';
 import { KebiasaanReportItem, TUJUH_KEBIASAAN_LIST, Student, SchoolProfile, Teacher, KaldikDay, ActiveUser, isReadOnlyRole } from '../../types';
 import { CLASSES_LIST } from '../../utils/storage';
@@ -137,6 +137,7 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
   const todayStr = getLocalTodayStr();
   const defaultTermYm = getDefaultMonthForSemester(activeYear, activeSemester, todayStr);
   const [isMonthlyPrintModalOpen, setIsMonthlyPrintModalOpen] = useState<boolean>(false);
+  const [selectedMonth, setSelectedMonth] = useState<string>(defaultTermYm);
   const [printMonth, setPrintMonth] = useState<string>(defaultTermYm.slice(5, 7));
   const [printYear, setPrintYear] = useState<string>(defaultTermYm.slice(0, 4));
   const [printClass, setPrintClass] = useState<string>('Semua Kelas');
@@ -144,80 +145,118 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
 
   useEffect(() => {
     const nextYm = getDefaultMonthForSemester(activeYear, activeSemester, getLocalTodayStr());
+    setSelectedMonth(nextYm);
     setPrintYear(nextYm.slice(0, 4));
     setPrintMonth(nextYm.slice(5, 7));
     setUseMockPreviewFallback(isDefaultInitialTerm(activeYear, activeSemester));
   }, [activeYear, activeSemester]);
 
-  // Real-time listener menggunakan onSnapshot dari Firestore collection 'laporan_kebiasaan'
+  // Real-time listener efisien: wajib filter bulan (dan kelas bila dipilih), patch inkremental via docChanges()
   useEffect(() => {
     setLoading(true);
     setRealtimeStatus('connecting');
+    setReports([]);
 
-    // Subscribe to Firestore collection 'laporan_kebiasaan' with onSnapshot
+    const activeMonth = selectedMonth || getDefaultMonthForSemester(activeYear, activeSemester, getLocalTodayStr());
+    const effectiveClass = isWali && activeUser?.studentData?.kelas
+      ? activeUser.studentData.kelas
+      : selectedClassFilter;
+
     let unsubscribe: () => void = () => {};
+    let isCancelled = false;
 
-    try {
-      const colRef = collection(db, 'laporan_kebiasaan');
-      // Query dengan fallback jika index belum dibuat
-      unsubscribe = onSnapshot(
-        colRef,
-        (snapshot) => {
-          const items: KebiasaanReportItem[] = [];
-          snapshot.forEach((d) => {
-            const data = d.data() as any;
-            items.push({
-              id: d.id,
-              namaSiswa: data.namaSiswa || 'Siswa',
-              studentId: data.studentId || '',
-              kelas: data.kelas || 'Kelas 6A',
-              tanggal: data.tanggal || getLocalTodayStr(),
-              waktuKirim: data.waktuKirim || '06:30 WIB',
-              kebiasaan: data.kebiasaan || {
-                bangunPagi: false,
-                ibadah: false,
-                mandiGosokGigi: false,
-                sarapanSehat: false,
-                berpamitan: false,
-                membacaBuku: false,
-                membantuOrangTua: false,
-              },
-              indikatorTerpilih: data.indikatorTerpilih || {},
-              catatan: data.catatan || {},
-              skor: typeof data.skor === 'number' ? data.skor : 7,
-              catatanSiswa: data.catatanSiswa || '',
-              createdAt: data.createdAt || new Date().toISOString(),
-            });
-          });
+    const mapDocToItem = (id: string, data: any): KebiasaanReportItem => ({
+      id,
+      namaSiswa: data.namaSiswa || 'Siswa',
+      studentId: data.studentId || '',
+      kelas: data.kelas || 'Kelas 6A',
+      tanggal: data.tanggal || getLocalTodayStr(),
+      waktuKirim: data.waktuKirim || '06:30 WIB',
+      kebiasaan: data.kebiasaan || {
+        bangunPagi: false,
+        ibadah: false,
+        mandiGosokGigi: false,
+        sarapanSehat: false,
+        berpamitan: false,
+        membacaBuku: false,
+        membantuOrangTua: false,
+      },
+      indikatorTerpilih: data.indikatorTerpilih || {},
+      catatan: data.catatan || {},
+      skor: typeof data.skor === 'number' ? data.skor : 7,
+      catatanSiswa: data.catatanSiswa || '',
+      createdAt: data.createdAt || new Date().toISOString(),
+    });
 
-          // Urutkan berdasarkan tanggal & waktu kirim terbaru di sisi klien
-          items.sort((a, b) => {
-            const dateCmp = (b.tanggal || '').localeCompare(a.tanggal || '');
-            if (dateCmp !== 0) return dateCmp;
-            return (b.waktuKirim || '').localeCompare(a.waktuKirim || '');
-          });
+    const sortItems = (list: KebiasaanReportItem[]): KebiasaanReportItem[] =>
+      list.sort((a, b) => {
+        const dateCmp = (b.tanggal || '').localeCompare(a.tanggal || '');
+        if (dateCmp !== 0) return dateCmp;
+        return (b.waktuKirim || '').localeCompare(a.waktuKirim || '');
+      });
 
-          setReports(items);
-          setLoading(false);
-          setRealtimeStatus('connected');
-          setLastUpdatedTime(new Date().toLocaleTimeString('id-ID'));
-        },
-        (error) => {
-          console.warn('onSnapshot error:', error);
-          setRealtimeStatus('offline');
-          setLoading(false);
-        }
-      );
-    } catch (err) {
-      console.error('Failed to initialize onSnapshot:', err);
-      setRealtimeStatus('offline');
-      setLoading(false);
-    }
+    const attachListener = (includeClassWhere: boolean) => {
+      try {
+        const colRef = collection(db, 'laporan_kebiasaan');
+        const q =
+          includeClassWhere && effectiveClass && effectiveClass !== 'Semua Kelas'
+            ? query(colRef, where('bulan', '==', activeMonth), where('kelas', '==', effectiveClass))
+            : query(colRef, where('bulan', '==', activeMonth));
+
+        unsubscribe = onSnapshot(
+          q,
+          (snapshot) => {
+            if (isCancelled) return;
+            const changes = snapshot.docChanges();
+            if (changes.length > 0 || snapshot.empty) {
+              setReports((prev) => {
+                const byId = new Map<string, KebiasaanReportItem>();
+                prev.forEach((item) => {
+                  if (item.id) byId.set(item.id, item);
+                });
+                changes.forEach((change) => {
+                  if (change.type === 'removed') {
+                    byId.delete(change.doc.id);
+                  } else {
+                    byId.set(change.doc.id, mapDocToItem(change.doc.id, change.doc.data()));
+                  }
+                });
+                return sortItems(Array.from(byId.values()));
+              });
+            }
+
+            setLoading(false);
+            setRealtimeStatus('connected');
+            setLastUpdatedTime(new Date().toLocaleTimeString('id-ID'));
+          },
+          (error: any) => {
+            if (isCancelled) return;
+            // Fallback otomatis bila composite index (bulan + kelas) belum tersedia
+            if (includeClassWhere && error?.code === 'failed-precondition') {
+              console.warn('Composite index bulan+kelas belum ada, fallback ke filter where(bulan):', error?.message);
+              unsubscribe();
+              attachListener(false);
+              return;
+            }
+            console.warn('onSnapshot laporan_kebiasaan error:', error);
+            setRealtimeStatus('offline');
+            setLoading(false);
+          }
+        );
+      } catch (err) {
+        console.error('Failed to initialize onSnapshot:', err);
+        setRealtimeStatus('offline');
+        setLoading(false);
+      }
+    };
+
+    attachListener(true);
 
     return () => {
+      isCancelled = true;
       unsubscribe();
     };
-  }, []);
+  }, [selectedMonth, selectedClassFilter, isWali, activeUser?.studentData?.kelas, activeYear, activeSemester]);
 
   // Term-scoped reports based on activeYear & activeSemester
   const termReports = useMemo(() => {
@@ -486,15 +525,17 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
     setIsClearing(true);
     try {
       guardReadOnlyFirestore('Kosongkan Laporan Kebiasaan');
-      const deletePromises = termReports.map((r) => {
-        if (r.id) {
-          return deleteDoc(doc(db, 'laporan_kebiasaan', r.id));
-        }
-        return Promise.resolve();
-      });
-      await Promise.all(deletePromises);
+      const ids = termReports.map((r) => r.id).filter((id): id is string => Boolean(id));
+      const CHUNK_SIZE = 400;
+      for (let i = 0; i < ids.length; i += CHUNK_SIZE) {
+        if (isFirestoreQuotaPaused()) break;
+        const chunk = ids.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(db);
+        chunk.forEach((id) => batch.delete(doc(db, 'laporan_kebiasaan', id)));
+        await batch.commit();
+      }
       setIsClearAllModalOpen(false);
-      showToast(`Seluruh data laporan 7 kebiasaan ${activeSemester} (${activeYear}) berhasil dikosongkan! (${termReports.length} data dihapus)`, 'success');
+      showToast(`Seluruh data laporan 7 kebiasaan ${activeSemester} (${activeYear}) bulan ${selectedMonth} berhasil dikosongkan! (${ids.length} data dihapus)`, 'success');
     } catch (err: any) {
       if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
       console.error('Clear all error:', err);
@@ -504,7 +545,7 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
     }
   };
 
-  // Handler Seed Data Sampel (jika data masih kosong)
+  // Handler Seed Data Sampel (menggunakan writeBatch 1 kali commit, sertakan field bulan YYYY-MM)
   const handleSeedSampleData = async () => {
     if (isReadOnly) {
       showToast('Aksi ditolak: Akun dalam Mode Lihat Saja (Read-Only).', 'error');
@@ -526,48 +567,59 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
     ];
 
     try {
-      for (const s of sampleNames) {
-        if (isFirestoreQuotaPaused()) break;
-        await addDoc(collection(db, 'laporan_kebiasaan'), {
-          namaSiswa: s.nama,
-          studentId: `std_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-          kelas: s.kelas,
-          tanggal: todayStr,
-          waktuKirim: '06:45 WIB',
-          kebiasaan: {
-            bangunPagi: true,
-            ibadah: true,
-            mandiGosokGigi: true,
-            sarapanSehat: true,
-            berpamitan: true,
-            membacaBuku: s.skor >= 6,
-            membantuOrangTua: s.skor === 7,
+      const targetBulan = selectedMonth || todayStr.slice(0, 7);
+      const targetTanggal = todayStr.startsWith(targetBulan) ? todayStr : `${targetBulan}-01`;
+      const batch = writeBatch(db);
+      sampleNames.forEach((s, idx) => {
+        const studentId = `std_sample_${targetTanggal.replace(/-/g, '')}_${idx + 1}`;
+        const docId = `${studentId}_${targetTanggal}`.replace(/[^a-zA-Z0-9_-]/g, '_');
+        batch.set(
+          doc(db, 'laporan_kebiasaan', docId),
+          {
+            namaSiswa: s.nama,
+            studentId,
+            kelas: s.kelas,
+            tanggal: targetTanggal,
+            bulan: targetBulan,
+            waktuKirim: '06:45 WIB',
+            kebiasaan: {
+              bangunPagi: true,
+              ibadah: true,
+              mandiGosokGigi: true,
+              sarapanSehat: true,
+              berpamitan: true,
+              membacaBuku: s.skor >= 6,
+              membantuOrangTua: s.skor === 7,
+            },
+            indikatorTerpilih: {
+              bangunPagi: ['Bangun mandiri tanpa dibangunkan', 'Merapikan tempat tidur'],
+              ibadah: ['Melaksanakan ibadah wajib tepat waktu', 'Membaca doa sebelum dan sesudah beraktivitas'],
+              mandiGosokGigi: ['Mengikuti Senam Anak Indonesia Hebat', 'Melakukan peregangan ringan di pagi hari'],
+              sarapanSehat: ['Sarapan pagi sebelum berangkat sekolah', 'Minum air putih yang cukup'],
+              berpamitan: ['Mengulang pelajaran dan mengerjakan PR', 'Membaca buku bacaan non-pelajaran'],
+              membacaBuku: s.skor >= 6 ? ['Membantu pekerjaan rumah tangga orang tua', 'Berbagi dan bertutur kata santun'] : [],
+              membantuOrangTua: s.skor === 7 ? ['Tidur malam maksimal pukul 21.00 WIB', 'Membersihkan diri sebelum tidur'] : [],
+            },
+            catatan: {
+              bangunPagi: 'Bangun pukul 05.00 WIB, merapikan tempat tidur & perlengkapan sekolah',
+              ibadah: 'Melaksanakan ibadah wajib tepat waktu & membaca doa harian',
+              mandiGosokGigi: 'Melakukan peregangan pagi dan Senam Anak Indonesia Hebat',
+              sarapanSehat: 'Sarapan bergizi seimbang & minum air putih 6-8 gelas',
+              berpamitan: 'Mengulang pelajaran dan membaca buku cerita 15 menit',
+              membacaBuku: s.skor >= 6 ? 'Membantu pekerjaan rumah tangga dan menjaga kebersihan kelas' : '',
+              membantuOrangTua: s.skor === 7 ? 'Tidur sebelum pukul 21.00 WIB & menerapkan prinsip 3S' : '',
+            },
+            skor: s.skor,
+            catatanSiswa: 'Hari ini saya sangat bersemangat menjalankan 7 Kebiasaan Anak Indonesia Hebat!',
+            createdAt: new Date().toISOString(),
           },
-          indikatorTerpilih: {
-            bangunPagi: ['Bangun mandiri tanpa dibangunkan', 'Merapikan tempat tidur'],
-            ibadah: ['Melaksanakan ibadah wajib tepat waktu', 'Membaca doa sebelum dan sesudah beraktivitas'],
-            mandiGosokGigi: ['Mengikuti Senam Anak Indonesia Hebat', 'Melakukan peregangan ringan di pagi hari'],
-            sarapanSehat: ['Sarapan pagi sebelum berangkat sekolah', 'Minum air putih yang cukup'],
-            berpamitan: ['Mengulang pelajaran dan mengerjakan PR', 'Membaca buku bacaan non-pelajaran'],
-            membacaBuku: s.skor >= 6 ? ['Membantu pekerjaan rumah tangga orang tua', 'Berbagi dan bertutur kata santun'] : [],
-            membantuOrangTua: s.skor === 7 ? ['Tidur malam maksimal pukul 21.00 WIB', 'Membersihkan diri sebelum tidur'] : [],
-          },
-          catatan: {
-            bangunPagi: 'Bangun pukul 05.00 WIB, merapikan tempat tidur & perlengkapan sekolah',
-            ibadah: 'Melaksanakan ibadah wajib tepat waktu & membaca doa harian',
-            mandiGosokGigi: 'Melakukan peregangan pagi dan Senam Anak Indonesia Hebat',
-            sarapanSehat: 'Sarapan bergizi seimbang & minum air putih 6-8 gelas',
-            berpamitan: 'Mengulang pelajaran dan membaca buku cerita 15 menit',
-            membacaBuku: s.skor >= 6 ? 'Membantu pekerjaan rumah tangga dan menjaga kebersihan kelas' : '',
-            membantuOrangTua: s.skor === 7 ? 'Tidur sebelum pukul 21.00 WIB & menerapkan prinsip 3S' : '',
-          },
-          skor: s.skor,
-          catatanSiswa: 'Hari ini saya sangat bersemangat menjalankan 7 Kebiasaan Anak Indonesia Hebat!',
-          createdAt: new Date().toISOString(),
-        });
-      }
-      showToast('6 Data sampel Laporan 7 Kebiasaan berhasil ditambahkan ke Firestore!', 'success');
+          { merge: true }
+        );
+      });
+      await batch.commit();
+      showToast(`6 Data sampel Laporan 7 Kebiasaan (${targetBulan}) berhasil ditambahkan dalam 1 batch ke Firestore!`, 'success');
     } catch (err: any) {
+      if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
       console.error('Seed error:', err);
       showToast(`Gagal menambahkan data sampel: ${err.message}`, 'error');
     } finally {
@@ -1056,7 +1108,7 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
           </div>
 
           {/* Filter Class */}
-          <div className="sm:col-span-4 flex items-center gap-2">
+          <div className="sm:col-span-3 flex items-center gap-2">
             <Filter className="w-3.5 h-3.5 text-slate-500 shrink-0" />
             <select
               value={isWali ? (activeUser?.studentData?.kelas || selectedClassFilter) : selectedClassFilter}
@@ -1075,13 +1127,38 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
             </select>
           </div>
 
+          {/* Filter Month (Wajib scope real-time Firestore hemat read) */}
+          <div className="sm:col-span-2 flex items-center gap-1.5">
+            <input
+              type="month"
+              value={selectedMonth}
+              onChange={(e) => {
+                const nextMonth = e.target.value;
+                if (nextMonth) {
+                  setSelectedMonth(nextMonth);
+                  if (selectedDateFilter && !selectedDateFilter.startsWith(nextMonth)) {
+                    setSelectedDateFilter('');
+                  }
+                }
+              }}
+              title="Filter Bulan Aktif (Query Real-Time Firestore Hemat Kuota)"
+              className="w-full p-2 rounded-xl border border-emerald-300 bg-emerald-50/50 font-extrabold text-xs text-emerald-950 outline-none cursor-pointer focus:border-emerald-500 shadow-2xs"
+            />
+          </div>
+
           {/* Filter Date */}
-          <div className="sm:col-span-3 flex items-center gap-2">
+          <div className="sm:col-span-2 flex items-center gap-1.5">
             <Calendar className="w-3.5 h-3.5 text-slate-500 shrink-0" />
             <input
               type="date"
               value={selectedDateFilter}
-              onChange={(e) => setSelectedDateFilter(e.target.value)}
+              onChange={(e) => {
+                const nextDate = e.target.value;
+                setSelectedDateFilter(nextDate);
+                if (nextDate && nextDate.slice(0, 7) !== selectedMonth) {
+                  setSelectedMonth(nextDate.slice(0, 7));
+                }
+              }}
               className="w-full p-2 rounded-xl border border-slate-300 bg-white font-extrabold text-xs text-slate-800 outline-none cursor-pointer focus:border-amber-500 shadow-2xs"
             />
             {selectedDateFilter && (

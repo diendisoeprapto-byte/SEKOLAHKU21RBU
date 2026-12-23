@@ -139,6 +139,8 @@ import {
 import {
   saveSingleTkaQuestionToFirestore,
   deleteTkaQuestionFromFirestore,
+  deleteTkaQuestionsBatchFromFirestore,
+  resetTkaQuestionsStatusFields,
   saveTkaQuestionsBatchToFirestore,
   saveTkaSubmissionToFirestore,
   saveTkaSubmissionsBatchToFirestore,
@@ -156,7 +158,6 @@ import {
   findLiveStudentForRecord,
   alignTkaSubmissionsWithStudents,
   syncTkaSubmissionsWithLiveStudents,
-  savePeriodicTkaDraftToFirestore,
   isAnyTkaMapelLocked,
   isTkaMapelLocked,
 } from '../../utils/tkaFirestore';
@@ -484,6 +485,19 @@ export const TKATabs: React.FC<Props> = ({
   const [filterMapelTka, setFilterMapelTka] = useState<string>('all');
   const [editingTkaQuestionId, setEditingTkaQuestionId] = useState<string | null>(null);
   const [confirmDeleteTkaQId, setConfirmDeleteTkaQId] = useState<string | null>(null);
+  const [deleteTkaQuestionModalTarget, setDeleteTkaQuestionModalTarget] = useState<{
+    id: string;
+    orderNumber: number;
+    jenisTka: string;
+    mapel: string;
+    snippet: string;
+  } | null>(null);
+  const [isDeletingSingleTkaQ, setIsDeletingSingleTkaQ] = useState<boolean>(false);
+  const [isBulkDeletePaketModalOpen, setIsBulkDeletePaketModalOpen] = useState<boolean>(false);
+  const [bulkDeletePaketTarget, setBulkDeletePaketTarget] = useState<string>(TKA_JENIS_LIST[0]);
+  const [bulkDeleteAlsoSubs, setBulkDeleteAlsoSubs] = useState<boolean>(false);
+  const [bulkDeleteConfirmText, setBulkDeleteConfirmText] = useState<string>('');
+  const [isBulkDeletingPaket, setIsBulkDeletingPaket] = useState<boolean>(false);
   const docxTkaInputRef = useRef<HTMLInputElement | null>(null);
   const [importTargetPaket, setImportTargetPaket] = useState<'sesuai_file' | TKAJenis>('sesuai_file');
   const [isParsingDocx, setIsParsingDocx] = useState<boolean>(false);
@@ -938,69 +952,9 @@ export const TKATabs: React.FC<Props> = ({
     tkaRunningQuestions,
   ]);
 
-  // Checkpoint auto-save berkala ke Firestore tiap 45 detik atau setiap 5 soal terjawab
-  useEffect(() => {
-    if (
-      subType !== 'tes-tka-siswa' ||
-      !activeExamPaket ||
-      isExamCompleted ||
-      !activeTkaRoomStudent?.id
-    ) {
-      return;
-    }
-
-    const answeredCount = countAnsweredQuestions(studentAnswers);
-    if (
-      answeredCount > 0 &&
-      answeredCount - lastTkaCheckpointAnsweredCountRef.current >= 5
-    ) {
-      lastTkaCheckpointSavedAtRef.current = Date.now();
-      lastTkaCheckpointAnsweredCountRef.current = answeredCount;
-      void savePeriodicTkaDraftToFirestore({
-        student: {
-          id: activeTkaRoomStudent.id,
-          nama: activeTkaRoomStudent.nama,
-          nisn: activeTkaRoomStudent.nisn,
-          kelas: activeTkaRoomStudent.kelas,
-          fotoUrl: activeTkaRoomStudent.fotoUrl,
-        },
-        paketName: activeExamPaket,
-        questionAnswers: studentAnswers,
-      });
-    }
-
-    const intervalId = window.setInterval(() => {
-      const snap = latestTkaRoomRef.current;
-      if (!snap.activeExamPaket || snap.isExamCompleted || !snap.studentId) return;
-      if (Date.now() - lastTkaCheckpointSavedAtRef.current >= 45000) {
-        lastTkaCheckpointSavedAtRef.current = Date.now();
-        lastTkaCheckpointAnsweredCountRef.current = countAnsweredQuestions(snap.studentAnswers);
-        void savePeriodicTkaDraftToFirestore({
-          student: {
-            id: activeTkaRoomStudent.id,
-            nama: activeTkaRoomStudent.nama,
-            nisn: activeTkaRoomStudent.nisn,
-            kelas: activeTkaRoomStudent.kelas,
-            fotoUrl: activeTkaRoomStudent.fotoUrl,
-          },
-          paketName: snap.activeExamPaket,
-          questionAnswers: snap.studentAnswers,
-        });
-      }
-    }, 15000);
-
-    return () => window.clearInterval(intervalId);
-  }, [
-    subType,
-    activeExamPaket,
-    isExamCompleted,
-    activeTkaRoomStudent?.id,
-    activeTkaRoomStudent?.nama,
-    activeTkaRoomStudent?.nisn,
-    activeTkaRoomStudent?.kelas,
-    activeTkaRoomStudent?.fotoUrl,
-    studentAnswers,
-  ]);
+  // Draft jawaban TKA disimpan 100% di state React + localStorage (efek di atas).
+  // Checkpoint berkala ke Firestore DIHENTIKAN agar kuota Spark sangat hemat saat ujian serentak.
+  // Jawaban, nilai akhir, tie-breaker HOTS/durasi, & status terkunci dikirim 1x saat "Selesai / Kumpulkan Ujian".
 
   // Auto-save timer TKA tiap detik (localStorage cepat, cloud sync periodik)
   useEffect(() => {
@@ -1503,23 +1457,25 @@ export const TKATabs: React.FC<Props> = ({
     if (scope === 'paket' && targetPaket !== 'all') {
       const remaining = clearTKAResultsFromStorage({ scope: 'paket', targetPaket });
       deleteTkaSubmissionsByPaketInFirestore(targetPaket).catch(() => {});
+      resetTkaQuestionsStatusFields(targetPaket).catch(() => 0);
       pushAllDataToCloud({ examResultsResetMeta: getStoredExamResultsResetMeta() }, actor).catch(() => false);
 
       setTkaSubmissions(remaining);
       setConfirmClearLockedTka(false);
       setClearTkaModalContext(null);
-      showToast(`Data TKA untuk paket "${targetPaket}" berhasil dikosongkan!`, 'success');
+      showToast(`Data nilai & analisis paket "${targetPaket}" berhasil dikosongkan. Seluruh butir soal TKA tetap aman.`, 'success');
       return;
     }
 
     clearTKAResultsFromStorage({ scope: 'all' });
     clearTkaSubmissionsInFirestore().catch(() => {});
+    resetTkaQuestionsStatusFields('all').catch(() => 0);
     pushAllDataToCloud({ examResultsResetMeta: getStoredExamResultsResetMeta() }, actor).catch(() => false);
 
     setTkaSubmissions([]);
     setConfirmClearLockedTka(false);
     setClearTkaModalContext(null);
-    showToast('Seluruh data Analisis & Rekap Hasil TKA telah dikosongkan!', 'success');
+    showToast('Seluruh data nilai & analisis TKA telah dikosongkan. Seluruh butir soal TKA tetap aman.', 'success');
   };
 
   const handleRecoverTkaFromCloud = async (forceRecover: boolean = false) => {
@@ -2347,16 +2303,96 @@ export const TKATabs: React.FC<Props> = ({
     }
   };
 
-  const handleDeleteTkaQuestion = (id: string) => {
-    const updatedAll = allTkaQuestions.filter((q) => q.id !== id);
-    setAllTkaQuestions(updatedAll);
-    saveStoredTKAQuestions(updatedAll);
-    deleteTkaQuestionFromFirestore(id).catch(() => {});
-    if (editingTkaQuestionId === id) {
-      handleResetForm();
+  const handleDeleteTkaQuestion = async (id: string) => {
+    if (isReadOnly) {
+      showToast('Mode Lihat Saja (Read-Only): tidak dapat menghapus soal.', 'error');
+      return;
     }
-    setConfirmDeleteTkaQId(null);
-    showToast('Soal TKA berhasil dihapus', 'success');
+    setIsDeletingSingleTkaQ(true);
+    try {
+      await deleteTkaQuestionFromFirestore(id);
+      // Hapus langsung dari React state tanpa refetch getDocs() (0 read tambahan)
+      setAllTkaQuestions((prev) => {
+        const updatedAll = prev.filter((q) => q.id !== id);
+        saveStoredTKAQuestions(updatedAll);
+        return updatedAll;
+      });
+      if (editingTkaQuestionId === id) {
+        handleResetForm();
+      }
+      setConfirmDeleteTkaQId(null);
+      setDeleteTkaQuestionModalTarget(null);
+      showToast('Satu butir soal TKA berhasil dihapus (0 read tambahan).', 'success');
+    } catch (err: any) {
+      showToast(`Gagal menghapus soal TKA: ${err?.message || 'error'}`, 'error');
+    } finally {
+      setIsDeletingSingleTkaQ(false);
+    }
+  };
+
+  const handleConfirmBulkDeletePaketQuestions = async () => {
+    if (isReadOnly) {
+      showToast('Mode Lihat Saja (Read-Only): tidak dapat menghapus soal paket.', 'error');
+      return;
+    }
+    if (bulkDeleteConfirmText.trim() !== 'HAPUS SOAL') {
+      showToast('Ketik tepat "HAPUS SOAL" untuk mengonfirmasi penghapusan.', 'error');
+      return;
+    }
+    const targetQuestions = allTkaQuestions.filter(
+      (q) =>
+        doesRecordMatchTerm(q, activeYear, activeSemester) &&
+        q.jenisTka === bulkDeletePaketTarget
+    );
+    const targetIds = targetQuestions.map((q) => q.id).filter(Boolean);
+    if (targetIds.length === 0) {
+      showToast(`Tidak ada soal pada paket "${bulkDeletePaketTarget}".`, 'error');
+      return;
+    }
+
+    setIsBulkDeletingPaket(true);
+    try {
+      const deletedIdSet = new Set(targetIds);
+      const res = await deleteTkaQuestionsBatchFromFirestore(targetIds, {
+        paketName: bulkDeletePaketTarget,
+        deleteSubmissions: bulkDeleteAlsoSubs,
+      });
+      if (!res.success) {
+        showToast('Sebagian atau seluruh soal gagal dihapus dari Firestore. Periksa koneksi/kuota.', 'error');
+        return;
+      }
+
+      // Perbarui state lokal langsung tanpa refetch getDocs() (0 read tambahan)
+      setAllTkaQuestions((prev) => {
+        const updatedAll = prev.filter((q) => !deletedIdSet.has(q.id));
+        saveStoredTKAQuestions(updatedAll);
+        return updatedAll;
+      });
+      if (editingTkaQuestionId && deletedIdSet.has(editingTkaQuestionId)) {
+        handleResetForm();
+      }
+      if (bulkDeleteAlsoSubs) {
+        const remainingSubs = clearTKAResultsFromStorage({
+          scope: 'paket',
+          targetPaket: bulkDeletePaketTarget,
+        });
+        setTkaSubmissions(remainingSubs);
+      }
+
+      setIsBulkDeletePaketModalOpen(false);
+      setBulkDeleteConfirmText('');
+      setBulkDeleteAlsoSubs(false);
+      showToast(
+        `${res.deletedCount} soal pada paket "${bulkDeletePaketTarget}" berhasil dihapus via writeBatch${
+          bulkDeleteAlsoSubs ? ' beserta data hasil siswa paket tersebut' : ' (data analisis tetap terpisah)'
+        }.`,
+        'success'
+      );
+    } catch (err: any) {
+      showToast(`Gagal menghapus soal paket: ${err?.message || 'error'}`, 'error');
+    } finally {
+      setIsBulkDeletingPaket(false);
+    }
   };
 
   const importTkaExcelFile = async (file: File, resetInput?: () => void) => {
@@ -5346,6 +5382,27 @@ export const TKATabs: React.FC<Props> = ({
                     </div>
                   )}
                 </div>
+
+                {!isReadOnly && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const defaultPaket =
+                        filterJenisTka !== 'all'
+                          ? filterJenisTka
+                          : TKA_JENIS_LIST[0];
+                      setBulkDeletePaketTarget(defaultPaket);
+                      setBulkDeleteAlsoSubs(false);
+                      setBulkDeleteConfirmText('');
+                      setIsBulkDeletePaketModalOpen(true);
+                    }}
+                    className="text-xs font-extrabold px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white border border-rose-300 hover:border-rose-700 flex items-center gap-1.5 transition cursor-pointer shadow-2xs whitespace-nowrap"
+                    title="Hapus seluruh butir soal pada satu paket Simulasi / Try Out (terpisah dari tombol Kosongkan Analisis)"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Hapus Soal Paket Ini</span>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -5386,33 +5443,26 @@ export const TKATabs: React.FC<Props> = ({
                         >
                           <Edit3 className="w-4 h-4" />
                         </button>
-                        {confirmDeleteTkaQId === q.id ? (
-                          <div className="flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteTkaQuestion(q.id)}
-                              className="px-2 py-1 rounded-lg bg-rose-600 text-white text-[11px] font-black cursor-pointer"
-                            >
-                              Hapus
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteTkaQId(null)}
-                              className="px-2 py-1 rounded-lg bg-slate-100 text-slate-600 text-[11px] font-bold cursor-pointer"
-                            >
-                              Batal
-                            </button>
-                          </div>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteTkaQId(q.id)}
-                            className="text-rose-500 hover:text-rose-700 p-1.5 rounded-lg hover:bg-rose-50 transition cursor-pointer"
-                            title="Hapus Butir Soal"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const rawText = String(q.pertanyaan || '')
+                              .replace(/<[^>]+>/g, ' ')
+                              .replace(/\s+/g, ' ')
+                              .trim();
+                            setDeleteTkaQuestionModalTarget({
+                              id: q.id,
+                              orderNumber: (safeBankPage - 1) * TKA_BANK_PAGE_SIZE + idx + 1,
+                              jenisTka: q.jenisTka,
+                              mapel: q.mapel,
+                              snippet: rawText.slice(0, 140) || '(Soal bergambar / tanpa teks)',
+                            });
+                          }}
+                          className="text-rose-500 hover:text-rose-700 p-1.5 rounded-lg hover:bg-rose-50 transition cursor-pointer"
+                          title="Hapus Satu Butir Soal Ini"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
                       </div>
                     </div>
 
@@ -12620,10 +12670,10 @@ export const TKATabs: React.FC<Props> = ({
 
               <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-xs text-rose-900 space-y-1.5 leading-relaxed">
                 <p className="font-bold">
-                  Tindakan ini akan menghapus data hasil pengerjaan &amp; analisis siswa dari sistem sekolah (termasuk sinkronisasi Cloud Firestore).
+                  Data nilai &amp; analisis siswa akan dihapus permanen, sedangkan seluruh butir soal TKA tetap tersimpan aman.
                 </p>
-                <p className="text-[11px] text-rose-700">
-                  Bank Soal TKA tidak akan ikut terhapus, hanya data nilai &amp; jawaban hasil ujian siswa.
+                <p className="text-[11px] text-emerald-800 font-semibold">
+                  Ilustrasi 3D, teks bacaan, dan kunci jawaban di Bank Soal tidak pernah ikut terhapus.
                 </p>
               </div>
 
@@ -12766,6 +12816,199 @@ export const TKATabs: React.FC<Props> = ({
           </div>
         );
       })()}
+
+      {/* ================= MODAL HAPUS SELURUH SOAL PER SIMULASI / TRY OUT ================= */}
+      {isBulkDeletePaketModalOpen && (() => {
+        const paketQuestionCount = allTkaQuestions.filter(
+          (q) =>
+            doesRecordMatchTerm(q, activeYear, activeSemester) &&
+            q.jenisTka === bulkDeletePaketTarget
+        ).length;
+        const paketSubCount = tkaSubmissions.filter((sub) => {
+          const base = sub.paketDasar || extractBaseTkaPaket(sub.paket);
+          return base === bulkDeletePaketTarget || sub.paket === bulkDeletePaketTarget;
+        }).length;
+        const isConfirmMatched = bulkDeleteConfirmText.trim() === 'HAPUS SOAL';
+
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
+            <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl space-y-4 border-2 border-rose-300 animate-in fade-in zoom-in-95 max-h-[90vh] overflow-y-auto">
+              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                <h3 className="font-display font-black text-base text-rose-900 flex items-center gap-2">
+                  <Trash2 className="w-5 h-5 text-rose-600" /> Hapus Seluruh Soal per Paket
+                </h3>
+                <button
+                  type="button"
+                  disabled={isBulkDeletingPaket}
+                  onClick={() => setIsBulkDeletePaketModalOpen(false)}
+                  className="text-slate-400 hover:text-slate-600 p-1 rounded-full cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-xs text-rose-950 space-y-1">
+                <p className="font-black">Peringatan: Tindakan ini menghapus butir soal secara permanen!</p>
+                <p className="text-[11px] text-rose-800">
+                  Penghapusan diproses memakai <strong>writeBatch Firestore</strong> (maks 400 operasi/batch) dan langsung memperbarui tampilan lokal tanpa membaca ulang database.
+                </p>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-black text-slate-700">
+                  Pilih Simulasi / Try Out yang Soalnya Akan Dihapus:
+                </label>
+                <select
+                  value={bulkDeletePaketTarget}
+                  disabled={isBulkDeletingPaket}
+                  onChange={(e) => setBulkDeletePaketTarget(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-800 outline-none focus:border-rose-500"
+                >
+                  {TKA_JENIS_LIST.map((p) => {
+                    const cnt = allTkaQuestions.filter(
+                      (q) =>
+                        doesRecordMatchTerm(q, activeYear, activeSemester) &&
+                        q.jenisTka === p
+                    ).length;
+                    return (
+                      <option key={p} value={p}>
+                        {p} ({cnt} soal)
+                      </option>
+                    );
+                  })}
+                </select>
+                <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 flex items-center justify-between">
+                  <span>Jumlah soal yang akan dihapus:</span>
+                  <span className="font-black text-sm text-rose-700 tabular-nums">
+                    {paketQuestionCount} Butir Soal
+                  </span>
+                </div>
+              </div>
+
+              <label className="flex items-start gap-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={bulkDeleteAlsoSubs}
+                  disabled={isBulkDeletingPaket}
+                  onChange={(e) => setBulkDeleteAlsoSubs(e.target.checked)}
+                  className="mt-0.5 rounded border-rose-400 text-rose-600 focus:ring-rose-500 cursor-pointer"
+                />
+                <span className="text-slate-700 leading-relaxed">
+                  <strong className="text-slate-900">Ikut hapus data hasil/analisis siswa untuk paket ini</strong>
+                  <span className="block text-[11px] text-slate-500">
+                    Saat ini terdapat {paketSubCount} data hasil siswa pada paket &quot;{bulkDeletePaketTarget}&quot;.
+                  </span>
+                </span>
+              </label>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-bold text-slate-700">
+                  Ketik <code className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 font-black">HAPUS SOAL</code> untuk mengonfirmasi:
+                </label>
+                <input
+                  type="text"
+                  value={bulkDeleteConfirmText}
+                  disabled={isBulkDeletingPaket}
+                  onChange={(e) => setBulkDeleteConfirmText(e.target.value)}
+                  placeholder="Ketik HAPUS SOAL"
+                  className="w-full px-3 py-2 rounded-xl border-2 border-slate-300 focus:border-rose-500 outline-none text-xs font-black tracking-wide text-slate-900"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  disabled={isBulkDeletingPaket}
+                  onClick={() => setIsBulkDeletePaketModalOpen(false)}
+                  className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  disabled={!isConfirmMatched || paketQuestionCount === 0 || isBulkDeletingPaket}
+                  onClick={() => void handleConfirmBulkDeletePaketQuestions()}
+                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-display font-black cursor-pointer flex items-center gap-1.5"
+                >
+                  {isBulkDeletingPaket ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Trash2 className="w-4 h-4" />
+                  )}
+                  <span>Hapus {paketQuestionCount} Soal</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* ================= MODAL HAPUS SATU SOAL TERTENTU ================= */}
+      {deleteTkaQuestionModalTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-4 border border-rose-200 animate-in fade-in zoom-in-95">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h3 className="font-display font-black text-base text-slate-800 flex items-center gap-2">
+                <Trash2 className="w-5 h-5 text-rose-600" /> Hapus Soal #{deleteTkaQuestionModalTarget.orderNumber}
+              </h3>
+              <button
+                type="button"
+                disabled={isDeletingSingleTkaQ}
+                onClick={() => setDeleteTkaQuestionModalTarget(null)}
+                className="text-slate-400 hover:text-slate-600 p-1 rounded-full cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
+                <span className="px-2 py-0.5 rounded bg-slate-200 text-slate-800 font-mono">
+                  No. {deleteTkaQuestionModalTarget.orderNumber}
+                </span>
+                <span className="px-2 py-0.5 rounded bg-rose-100 text-rose-900">
+                  {deleteTkaQuestionModalTarget.jenisTka}
+                </span>
+                <span className="px-2 py-0.5 rounded bg-sky-100 text-sky-900">
+                  {deleteTkaQuestionModalTarget.mapel}
+                </span>
+              </div>
+              <p className="text-xs text-slate-700 leading-relaxed line-clamp-4">
+                &ldquo;{deleteTkaQuestionModalTarget.snippet}
+                {deleteTkaQuestionModalTarget.snippet.length >= 140 ? '…' : ''}&rdquo;
+              </p>
+            </div>
+
+            <p className="text-[11px] text-rose-700 font-semibold">
+              Butir soal ini akan dihapus permanen dari Firestore dan langsung dihilangkan dari daftar tanpa membaca ulang seluruh bank soal.
+            </p>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={isDeletingSingleTkaQ}
+                onClick={() => setDeleteTkaQuestionModalTarget(null)}
+                className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={isDeletingSingleTkaQ}
+                onClick={() => void handleDeleteTkaQuestion(deleteTkaQuestionModalTarget.id)}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-display font-black cursor-pointer flex items-center gap-1.5"
+              >
+                {isDeletingSingleTkaQ ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Trash2 className="w-4 h-4" />
+                )}
+                <span>Hapus Soal #{deleteTkaQuestionModalTarget.orderNumber}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ================= MODAL HAPUS NILAI PER MAPEL (BARIS SISWA TKA) ================= */}
       {singleTkaDeleteModal && (

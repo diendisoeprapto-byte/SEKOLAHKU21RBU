@@ -110,7 +110,6 @@ import { pushAllDataToCloud } from '../../utils/cloudSync';
 import { saveCbtExamToFirestore, saveCbtExamsBatchToFirestore } from '../../utils/cbtFirestore';
 import {
   saveCbtResultToFirestore,
-  savePeriodicCbtDraftToFirestore,
   deleteSingleCbtResultFromFirestore,
 } from '../../utils/cbtResultFirestore';
 import { saveAssessmentToFirestore } from '../../utils/assessmentFirestore';
@@ -1020,42 +1019,8 @@ export const CBTTab: React.FC<Props> = ({
     }
   }, [isExamRunning, timeLeft]);
 
-  // Checkpoint Firestore berkala tiap 45 detik atau 5 soal terjawab saat ujian berlangsung
-  useEffect(() => {
-    if (!isExamRunning || !activeExam || isSavingSubmission) return;
-    const studentKey = activeUser.studentData?.id || activeUser.username || 'std_demo';
-
-    const pushCheckpoint = () => {
-      if (!isExamRunning || isSubmittingExamRef.current) return;
-      lastCloudCheckpointAtRef.current = Date.now();
-      lastCloudCheckpointCountRef.current = countAnsweredQuestions(studentAnswers);
-      void savePeriodicCbtDraftToFirestore({
-        examId: activeExam.id,
-        studentId: studentKey,
-        nisn: activeUser.studentData?.nisn,
-        studentName: activeUser.name,
-        kelas: activeUser.studentData?.kelas || activeClass,
-        mapel: selectedMapel,
-        judul: activeExam.judul,
-        paketName: selectedPaket,
-        jawabanSiswa: studentAnswers,
-        timeLeft,
-        examStartTimestamp: examStartTimestampRef.current,
-      });
-    };
-
-    const answeredNow = countAnsweredQuestions(studentAnswers);
-    if (
-      answeredNow > 0 &&
-      answeredNow - lastCloudCheckpointCountRef.current >= 5 &&
-      Date.now() - lastCloudCheckpointAtRef.current >= 3000
-    ) {
-      pushCheckpoint();
-    }
-
-    const timer = setInterval(pushCheckpoint, 45000);
-    return () => clearInterval(timer);
-  }, [isExamRunning, activeExam?.id, studentAnswers, isSavingSubmission]);
+  // Draft jawaban CBT tersimpan 100% di state React + localStorage;
+  // tidak lagi menulis checkpoint berkala ke Firestore agar hemat kuota write saat ujian serentak.
 
   // Sisipkan pecahan susun ke posisi kursor di textarea soal CBT
   const handleInsertCbtFraction = (numerator: string, denominator: string, whole?: string) => {

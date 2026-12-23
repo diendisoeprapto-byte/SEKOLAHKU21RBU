@@ -11,6 +11,8 @@ import {
   getFirestore,
   initializeFirestore,
   memoryLocalCache,
+  persistentLocalCache,
+  persistentMultipleTabManager,
   setDoc,
 } from 'firebase/firestore';
 import firebaseAppletConfig from '../../firebase-applet-config.json';
@@ -69,19 +71,33 @@ if (!_firebaseConfigCheck.valid) {
 export const app =
   getApps().length === 0 ? initializeApp(USER_FIREBASE_CONFIG) : getApp();
 
-// Initialize Firestore Singleton with memoryLocalCache + long-polling auto-detect.
+// Initialize Firestore Singleton with persistentLocalCache (multi-tab) + long-polling auto-detect.
+// Fallback otomatis ke memoryLocalCache bila IndexedDB dibatasi (mis. mode private/iframe ketat).
 let firestoreInstance: Firestore;
 try {
   firestoreInstance = initializeFirestore(
     app,
     {
       experimentalAutoDetectLongPolling: true,
-      localCache: memoryLocalCache(),
+      localCache: persistentLocalCache({
+        tabManager: persistentMultipleTabManager(),
+      }),
     },
     FIRESTORE_DATABASE_ID
   );
 } catch {
-  firestoreInstance = getFirestore(app, FIRESTORE_DATABASE_ID);
+  try {
+    firestoreInstance = initializeFirestore(
+      app,
+      {
+        experimentalAutoDetectLongPolling: true,
+        localCache: memoryLocalCache(),
+      },
+      FIRESTORE_DATABASE_ID
+    );
+  } catch {
+    firestoreInstance = getFirestore(app, FIRESTORE_DATABASE_ID);
+  }
 }
 export const db: Firestore = firestoreInstance;
 

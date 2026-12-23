@@ -37,7 +37,7 @@ import {
   Loader2,
   Zap,
 } from 'lucide-react';
-import { collection, addDoc, doc, setDoc, getDoc, onSnapshot, serverTimestamp } from 'firebase/firestore';
+import { doc, setDoc, getDoc, serverTimestamp } from 'firebase/firestore';
 import { db, isFirestoreQuotaPaused, isQuotaExhaustedError, markFirestoreQuotaPaused } from '../utils/firebase';
 import { sanitizeInput } from '../utils/sanitize';
 import {
@@ -79,11 +79,9 @@ import {
 import {
   upsertTkaSubmissionAsync,
   findLiveStudentForRecord,
-  savePeriodicTkaDraftToFirestore,
 } from '../utils/tkaFirestore';
 import {
   saveCbtResultToFirestore,
-  savePeriodicCbtDraftToFirestore,
   buildCbtResultDocId,
   CBT_RESULTS_COLLECTION,
 } from '../utils/cbtResultFirestore';
@@ -662,48 +660,101 @@ export const StudentDashboard: React.FC<Props> = ({
     }
   }, [currentStudent, activeClass]);
 
-  // Sinkronisasi real-time Firestore collection 'laporan_kebiasaan' khusus siswa yang login
-  useEffect(() => {
-    if (!currentStudent) return;
-    const targetId = (currentStudent.id || '').trim();
-    const targetName = (currentStudent.nama || '').trim().toLowerCase();
-
-    const unsub = onSnapshot(
-      collection(db, 'laporan_kebiasaan'),
-      (snap) => {
-        const items: KebiasaanReportItem[] = [];
-        snap.forEach((docSnap) => {
-          const data = docSnap.data() as any;
-          const matchesStudent =
-            (targetId && data.studentId === targetId) ||
-            (targetName && (data.namaSiswa || '').trim().toLowerCase() === targetName);
-          if (matchesStudent) {
-            items.push({
-              id: docSnap.id,
-              namaSiswa: data.namaSiswa || currentStudent.nama,
-              studentId: data.studentId || currentStudent.id,
-              kelas: data.kelas || currentStudent.kelas,
-              tanggal: data.tanggal || '',
-              waktuKirim: data.waktuKirim || '-',
-              kebiasaan: data.kebiasaan || {},
-              indikatorTerpilih: data.indikatorTerpilih || undefined,
-              catatan: data.catatan || {},
-              skor: typeof data.skor === 'number' ? data.skor : 0,
-              catatanSiswa: data.catatanSiswa || '',
-              createdAt: data.createdAt || undefined,
-            });
-          }
-        });
-        items.sort((a, b) => (b.tanggal || '').localeCompare(a.tanggal || ''));
-        setCloudStudentKebiasaan(items);
-      },
-      (err) => {
-        console.warn('Listener laporan_kebiasaan siswa warning:', err);
-      }
+  // ID dokumen deterministik untuk Laporan 7 Kebiasaan: ${studentId}_${tanggal}
+  const buildKebiasaanDocId = (studentId: string, tanggal: string): string =>
+    `${String(studentId || '').trim()}_${String(tanggal || '').trim()}`.replace(
+      /[^a-zA-Z0-9_-]/g,
+      '_'
     );
+  const buildKebiasaanDraftKey = (studentId: string, tanggal: string): string =>
+    `serbu21_kebiasaan_draft_${buildKebiasaanDocId(studentId, tanggal)}`;
+  const fetchedKebiasaanKeysRef = useRef<Set<string>>(new Set());
 
-    return () => unsub();
-  }, [currentStudent]);
+  // Baca status laporan 7 Kebiasaan HANYA 1 kali per (studentId, tanggal) dengan getDoc deterministik (tanpa onSnapshot)
+  useEffect(() => {
+    if (!currentStudent?.id || !kebiasaanFormTanggal) return;
+    const docId = buildKebiasaanDocId(currentStudent.id, kebiasaanFormTanggal);
+    if (fetchedKebiasaanKeysRef.current.has(docId)) return;
+    fetchedKebiasaanKeysRef.current.add(docId);
+
+    // 1. Cek draft lokal dulu agar tidak pernah hilang saat siswa kembali ke halaman form
+    try {
+      const rawDraft = localStorage.getItem(buildKebiasaanDraftKey(currentStudent.id, kebiasaanFormTanggal));
+      if (rawDraft) {
+        const draft = JSON.parse(rawDraft);
+        if (draft && typeof draft === 'object') {
+          if (draft.kebiasaan) setKebiasaanStatus(draft.kebiasaan);
+          if (draft.indikatorTerpilih) setKebiasaanSelectedIndicators(draft.indikatorTerpilih);
+          if (draft.notes) setKebiasaanNotes(draft.notes);
+          if (typeof draft.catatanSiswa === 'string') setKebiasaanCatatanSiswa(draft.catatanSiswa);
+          kebiasaanDirtyRef.current = true;
+          hydratedKebiasaanKeyRef.current = docId;
+          setHasKebiasaanUnsavedChanges(true);
+        }
+      }
+    } catch {
+      // Abaikan error parse draft lokal
+    }
+
+    // 2. Cek status laporan di Firestore 1 kali saja via getDoc (0 listener berjalan)
+    let cancelled = false;
+    getDoc(doc(db, 'laporan_kebiasaan', docId))
+      .then((docSnap) => {
+        if (cancelled || !docSnap.exists()) return;
+        const data = docSnap.data() as any;
+        const fetchedItem: KebiasaanReportItem = {
+          id: docSnap.id,
+          namaSiswa: data.namaSiswa || currentStudent.nama,
+          studentId: data.studentId || currentStudent.id,
+          kelas: data.kelas || currentStudent.kelas,
+          tanggal: data.tanggal || kebiasaanFormTanggal,
+          waktuKirim: data.waktuKirim || '-',
+          kebiasaan: data.kebiasaan || {},
+          indikatorTerpilih: data.indikatorTerpilih || undefined,
+          catatan: data.catatan || {},
+          skor: typeof data.skor === 'number' ? data.skor : 0,
+          catatanSiswa: data.catatanSiswa || '',
+          createdAt: data.createdAt || undefined,
+        };
+        setCloudStudentKebiasaan((prev) => {
+          const rest = prev.filter((item) => item.id !== fetchedItem.id && item.tanggal !== fetchedItem.tanggal);
+          return [fetchedItem, ...rest].sort((a, b) => (b.tanggal || '').localeCompare(a.tanggal || ''));
+        });
+      })
+      .catch((err) => {
+        console.warn('Cek getDoc laporan_kebiasaan siswa warning:', err);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentStudent?.id, currentStudent?.nama, currentStudent?.kelas, kebiasaanFormTanggal]);
+
+  // Simpan draft perubahan centang/catatan ke localStorage saja (0 write Firestore per checkbox!)
+  useEffect(() => {
+    if (!currentStudent?.id || !kebiasaanFormTanggal || !kebiasaanDirtyRef.current) return;
+    try {
+      localStorage.setItem(
+        buildKebiasaanDraftKey(currentStudent.id, kebiasaanFormTanggal),
+        JSON.stringify({
+          kebiasaan: kebiasaanStatus,
+          indikatorTerpilih: kebiasaanSelectedIndicators,
+          notes: kebiasaanNotes,
+          catatanSiswa: kebiasaanCatatanSiswa,
+          updatedAt: new Date().toISOString(),
+        })
+      );
+    } catch {
+      // Abaikan quota localStorage penuh
+    }
+  }, [
+    currentStudent?.id,
+    kebiasaanFormTanggal,
+    kebiasaanStatus,
+    kebiasaanSelectedIndicators,
+    kebiasaanNotes,
+    kebiasaanCatatanSiswa,
+  ]);
 
   // Gabungkan laporan cloud & lokal khusus untuk siswa ini
   const studentPastReports = useMemo(() => {
@@ -874,11 +925,11 @@ export const StudentDashboard: React.FC<Props> = ({
     });
 
     const targetStudentId = currentStudent?.id || `std_${Date.now()}`;
-    const existingDocForDate = cloudStudentKebiasaan.find(
-      (r) => r.tanggal === targetDate && r.id && !r.id.startsWith('local_')
-    );
+    const deterministicDocId = buildKebiasaanDocId(targetStudentId, targetDate);
+    const targetBulan = targetDate.slice(0, 7);
 
     const newReport: KebiasaanReportItem = {
+      id: deterministicDocId,
       namaSiswa: targetNama,
       studentId: targetStudentId,
       kelas: targetKelas,
@@ -921,25 +972,31 @@ export const StudentDashboard: React.FC<Props> = ({
 
     try {
       if (!isFirestoreQuotaPaused()) {
-        if (existingDocForDate?.id) {
-          await setDoc(
-            doc(db, 'laporan_kebiasaan', existingDocForDate.id),
-            {
-              ...newReport,
-              timestamp: serverTimestamp(),
-            },
-            { merge: true }
-          );
-          newReport.id = existingDocForDate.id;
-        } else {
-          const docRef = await addDoc(collection(db, 'laporan_kebiasaan'), {
+        // Kirim ke Firestore TEPAT 1 kali (setDoc merge:true dengan ID deterministik & field bulan YYYY-MM)
+        await setDoc(
+          doc(db, 'laporan_kebiasaan', deterministicDocId),
+          {
             ...newReport,
+            bulan: targetBulan,
             timestamp: serverTimestamp(),
-          });
-          newReport.id = docRef.id;
-        }
+          },
+          { merge: true }
+        );
+        newReport.id = deterministicDocId;
       } else {
-        newReport.id = existingDocForDate?.id || `local_${targetDate}_${targetStudentId}`;
+        newReport.id = `local_${deterministicDocId}`;
+      }
+
+      // Perbarui state UI langsung dari data lokal tanpa memanggil getDoc ulang (0 read tambahan)
+      setCloudStudentKebiasaan((prev) => {
+        const rest = prev.filter((item) => item.id !== newReport.id && item.tanggal !== newReport.tanggal);
+        return [newReport, ...rest].sort((a, b) => (b.tanggal || '').localeCompare(a.tanggal || ''));
+      });
+      fetchedKebiasaanKeysRef.current.add(deterministicDocId);
+      try {
+        localStorage.removeItem(buildKebiasaanDraftKey(targetStudentId, targetDate));
+      } catch {
+        // ignore
       }
 
       persistLocal(newReport);
@@ -1607,56 +1664,9 @@ export const StudentDashboard: React.FC<Props> = ({
     );
   }, [isExamRunning, activeExamObj?.id, currentStudent?.id, currentQIndex, answers, runningSoalList]);
 
-  // Checkpoint Firestore berkala setiap 5 soal terjawab atau setiap 45 detik (anti-hilang 100+ siswa)
-  useEffect(() => {
-    if (!isExamRunning || !activeExamObj || !currentStudent?.id || isSavingSubmission) return;
-
-    const triggerCheckpoint = () => {
-      const snap = latestExamStateRef.current;
-      if (!snap.isExamRunning || !snap.exam || !snap.studentId || isSubmittingExamRef.current) return;
-      lastCloudCheckpointAtRef.current = Date.now();
-      lastCloudCheckpointCountRef.current = countAnsweredQuestions(snap.answers);
-      if (snap.exam.category === 'tka') {
-        void savePeriodicTkaDraftToFirestore({
-          student: {
-            id: currentStudent.id,
-            nama: currentStudent.nama,
-            nisn: currentStudent.nisn,
-            kelas: currentStudent.kelas,
-            fotoUrl: currentStudent.fotoUrl,
-          },
-          paketName: snap.exam.paketName,
-          questionAnswers: snap.answers,
-        });
-      } else {
-        void savePeriodicCbtDraftToFirestore({
-          examId: snap.exam.id,
-          studentId: currentStudent.id,
-          nisn: currentStudent.nisn,
-          studentName: currentStudent.nama,
-          kelas: currentStudent.kelas,
-          mapel: snap.exam.mapel,
-          judul: snap.exam.judul,
-          paketName: snap.exam.paketName,
-          jawabanSiswa: snap.answers,
-          timeLeft: snap.timeLeft,
-          examStartTimestamp: examStartTimestampRef.current,
-        });
-      }
-    };
-
-    const answeredNow = countAnsweredQuestions(answers);
-    if (
-      answeredNow > 0 &&
-      answeredNow - lastCloudCheckpointCountRef.current >= 5 &&
-      Date.now() - lastCloudCheckpointAtRef.current >= 3000
-    ) {
-      triggerCheckpoint();
-    }
-
-    const interval = setInterval(triggerCheckpoint, 45000);
-    return () => clearInterval(interval);
-  }, [isExamRunning, activeExamObj?.id, currentStudent?.id, answers, isSavingSubmission]);
+  // Draft jawaban ujian TKA & CBT disimpan 100% di state React + localStorage (efek di atas).
+  // Checkpoint berkala ke Firestore DIHENTIKAN agar kuota Spark sangat hemat saat ujian serentak.
+  // Data jawaban, nilai akhir, tie-breaker HOTS/durasi, & status terkunci dikirim 1 kali saat "Selesai / Kumpulkan Ujian" (dengan retry).
 
   // Auto-save sisa waktu ke localStorage tiap detik
   useEffect(() => {
