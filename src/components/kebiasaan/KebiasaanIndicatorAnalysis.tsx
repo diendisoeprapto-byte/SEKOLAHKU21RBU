@@ -5,7 +5,19 @@ import {
   TrendingUp,
   AlertCircle,
   Target,
+  Radar as RadarIcon,
+  Inbox,
 } from 'lucide-react';
+import {
+  ResponsiveContainer,
+  RadarChart,
+  PolarGrid,
+  PolarAngleAxis,
+  PolarRadiusAxis,
+  Radar,
+  Tooltip,
+  Legend,
+} from 'recharts';
 import { KebiasaanKey, KebiasaanReportItem, TUJUH_KEBIASAAN_LIST } from '../../types';
 
 interface HabitMetric {
@@ -42,6 +54,16 @@ const HABIT_DISPLAY_NAMES: Record<KebiasaanKey, string> = {
   ibadah: 'Beribadah',
   mandiGosokGigi: 'Berolahraga',
   sarapanSehat: 'Makan Sehat dan Bergizi',
+  berpamitan: 'Gemar Belajar',
+  membacaBuku: 'Bermasyarakat',
+  membantuOrangTua: 'Tidur Cepat',
+};
+
+const HABIT_RADAR_LABELS: Record<KebiasaanKey, string> = {
+  bangunPagi: 'Bangun Pagi',
+  ibadah: 'Beribadah',
+  mandiGosokGigi: 'Berolahraga',
+  sarapanSehat: 'Makan Sehat',
   berpamitan: 'Gemar Belajar',
   membacaBuku: 'Bermasyarakat',
   membantuOrangTua: 'Tidur Cepat',
@@ -107,6 +129,25 @@ export const KebiasaanIndicatorAnalysis: React.FC<Props> = ({
     [hasData, sortedMetrics]
   );
 
+  const radarData = useMemo(() => {
+    return metrics.map((m) => ({
+      axis: HABIT_RADAR_LABELS[m.id] || m.name,
+      fullName: m.name,
+      icon: m.icon,
+      capaian: m.percentage,
+      target: 80,
+      doneCount: m.doneCount,
+      totalCount: m.totalCount,
+      gap: m.percentage - 80,
+    }));
+  }, [metrics]);
+
+  const overallAvgPct = useMemo(() => {
+    if (!hasData || metrics.length === 0) return 0;
+    const sum = metrics.reduce((acc, m) => acc + m.percentage, 0);
+    return Math.round(sum / metrics.length);
+  }, [hasData, metrics]);
+
   return (
     <div
       className={`rounded-3xl border border-slate-200 bg-white space-y-5 print-avoid-break print-break-inside-avoid ${
@@ -145,6 +186,169 @@ export const KebiasaanIndicatorAnalysis: React.FC<Props> = ({
             <span className="w-2.5 h-2.5 rounded-full bg-orange-500 shrink-0" />
             <span>Kurang (&lt; 60%)</span>
           </span>
+        </div>
+      </div>
+
+      {/* Spider Chart Perkembangan 7 Kebiasaan Anak Indonesia Hebat */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch print-avoid-break print-break-inside-avoid">
+        {/* Kiri (7 col): Spider / Radar Chart */}
+        <div className="lg:col-span-7 rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 flex flex-col print-avoid-break print-break-inside-avoid">
+          <div className="flex flex-wrap items-start justify-between gap-2 mb-3">
+            <div>
+              <h4 className="font-display font-black text-xs sm:text-sm text-slate-900 flex items-center gap-2">
+                <RadarIcon className="w-4 h-4 text-[#2563EB] shrink-0" />
+                <span>Spider Chart Perkembangan 7 Kebiasaan</span>
+              </h4>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Perbandingan capaian aktual (%) terhadap target pembiasaan <strong>80%</strong>.
+              </p>
+            </div>
+            <div className="text-right shrink-0">
+              <span className="text-[10px] font-bold text-slate-500 block">Rata-rata Capaian</span>
+              <span className="text-lg font-display font-black text-[#2563EB] tabular-nums leading-tight">
+                {overallAvgPct}%
+              </span>
+            </div>
+          </div>
+
+          <div className={`w-full flex-1 ${compactPrint ? 'h-[260px]' : 'h-[310px] sm:h-[340px]'}`}>
+            {!hasData ? (
+              <div className="h-full min-h-[240px] flex flex-col items-center justify-center text-center px-4">
+                <div className="w-11 h-11 rounded-2xl bg-slate-100 text-slate-400 flex items-center justify-center mb-3">
+                  <Inbox className="w-5 h-5" />
+                </div>
+                <p className="text-sm font-semibold text-slate-700">
+                  Belum ada data untuk Spider Chart
+                </p>
+                <p className="text-xs text-slate-500 mt-1 max-w-xs leading-relaxed">
+                  Grafik jaring laba-laba perkembangan 7 Kebiasaan akan muncul otomatis setelah ada laporan masuk pada filter ini.
+                </p>
+              </div>
+            ) : (
+              <ResponsiveContainer width="100%" height={compactPrint ? 260 : 320}>
+                <RadarChart cx="50%" cy="50%" outerRadius="72%" data={radarData}>
+                  <PolarGrid stroke="#CBD5E1" strokeDasharray="3 3" />
+                  <PolarAngleAxis
+                    dataKey="axis"
+                    tick={{ fontSize: 11, fill: '#334155', fontWeight: 700 }}
+                  />
+                  <PolarRadiusAxis
+                    angle={90}
+                    domain={[0, 100]}
+                    tickCount={5}
+                    tick={{ fontSize: 10, fill: '#64748B' }}
+                    tickFormatter={(v) => `${v}%`}
+                  />
+                  <Radar
+                    name="Target Pembiasaan (80%)"
+                    dataKey="target"
+                    stroke="#0D9488"
+                    strokeWidth={2}
+                    strokeDasharray="5 4"
+                    fill="#0D9488"
+                    fillOpacity={0.06}
+                  />
+                  <Radar
+                    name="Capaian Aktual (%)"
+                    dataKey="capaian"
+                    stroke="#2563EB"
+                    strokeWidth={2.5}
+                    fill="#2563EB"
+                    fillOpacity={0.26}
+                    activeDot={{ r: 5, fill: '#2563EB', stroke: '#FFFFFF', strokeWidth: 2 }}
+                  />
+                  <Tooltip
+                    contentStyle={{
+                      borderRadius: '12px',
+                      border: '1px solid #E2E8F0',
+                      boxShadow: '0 8px 24px -6px rgba(15,23,42,0.12)',
+                      fontSize: '12px',
+                      backgroundColor: '#FFFFFF',
+                    }}
+                    labelFormatter={(_, payload) => {
+                      const row = payload?.[0]?.payload;
+                      return row ? `${row.icon} ${row.fullName}` : '';
+                    }}
+                    formatter={(value, name, props) => {
+                      if (name === 'Capaian Aktual (%)') {
+                        return [
+                          `${value}% (${props?.payload?.doneCount || 0}/${props?.payload?.totalCount || 0} laporan)`,
+                          name,
+                        ];
+                      }
+                      return [`${value}%`, name];
+                    }}
+                  />
+                  <Legend wrapperStyle={{ fontSize: '11px', fontWeight: 600, paddingTop: '6px' }} />
+                </RadarChart>
+              </ResponsiveContainer>
+            )}
+          </div>
+        </div>
+
+        {/* Kanan (5 col): Ringkasan Skor & Selisih Target per Kebiasaan */}
+        <div className="lg:col-span-5 rounded-2xl border border-slate-200 bg-slate-50/70 p-4 sm:p-5 flex flex-col justify-between print-avoid-break print-break-inside-avoid">
+          <div>
+            <h4 className="font-display font-black text-xs sm:text-sm text-slate-900">
+              Profil Keseimbangan 7 Kebiasaan
+            </h4>
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              Selisih capaian tiap kebiasaan terhadap ambang target 80%.
+            </p>
+          </div>
+
+          <div className="space-y-2.5 my-4 flex-1">
+            {radarData.map((row) => {
+              const meetsTarget = row.capaian >= 80;
+              const isMid = row.capaian >= 60 && row.capaian < 80;
+              const barColor = meetsTarget
+                ? 'bg-[#0D9488]'
+                : isMid
+                ? 'bg-[#2563EB]'
+                : 'bg-[#D97706]';
+              const gapLabel =
+                !hasData
+                  ? '—'
+                  : row.gap >= 0
+                  ? `+${row.gap}%`
+                  : `${row.gap}%`;
+              const gapTextColor = !hasData
+                ? 'text-slate-400'
+                : meetsTarget
+                ? 'text-[#0D9488]'
+                : isMid
+                ? 'text-[#2563EB]'
+                : 'text-[#D97706]';
+
+              return (
+                <div key={row.fullName} className="space-y-1">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-bold text-slate-800 flex items-center gap-1.5 min-w-0">
+                      <span className="shrink-0">{row.icon}</span>
+                      <span className="truncate">{row.fullName}</span>
+                    </span>
+                    <span className="flex items-center gap-2 shrink-0 font-mono tabular-nums">
+                      <span className="font-black text-slate-900">{row.capaian}%</span>
+                      <span className={`w-11 text-right text-[11px] font-bold ${gapTextColor}`}>
+                        {gapLabel}
+                      </span>
+                    </span>
+                  </div>
+                  <div className="w-full h-1.5 rounded-full bg-white border border-slate-200 overflow-hidden">
+                    <div
+                      className={`h-full rounded-full transition-all duration-300 ${barColor}`}
+                      style={{ width: `${Math.max(0, Math.min(100, row.capaian))}%` }}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="pt-3 border-t border-slate-200 flex items-center justify-between text-[11px] text-slate-600">
+            <span>Target minimal per kebiasaan</span>
+            <span className="font-mono font-black text-[#0D9488] tabular-nums">80%</span>
+          </div>
         </div>
       </div>
 

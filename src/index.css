@@ -775,5 +775,15 @@ main :is(.bg-gradient-to-r.from-slate-950, .bg-gradient-to-r.from-slate-900, .bg
     background-image: none !important;
     color: #0f172a !important;
   }
+  .kebiasaan-charts-section,
+  .kebiasaan-charts-section .recharts-responsive-container {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  .kebiasaan-charts-section > div > div {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+    box-shadow: none !important;
+  }
 }
 

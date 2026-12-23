@@ -351,22 +351,76 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
     });
   }, [effectiveTermReports, selectedClassFilter, selectedDateFilter, searchQuery, isWali]);
 
-  // Statistik Agregat (per semester aktif)
+  // Opsi dropdown Pilih Bulan (12 bulan tahun ajaran aktif, default bulan aktif mis. Desember 2026)
+  const monthOptions = useMemo(() => {
+    const parts = (activeYear || '2026/2027').split('/');
+    const startYear = Number(parts[0]) || new Date().getFullYear();
+    const endYear = Number(parts[1]) || startYear + 1;
+    const s1Months = ['07', '08', '09', '10', '11', '12'].map((m) => ({
+      value: `${startYear}-${m}`,
+      label: `${MONTH_NAMES.find((n) => n.value === m)?.label || m} ${startYear}`,
+      semester: 'Semester 1',
+    }));
+    const s2Months = ['01', '02', '03', '04', '05', '06'].map((m) => ({
+      value: `${endYear}-${m}`,
+      label: `${MONTH_NAMES.find((n) => n.value === m)?.label || m} ${endYear}`,
+      semester: 'Semester 2',
+    }));
+    const all = [...s1Months, ...s2Months];
+    if (selectedMonth && !all.some((opt) => opt.value === selectedMonth)) {
+      const [sy, sm] = selectedMonth.split('-');
+      all.push({
+        value: selectedMonth,
+        label: `${MONTH_NAMES.find((n) => n.value === sm)?.label || sm} ${sy}`,
+        semester: 'Lainnya',
+      });
+    }
+    return { s1Months, s2Months, all };
+  }, [activeYear, selectedMonth]);
+
+  const selectedMonthLabel = useMemo(() => {
+    const found = monthOptions.all.find((o) => o.value === selectedMonth);
+    if (found) return found.label;
+    const [y, m] = (selectedMonth || defaultTermYm).split('-');
+    const name = MONTH_NAMES.find((n) => n.value === m)?.label || m;
+    return `${name} ${y}`;
+  }, [monthOptions, selectedMonth, defaultTermYm]);
+
+  // Scope laporan khusus bulan & kelas yang dipilih (menjadi sumber tunggal untuk KPI + Grafik)
+  const monthScopedReports = useMemo(() => {
+    return effectiveTermReports.filter((item) => {
+      if (selectedMonth && item.tanggal && !item.tanggal.startsWith(selectedMonth)) {
+        return false;
+      }
+      if (!isWali && selectedClassFilter !== 'Semua Kelas' && item.kelas !== selectedClassFilter) {
+        return false;
+      }
+      return true;
+    });
+  }, [effectiveTermReports, selectedMonth, selectedClassFilter, isWali]);
+
+  // Statistik Agregat KPI (berbasis bulan terpilih & kelas terpilih)
   const isTodayInActiveSemester = isDateInSemester(todayStr, activeYear, activeSemester);
   const todayReportsCount = useMemo(() => {
-    if (!isTodayInActiveSemester) return 0;
-    return effectiveTermReports.filter((r) => r.tanggal === todayStr).length;
-  }, [effectiveTermReports, todayStr, isTodayInActiveSemester]);
+    return monthScopedReports.filter((r) => r.tanggal === todayStr).length;
+  }, [monthScopedReports, todayStr]);
 
   const avgScore = useMemo(() => {
-    if (effectiveTermReports.length === 0) return 0;
-    const total = effectiveTermReports.reduce((acc, curr) => acc + (curr.skor || 0), 0);
-    return Math.round((total / effectiveTermReports.length) * 10) / 10;
-  }, [effectiveTermReports]);
+    if (monthScopedReports.length === 0) return 0;
+    const total = monthScopedReports.reduce((acc, curr) => acc + (curr.skor || 0), 0);
+    return Math.round((total / monthScopedReports.length) * 10) / 10;
+  }, [monthScopedReports]);
 
   const perfectScoreCount = useMemo(() => {
-    return effectiveTermReports.filter((r) => r.skor === 7).length;
-  }, [effectiveTermReports]);
+    const uniquePerfectStudents = new Set<string>();
+    monthScopedReports.forEach((r) => {
+      if (r.skor === 7) {
+        const key = (r.studentId || `${r.namaSiswa}_${r.kelas}`).trim().toLowerCase();
+        if (key) uniquePerfectStudents.add(key);
+      }
+    });
+    return uniquePerfectStudents.size;
+  }, [monthScopedReports]);
 
   // =========================================================================
   // PERHITUNGAN OTOMATIS: SISWA DENGAN 7 KEBIASAAN TERBAIK
@@ -859,136 +913,254 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
   return (
     <section className="space-y-6">
       {/* Top Header Card */}
-      <div className="bg-white p-6 rounded-3xl shadow-md border border-slate-100 space-y-5">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-100 pb-4">
-          <div>
+      <div className="bg-white p-5 sm:p-6 rounded-3xl shadow-sm border border-slate-200 space-y-5">
+        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 border-b border-slate-100 pb-4">
+          <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs font-black uppercase bg-amber-100 text-amber-900 px-3 py-1 rounded-full border border-amber-300">
+              <span className="text-[11px] font-black uppercase tracking-wide bg-amber-100 text-amber-900 px-3 py-1 rounded-full border border-amber-300">
                 Menu Administrator • {activeSemester} • {activeYear}
               </span>
-              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black bg-emerald-100 text-emerald-800 border border-emerald-300 shadow-2xs">
-                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-black bg-emerald-50 text-emerald-800 border border-emerald-300">
+                <span className={`w-2 h-2 rounded-full ${realtimeStatus === 'connected' ? 'bg-emerald-500 animate-pulse' : realtimeStatus === 'connecting' ? 'bg-amber-500 animate-pulse' : 'bg-slate-400'}`} />
                 <span>Real-Time onSnapshot Aktif</span>
               </span>
             </div>
-            <h2 className="text-xl sm:text-2xl font-display font-black text-slate-800 mt-2 flex items-center gap-2.5">
-              <Sparkles className="w-6 h-6 text-amber-500" /> Dashboard Monitoring Laporan 7 Kebiasaan Siswa
+            <h2 className="text-xl sm:text-2xl font-display font-black text-slate-900 mt-2.5 flex items-center gap-2.5 text-balance">
+              <Sparkles className="w-6 h-6 text-[#D97706] shrink-0" />
+              <span>Dashboard Monitoring Laporan 7 Kebiasaan Siswa</span>
             </h2>
             <p className="text-xs text-slate-500 mt-1">
-              Data laporan harian pembiasaan 7 Kebiasaan Anak Indonesia Hebat yang dikirim siswa secara real-time pada periode <strong>{activeSemester} ({activeYear})</strong>.
+              Pemantauan harian pembiasaan 7 Kebiasaan Anak Indonesia Hebat periode{' '}
+              <strong className="text-slate-700">{selectedMonthLabel}</strong>
+              {selectedClassFilter !== 'Semua Kelas' ? ` · ${selectedClassFilter}` : ' · Semua Kelas'}.
+              {lastUpdatedTime && (
+                <span className="ml-2 text-slate-400">
+                  (Diperbarui {lastUpdatedTime} WIB)
+                </span>
+              )}
             </p>
           </div>
 
-          {/* Action Buttons */}
-          <div className="flex flex-wrap items-center gap-2">
+          {/* Action Buttons — satu baris bersih */}
+          <div className="no-print flex flex-wrap items-center gap-2 shrink-0">
             {!isReadOnly && termReports.length === 0 && isTodayInActiveSemester && (
               <button
                 type="button"
                 onClick={handleSeedSampleData}
-                className="bg-indigo-600 hover:bg-indigo-700 text-white font-display font-black px-4 py-2.5 rounded-2xl text-xs flex items-center gap-1.5 transition cursor-pointer shadow-md shadow-indigo-600/20"
+                className="bg-[#2563EB] hover:bg-blue-700 text-white font-display font-bold px-3.5 py-2 rounded-xl text-xs flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
                 title="Isi data sampel awal laporan 7 kebiasaan ke Firestore"
               >
-                <Sparkles className="w-4 h-4 text-amber-300" />
-                <span>+ Data Sampel Awal</span>
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>Data Sampel</span>
               </button>
             )}
 
             <button
               type="button"
               onClick={handleExportXLSX}
-              className="bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-display font-black px-4 py-2.5 rounded-2xl text-xs border border-emerald-200 flex items-center gap-1.5 transition cursor-pointer shadow-2xs"
+              className="bg-teal-50 hover:bg-teal-100 text-teal-800 font-display font-bold px-3.5 py-2 rounded-xl text-xs border border-teal-200 flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
             >
-              <Download className="w-4 h-4 text-emerald-700" />
+              <Download className="w-3.5 h-3.5 text-[#0D9488]" />
               <span>Ekspor Excel (.xlsx)</span>
             </button>
 
-            {/* Tombol Cetak Laporan Bulanan (Baru) */}
             <button
               type="button"
               onClick={() => setIsMonthlyPrintModalOpen(true)}
-              className="bg-amber-600 hover:bg-amber-700 text-white font-display font-black px-4 py-2.5 rounded-2xl text-xs flex items-center gap-1.5 transition cursor-pointer shadow-md shadow-amber-600/20"
+              className="bg-[#D97706] hover:bg-amber-700 text-white font-display font-bold px-3.5 py-2 rounded-xl text-xs flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
               title="Buka dialog dan cetak rekapitulasi laporan per bulan 7 kebiasaan siswa"
             >
-              <Calendar className="w-4 h-4 text-amber-200" />
+              <Calendar className="w-3.5 h-3.5" />
               <span>Cetak Per Bulan</span>
             </button>
 
             <button
               type="button"
               onClick={() => window.print()}
-              className="bg-slate-900 hover:bg-slate-800 text-white font-display font-black px-4 py-2.5 rounded-2xl text-xs flex items-center gap-1.5 transition cursor-pointer shadow-xs"
+              className="bg-slate-900 hover:bg-slate-800 text-white font-display font-bold px-3.5 py-2 rounded-xl text-xs flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
             >
-              <Printer className="w-4 h-4" />
+              <Printer className="w-3.5 h-3.5" />
               <span>Cetak Rekap Live</span>
             </button>
 
-            {/* Tombol Kosongkan Data (hanya untuk guru/admin non-read-only) */}
+            {/* Pemisah visual & tombol outline merah lembut terpisah untuk Kosongkan Data */}
             {!isReadOnly && (
-              <button
-                type="button"
-                disabled={termReports.length === 0 || isClearing}
-                onClick={() => setIsClearAllModalOpen(true)}
-                className="bg-rose-50 hover:bg-rose-100 text-rose-700 font-display font-black px-4 py-2.5 rounded-2xl text-xs border border-rose-200 flex items-center gap-1.5 transition cursor-pointer shadow-2xs disabled:opacity-40 disabled:cursor-not-allowed"
-                title="Kosongkan data laporan 7 kebiasaan pada semester aktif di Firestore"
-              >
-                <Trash2 className="w-4 h-4 text-rose-600" />
-                <span>Kosongkan Data</span>
-              </button>
+              <>
+                <span className="hidden sm:inline-block w-px h-6 bg-slate-200 mx-0.5" aria-hidden="true" />
+                <button
+                  type="button"
+                  disabled={termReports.length === 0 || isClearing}
+                  onClick={() => setIsClearAllModalOpen(true)}
+                  className="bg-white hover:bg-rose-50 text-rose-600 font-display font-bold px-3.5 py-2 rounded-xl text-xs border border-rose-300 flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed"
+                  title="Kosongkan data laporan 7 kebiasaan pada bulan/semester aktif di Firestore"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Kosongkan Data</span>
+                </button>
+              </>
             )}
           </div>
         </div>
 
-        {/* Aggregate Stats Cards */}
+        {/* Kontrol Utama Atas: Dropdown Pilih Bulan & Filter Kelas/Rombel */}
+        <div className="no-print flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="flex items-center gap-2 text-xs font-bold text-slate-700">
+              <Calendar className="w-4 h-4 text-[#2563EB] shrink-0" />
+              <span className="whitespace-nowrap">Pilih Bulan</span>
+              <select
+                value={selectedMonth}
+                onChange={(e) => {
+                  const nextMonth = e.target.value;
+                  setSelectedMonth(nextMonth);
+                  setPrintYear(nextMonth.slice(0, 4));
+                  setPrintMonth(nextMonth.slice(5, 7));
+                  if (selectedDateFilter && !selectedDateFilter.startsWith(nextMonth)) {
+                    setSelectedDateFilter('');
+                  }
+                }}
+                className="px-3 py-2 rounded-xl border border-slate-300 bg-white font-bold text-xs text-slate-900 outline-none cursor-pointer focus:border-[#2563EB] transition"
+              >
+                <optgroup label={`Semester 1 (${activeYear.split('/')[0] || '2026'})`}>
+                  {monthOptions.s1Months.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </optgroup>
+                <optgroup label={`Semester 2 (${activeYear.split('/')[1] || '2027'})`}>
+                  {monthOptions.s2Months.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </optgroup>
+              </select>
+            </label>
+
+            <label className="flex items-center gap-2 text-xs font-bold text-slate-700">
+              <Filter className="w-4 h-4 text-[#0D9488] shrink-0" />
+              <span className="whitespace-nowrap">Kelas / Rombel</span>
+              <select
+                value={isWali ? (activeUser?.studentData?.kelas || selectedClassFilter) : selectedClassFilter}
+                disabled={isWali}
+                onChange={(e) => {
+                  if (!isWali) setSelectedClassFilter(e.target.value);
+                }}
+                className="px-3 py-2 rounded-xl border border-slate-300 bg-white font-bold text-xs text-slate-900 outline-none cursor-pointer focus:border-[#0D9488] transition disabled:bg-slate-100 disabled:cursor-not-allowed"
+              >
+                <option value="Semua Kelas">Semua Kelas (1A - 6B)</option>
+                {CLASSES_LIST.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          <div className="flex items-center gap-2 text-[11px] font-semibold text-slate-500">
+            <span className="tabular-nums">
+              Menampilkan <strong className="text-slate-800">{monthScopedReports.length}</strong> laporan untuk{' '}
+              <strong className="text-slate-800">{selectedMonthLabel}</strong>
+            </span>
+          </div>
+        </div>
+
+        {/* Banner Info Pratinjau bila Firestore bulan ini masih kosong */}
         {!loading && termReports.length === 0 && (
           <div className="no-print p-3.5 rounded-2xl bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="flex items-center gap-2 text-amber-900">
-              <Sparkles className="w-4 h-4 text-amber-600 shrink-0" />
+              <Sparkles className="w-4 h-4 text-[#D97706] shrink-0" />
               <span>
                 {isMockFallbackActive
-                  ? 'Mode Pratinjau Data Sampel aktif (Firestore belum memiliki laporan pada semester ini; tampilan grafik & peringkat siap diuji tanpa menulis ke database).'
-                  : 'Belum ada laporan 7 kebiasaan di Firestore pada semester aktif.'}
+                  ? 'Mode Pratinjau Data Sampel aktif (belum ada laporan Firestore pada bulan ini; grafik menampilkan sampel lokal tanpa menulis ke database).'
+                  : `Belum ada laporan 7 kebiasaan di Firestore pada ${selectedMonthLabel}. KPI menampilkan 0 dan grafik menampilkan empty state.`}
               </span>
             </div>
             <button
               type="button"
               onClick={() => setUseMockPreviewFallback((prev) => !prev)}
-              className="px-3 py-1 rounded-xl bg-white hover:bg-amber-100 border border-amber-300 text-amber-900 font-bold text-[11px] cursor-pointer transition"
+              className="px-3 py-1.5 rounded-xl bg-white hover:bg-amber-100 border border-amber-300 text-amber-900 font-bold text-[11px] cursor-pointer transition whitespace-nowrap"
             >
               {isMockFallbackActive ? 'Sembunyikan Pratinjau Sampel' : 'Aktifkan Pratinjau Sampel'}
             </button>
           </div>
         )}
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-          <div className="p-4 rounded-2xl bg-gradient-to-br from-amber-50 to-amber-100/60 border border-amber-200 shadow-2xs">
-            <span className="text-amber-800 font-bold block text-[11px]">Total Laporan ({activeSemester})</span>
-            <div className="flex items-baseline gap-2 mt-1">
-              <span className="text-2xl font-display font-black text-amber-950">{effectiveTermReports.length}</span>
-              <span className="text-amber-700 text-[10px] font-semibold">laporan</span>
+        {/* 4 KPI Cards Modern (Berbasis Bulan Terpilih) */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {/* KPI 1 */}
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5 print-avoid-break">
+            <div className="flex items-start justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-500">
+                Total Laporan ({selectedMonthLabel})
+              </span>
+              <span className="w-9 h-9 rounded-xl bg-blue-50 text-[#2563EB] flex items-center justify-center shrink-0">
+                <FileText className="w-4 h-4" />
+              </span>
+            </div>
+            <div className="flex items-baseline gap-2 mt-3">
+              <span className="text-3xl font-display font-black text-slate-900 tabular-nums leading-none">
+                {monthScopedReports.length}
+              </span>
+              <span className="text-xs font-medium text-slate-500">laporan</span>
             </div>
           </div>
 
-          <div className="p-4 rounded-2xl bg-gradient-to-br from-sky-50 to-sky-100/60 border border-sky-200 shadow-2xs">
-            <span className="text-sky-800 font-bold block text-[11px]">Laporan Hari Ini ({todayStr})</span>
-            <div className="flex items-baseline gap-2 mt-1">
-              <span className="text-2xl font-display font-black text-sky-950">{todayReportsCount}</span>
-              <span className="text-sky-700 text-[10px] font-semibold">siswa</span>
+          {/* KPI 2 */}
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5 print-avoid-break">
+            <div className="flex items-start justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-500">
+                Laporan Hari Ini
+              </span>
+              <span className="w-9 h-9 rounded-xl bg-teal-50 text-[#0D9488] flex items-center justify-center shrink-0">
+                <Clock className="w-4 h-4" />
+              </span>
+            </div>
+            <div className="flex items-baseline gap-2 mt-3">
+              <span className="text-3xl font-display font-black text-slate-900 tabular-nums leading-none">
+                {todayReportsCount}
+              </span>
+              <span className="text-xs font-medium text-slate-500">
+                siswa · {todayStr}
+              </span>
             </div>
           </div>
 
-          <div className="p-4 rounded-2xl bg-gradient-to-br from-emerald-50 to-emerald-100/60 border border-emerald-200 shadow-2xs">
-            <span className="text-emerald-800 font-bold block text-[11px]">Rata-rata Kepatuhan</span>
-            <div className="flex items-baseline gap-2 mt-1">
-              <span className="text-2xl font-display font-black text-emerald-950">{avgScore}</span>
-              <span className="text-emerald-700 text-[10px] font-semibold">/ 7 kebiasaan</span>
+          {/* KPI 3 */}
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5 print-avoid-break">
+            <div className="flex items-start justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-500">
+                Rata-rata Kepatuhan ({selectedMonthLabel})
+              </span>
+              <span className="w-9 h-9 rounded-xl bg-amber-50 text-[#D97706] flex items-center justify-center shrink-0">
+                <BarChart3 className="w-4 h-4" />
+              </span>
+            </div>
+            <div className="flex items-baseline gap-2 mt-3">
+              <span className="text-3xl font-display font-black text-slate-900 tabular-nums leading-none">
+                {avgScore}
+              </span>
+              <span className="text-xs font-medium text-slate-500">/ 7 kebiasaan</span>
             </div>
           </div>
 
-          <div className="p-4 rounded-2xl bg-gradient-to-br from-purple-50 to-purple-100/60 border border-purple-200 shadow-2xs">
-            <span className="text-purple-800 font-bold block text-[11px]">Skor Sempurna (7/7)</span>
-            <div className="flex items-baseline gap-2 mt-1">
-              <span className="text-2xl font-display font-black text-purple-950">{perfectScoreCount}</span>
-              <span className="text-purple-700 text-[10px] font-semibold">siswa teladan</span>
+          {/* KPI 4 */}
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5 print-avoid-break">
+            <div className="flex items-start justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-500">
+                Skor Sempurna (7/7) Bulan Ini
+              </span>
+              <span className="w-9 h-9 rounded-xl bg-violet-50 text-[#7C3AED] flex items-center justify-center shrink-0">
+                <Award className="w-4 h-4" />
+              </span>
+            </div>
+            <div className="flex items-baseline gap-2 mt-3">
+              <span className="text-3xl font-display font-black text-slate-900 tabular-nums leading-none">
+                {perfectScoreCount}
+              </span>
+              <span className="text-xs font-medium text-slate-500">siswa teladan</span>
             </div>
           </div>
         </div>
