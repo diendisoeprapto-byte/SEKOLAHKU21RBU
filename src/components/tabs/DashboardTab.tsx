@@ -27,7 +27,11 @@ import { getStorageStats, syncAllLocalToCloud } from '../../utils/cloudSync';
 import { parseLocalDate } from '../../utils/dateUtils';
 import { isDateInSemester } from '../../utils/semesterUtils';
 import { resolveWaliKelas } from '../../utils/teacherSync';
-import { isFirestoreQuotaPaused } from '../../utils/firebase';
+import {
+  clearFirestoreQuotaPause,
+  getFirestoreQuotaPauseInfo,
+  testConnection,
+} from '../../utils/firebase';
 import {
   FIRESTORE_DAILY_READ_LIMIT,
   FIRESTORE_DAILY_WRITE_LIMIT,
@@ -79,7 +83,8 @@ export const DashboardTab: React.FC<Props> = ({
   const [isSyncing, setIsSyncing] = useState(false);
   const [storageStats, setStorageStats] = useState(() => getStorageStats());
   const [quotaUsage, setQuotaUsage] = useState(() => getFirestoreDailyUsage());
-  const [quotaPaused, setQuotaPaused] = useState(() => isFirestoreQuotaPaused());
+  const [quotaPauseInfo, setQuotaPauseInfo] = useState(() => getFirestoreQuotaPauseInfo());
+  const quotaPaused = quotaPauseInfo.paused;
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -91,10 +96,10 @@ export const DashboardTab: React.FC<Props> = ({
   useEffect(() => {
     const unsubscribe = subscribeToFirestoreUsage((nextUsage) => {
       setQuotaUsage(nextUsage);
-      setQuotaPaused(isFirestoreQuotaPaused());
+      setQuotaPauseInfo(getFirestoreQuotaPauseInfo());
     });
     const pauseTimer = window.setInterval(() => {
-      setQuotaPaused(isFirestoreQuotaPaused());
+      setQuotaPauseInfo(getFirestoreQuotaPauseInfo());
     }, 5000);
     return () => {
       unsubscribe();
@@ -104,9 +109,9 @@ export const DashboardTab: React.FC<Props> = ({
 
   const readPct = Math.min(100, (quotaUsage.reads / FIRESTORE_DAILY_READ_LIMIT) * 100);
   const writePct = Math.min(100, (quotaUsage.writes / FIRESTORE_DAILY_WRITE_LIMIT) * 100);
-  const readLevel = getQuotaLevel(quotaUsage.reads, FIRESTORE_DAILY_READ_LIMIT, quotaPaused);
-  const writeLevel = getQuotaLevel(quotaUsage.writes, FIRESTORE_DAILY_WRITE_LIMIT, quotaPaused);
-  const overallQuotaLevel = getWorstQuotaLevel(readLevel, writeLevel);
+  const readLevel = getQuotaLevel(quotaUsage.reads, FIRESTORE_DAILY_READ_LIMIT, false);
+  const writeLevel = getQuotaLevel(quotaUsage.writes, FIRESTORE_DAILY_WRITE_LIMIT, false);
+  const overallQuotaLevel = quotaPaused ? 'paused' : getWorstQuotaLevel(readLevel, writeLevel);
 
   const QUOTA_STYLES: Record<
     FirestoreQuotaLevel,
@@ -130,19 +135,19 @@ export const DashboardTab: React.FC<Props> = ({
     },
     critical: {
       label: 'Kritis',
-      badge: 'bg-rose-100 text-rose-800',
-      bar: 'bg-rose-600',
-      text: 'text-rose-700',
-      dot: 'bg-rose-600',
-      border: 'border-rose-200/80',
+      badge: 'bg-red-100 text-red-700',
+      bar: 'bg-red-600',
+      text: 'text-red-700',
+      dot: 'bg-red-600',
+      border: 'border-red-200/80',
     },
     paused: {
       label: 'Terjeda',
-      badge: 'bg-rose-100 text-rose-800',
-      bar: 'bg-rose-600',
-      text: 'text-rose-700',
-      dot: 'bg-rose-600',
-      border: 'border-rose-300',
+      badge: 'bg-red-100 text-red-700',
+      bar: 'bg-red-600',
+      text: 'text-red-700',
+      dot: 'bg-red-600',
+      border: 'border-red-300',
     },
   };
 
@@ -152,9 +157,29 @@ export const DashboardTab: React.FC<Props> = ({
 
   const handleResetQuotaCounter = () => {
     setQuotaUsage(resetFirestoreDailyUsage());
-    setQuotaPaused(isFirestoreQuotaPaused());
+    setQuotaPauseInfo(getFirestoreQuotaPauseInfo());
     if (showToast) {
       showToast('Penghitung estimasi kuota harian pada perangkat ini telah direset.', 'success');
+    }
+  };
+
+  const handleResumeFirestore = async () => {
+    clearFirestoreQuotaPause();
+    setQuotaPauseInfo(getFirestoreQuotaPauseInfo());
+    const ok = await testConnection();
+    setQuotaPauseInfo(getFirestoreQuotaPauseInfo());
+    if (showToast) {
+      if (ok) {
+        showToast('Berhasil terhubung kembali ke Firestore! Status kembali Online.', 'success');
+      } else {
+        const latest = getFirestoreQuotaPauseInfo();
+        showToast(
+          latest.paused
+            ? `Server Firestore masih menolak / kuota tercapai (dijeda ~${latest.remainingMinutes} menit). Data tetap aman di perangkat.`
+            : 'Belum dapat menjangkau server Firestore. Periksa koneksi internet Anda.',
+          'error'
+        );
+      }
     }
   };
 
@@ -690,22 +715,33 @@ export const DashboardTab: React.FC<Props> = ({
                   <span className="w-2 h-2 rounded-full bg-amber-500" /> 60–84% Waspada
                 </span>
                 <span className="inline-flex items-center gap-1">
-                  <span className="w-2 h-2 rounded-full bg-rose-600" /> ≥85% Kritis
+                  <span className="w-2 h-2 rounded-full bg-red-600" /> ≥85% Kritis
                 </span>
               </div>
-              <div className="text-[10.5px] text-slate-500 flex items-center justify-between gap-2">
+              <div className="text-[10.5px] text-slate-500 flex items-start justify-between gap-2">
                 <span className="leading-snug">
                   {quotaPaused
-                    ? 'Kuota habis / dijeda sementara oleh proteksi otomatis.'
+                    ? `Dijeda sementara (~${quotaPauseInfo.remainingMinutes} menit tersisa) karena server Firestore menolak/sibuk — bukan dari meter lokal.`
                     : 'Estimasi lokal perangkat ini (reset 00:00 Pasifik).'}
                 </span>
-                <button
-                  type="button"
-                  onClick={handleResetQuotaCounter}
-                  className="shrink-0 text-[10px] font-bold text-slate-600 hover:text-slate-900 underline underline-offset-2 cursor-pointer"
-                >
-                  Reset
-                </button>
+                <div className="shrink-0 flex items-center gap-2">
+                  {quotaPaused && (
+                    <button
+                      type="button"
+                      onClick={handleResumeFirestore}
+                      className="text-[10px] font-bold text-red-700 hover:text-red-900 underline underline-offset-2 cursor-pointer"
+                    >
+                      Sambung Lagi
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleResetQuotaCounter}
+                    className="text-[10px] font-bold text-slate-600 hover:text-slate-900 underline underline-offset-2 cursor-pointer"
+                  >
+                    Reset
+                  </button>
+                </div>
               </div>
               <div className="text-[11px] text-slate-500 flex items-center justify-between pt-0.5">
                 <span>Database ID:</span>

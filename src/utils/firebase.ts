@@ -349,7 +349,7 @@ export function formatFirestoreErrorSummary(error: unknown): string {
 }
 
 const FIRESTORE_QUOTA_PAUSE_KEY = 'serbu21_firestore_quota_paused_until';
-const TRANSIENT_QUOTA_COOLDOWN_MS = 45 * 60 * 1000; // 45 menit untuk pembatasan sementara
+const TRANSIENT_QUOTA_COOLDOWN_MS = 5 * 60 * 1000; // 5 menit untuk pembatasan laju sementara (bukan habis kuota harian)
 const DAILY_QUOTA_MIN_COOLDOWN_MS = 2 * 60 * 60 * 1000; // Minimal 2 jam jika reset tengah malam Pasifik tak terbaca
 const MAX_QUOTA_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 let inMemoryQuotaPausedUntil = 0;
@@ -381,9 +381,10 @@ function isDailyWriteQuotaError(error: unknown): boolean {
   const msg = formatFirestoreErrorSummary(error).toLowerCase();
   return (
     msg.includes('free daily write units') ||
-    msg.includes('per day') ||
-    msg.includes('daily') ||
-    msg === 'resource-exhausted'
+    msg.includes('free daily read units') ||
+    msg.includes('free daily') ||
+    msg.includes('quota exceeded for quota metric') ||
+    msg.includes('per day')
   );
 }
 
@@ -525,9 +526,25 @@ export function isFirestoreQuotaPaused(): boolean {
   return false;
 }
 
+export function getFirestoreQuotaPauseInfo(): {
+  paused: boolean;
+  remainingMinutes: number;
+  pausedUntil: number;
+} {
+  const paused = isFirestoreQuotaPaused();
+  if (!paused) return { paused: false, remainingMinutes: 0, pausedUntil: 0 };
+  const remainingMs = Math.max(0, inMemoryQuotaPausedUntil - Date.now());
+  return {
+    paused: true,
+    remainingMinutes: Math.max(1, Math.ceil(remainingMs / 60_000)),
+    pausedUntil: inMemoryQuotaPausedUntil,
+  };
+}
+
 export function markFirestoreQuotaPaused(error?: unknown): void {
   const now = Date.now();
-  const cooldownMs = isDailyWriteQuotaError(error)
+  const isDaily = isDailyWriteQuotaError(error);
+  const cooldownMs = isDaily
     ? getMsUntilNextPacificMidnight(now)
     : TRANSIENT_QUOTA_COOLDOWN_MS;
   const nextReset = now + cooldownMs;
@@ -548,7 +565,9 @@ export function markFirestoreQuotaPaused(error?: unknown): void {
     lastQuotaWarnLoggedAt = now;
     const waitMinutes = Math.max(1, Math.round((until - now) / 60_000));
     console.warn(
-      `[Firestore Quota] Kuota tulis harian Firestore (Free daily write units) tercapai. Circuit breaker menjeda koneksi tulis selama ~${waitMinutes} menit (hingga reset harian Pasifik); perubahan lokal tersimpan aman di antrean lokal.`,
+      isDaily
+        ? `[Firestore Quota] Kuota harian Firestore tercapai. Koneksi dijeda ~${waitMinutes} menit hingga reset Pasifik; perubahan lokal tersimpan aman di antrean lokal.`
+        : `[Firestore Quota] Pembatasan sementara / koneksi sibuk terdeteksi. Koneksi dijeda ~${waitMinutes} menit lalu otomatis mencoba tersambung kembali.`,
       error ? formatFirestoreErrorSummary(error) : ''
     );
   }
@@ -589,7 +608,7 @@ function installFirestoreSdkQuotaObserver(): void {
   if ((globalThis as any)[markerKey]) return;
   (globalThis as any)[markerKey] = true;
 
-  const inspectSdkLog = (args: unknown[]): 'quota' | 'offline' | null => {
+  const inspectSdkLog = (args: unknown[]): { kind: 'quota' | 'offline'; text: string } | null => {
     const joined = args
       .map((arg) => {
         if (typeof arg === 'string') return arg;
@@ -602,33 +621,33 @@ function installFirestoreSdkQuotaObserver(): void {
       })
       .join(' ');
 
+    // Jangan anggap 'Using maximum backoff delay' sendirian sebagai habis kuota harian (bisa hanya gangguan jaringan sesaat)
     const isFirestoreSdkQuotaLog =
       joined.includes('@firebase/firestore') &&
       (joined.includes('resource-exhausted') ||
         joined.includes('Quota limit exceeded') ||
         joined.includes('Free daily write units') ||
-        joined.includes('Free daily read units') ||
-        joined.includes('Using maximum backoff delay'));
+        joined.includes('Free daily read units'));
 
-    if (isFirestoreSdkQuotaLog) return 'quota';
+    if (isFirestoreSdkQuotaLog) return { kind: 'quota', text: joined };
 
     const isOfflineLog =
       joined.includes('Failed to get document because the client is offline') ||
       (joined.includes('@firebase/firestore') && joined.includes('client is offline'));
 
-    if (isOfflineLog) return 'offline';
+    if (isOfflineLog) return { kind: 'offline', text: joined };
     return null;
   };
 
   const origConsoleError = console.error.bind(console);
   console.error = (...args: unknown[]) => {
     try {
-      const kind = inspectSdkLog(args);
-      if (kind === 'quota') {
-        markFirestoreQuotaPaused('resource-exhausted');
+      const hit = inspectSdkLog(args);
+      if (hit?.kind === 'quota') {
+        markFirestoreQuotaPaused(hit.text);
         return;
       }
-      if (kind === 'offline') {
+      if (hit?.kind === 'offline') {
         notifyCloudSyncState('offline');
         return;
       }
@@ -641,9 +660,9 @@ function installFirestoreSdkQuotaObserver(): void {
   const origConsoleWarn = console.warn.bind(console);
   console.warn = (...args: unknown[]) => {
     try {
-      const kind = inspectSdkLog(args);
-      if (kind === 'quota') {
-        markFirestoreQuotaPaused('resource-exhausted');
+      const hit = inspectSdkLog(args);
+      if (hit?.kind === 'quota') {
+        markFirestoreQuotaPaused(hit.text);
         return;
       }
     } catch {
