@@ -24,6 +24,7 @@ import {
   tenantDoc,
   resolveTenantNpsn,
 } from './firebase';
+import { recordFirestoreReads } from './firestoreQuotaTracker';
 import { AttendanceRecordItem, saveStoredAttendance, safeSetLocalStorage } from './storage';
 import { KaldikDay } from '../types';
 import {
@@ -802,6 +803,9 @@ export function subscribeToAttendanceCollection(
       bundleRef,
       (snap) => {
         const fromCache = Boolean(snap.metadata?.fromCache);
+        if (!fromCache && snap.exists()) {
+          recordFirestoreReads(1);
+        }
         const data = snap.exists() ? (snap.data() as Record<string, any>) : null;
         if (data && data.scanByDate && typeof data.scanByDate === 'object') {
           hasLegacyScanBucket = true;
@@ -860,19 +864,32 @@ export function subscribeToAttendanceCollection(
       }
     );
 
+    const dailyBucketsByDate: Record<string, Record<string, AttendanceRecordItem>> = {};
     const unsubDaily = onSnapshot(
       dailyQuery,
       (snap) => {
         const fromCache = Boolean(snap.metadata?.fromCache);
-        const nextDaily: Record<string, AttendanceRecordItem> = {};
-        snap.forEach((docSnap) => {
-          const d = docSnap.data() as Record<string, any>;
-          const dk = String(d?.dateKey || docSnap.id.replace(ATTENDANCE_DAY_PREFIX, '')).trim();
-          if (dk && d?.students && typeof d.students === 'object') {
-            Object.assign(nextDaily, extractAttendanceMapFromStudentsBucket(dk, d.students));
-          }
-        });
-        dailyMap = nextDaily;
+        const changes = snap.docChanges();
+        if (!fromCache && changes.length > 0) {
+          recordFirestoreReads(changes.length);
+        }
+        if (changes.length > 0) {
+          changes.forEach((change) => {
+            const d = change.doc.data() as Record<string, any>;
+            const dk = String(d?.dateKey || change.doc.id.replace(ATTENDANCE_DAY_PREFIX, '')).trim();
+            if (!dk) return;
+            if (change.type === 'removed') {
+              delete dailyBucketsByDate[dk];
+            } else if (d?.students && typeof d.students === 'object') {
+              dailyBucketsByDate[dk] = extractAttendanceMapFromStudentsBucket(dk, d.students);
+            }
+          });
+          const nextDaily: Record<string, AttendanceRecordItem> = {};
+          Object.values(dailyBucketsByDate).forEach((bucket) => {
+            Object.assign(nextDaily, bucket);
+          });
+          dailyMap = nextDaily;
+        }
         if (!snap.empty) {
           hasDailyDocs = true;
         }
@@ -924,11 +941,13 @@ export async function fetchKaldikFromFirestore(): Promise<KaldikDay[] | null> {
   try {
     const docRef = tenantDoc(KALDIK_DOC_COLLECTION, KALDIK_DOC_ID);
     const snap = await getDoc(docRef);
+    if (!snap.metadata?.fromCache) recordFirestoreReads(1);
     if (snap.exists()) {
       const data = snap.data() as { days?: KaldikDay[] };
       if (Array.isArray(data.days)) return data.days;
     }
     const legacySnap = await getDoc(doc(db, KALDIK_DOC_COLLECTION, KALDIK_DOC_ID));
+    if (!legacySnap.metadata?.fromCache) recordFirestoreReads(1);
     if (legacySnap.exists()) {
       const data = legacySnap.data() as { days?: KaldikDay[] };
       if (Array.isArray(data.days)) return data.days;

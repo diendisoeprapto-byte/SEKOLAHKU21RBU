@@ -31,6 +31,7 @@ import {
 import * as XLSX from 'xlsx';
 import { collection, onSnapshot, query, where, deleteDoc, doc, writeBatch } from 'firebase/firestore';
 import { db, guardReadOnlyFirestore, isFirestoreQuotaPaused, isQuotaExhaustedError, markFirestoreQuotaPaused } from '../../utils/firebase';
+import { recordFirestoreReads, recordFirestoreWrites } from '../../utils/firestoreQuotaTracker';
 import { KebiasaanReportItem, TUJUH_KEBIASAAN_LIST, Student, SchoolProfile, Teacher, KaldikDay, ActiveUser, isReadOnlyRole } from '../../types';
 import { CLASSES_LIST } from '../../utils/storage';
 import { getLocalTodayStr } from '../../utils/dateUtils';
@@ -208,6 +209,9 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
           (snapshot) => {
             if (isCancelled) return;
             const changes = snapshot.docChanges();
+            if (!snapshot.metadata?.fromCache) {
+              recordFirestoreReads(changes.length);
+            }
             if (changes.length > 0 || snapshot.empty) {
               setReports((prev) => {
                 const byId = new Map<string, KebiasaanReportItem>();
@@ -587,6 +591,7 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
         const batch = writeBatch(db);
         chunk.forEach((id) => batch.delete(doc(db, 'laporan_kebiasaan', id)));
         await batch.commit();
+        recordFirestoreWrites(chunk.length);
       }
       setIsClearAllModalOpen(false);
       showToast(`Seluruh data laporan 7 kebiasaan ${activeSemester} (${activeYear}) bulan ${selectedMonth} berhasil dikosongkan! (${ids.length} data dihapus)`, 'success');
@@ -671,6 +676,7 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
         );
       });
       await batch.commit();
+      recordFirestoreWrites(sampleNames.length);
       showToast(`6 Data sampel Laporan 7 Kebiasaan (${targetBulan}) berhasil ditambahkan dalam 1 batch ke Firestore!`, 'success');
     } catch (err: any) {
       if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);

@@ -39,6 +39,7 @@ import {
 } from 'lucide-react';
 import { doc, setDoc, getDoc, serverTimestamp } from 'firebase/firestore';
 import { db, isFirestoreQuotaPaused, isQuotaExhaustedError, markFirestoreQuotaPaused } from '../utils/firebase';
+import { recordFirestoreReads, recordFirestoreWrites } from '../utils/firestoreQuotaTracker';
 import { sanitizeInput } from '../utils/sanitize';
 import {
   ActiveUser,
@@ -700,6 +701,9 @@ export const StudentDashboard: React.FC<Props> = ({
     let cancelled = false;
     getDoc(doc(db, 'laporan_kebiasaan', docId))
       .then((docSnap) => {
+        if (!docSnap.metadata?.fromCache) {
+          recordFirestoreReads(1);
+        }
         if (cancelled || !docSnap.exists()) return;
         const data = docSnap.data() as any;
         const fetchedItem: KebiasaanReportItem = {
@@ -982,6 +986,7 @@ export const StudentDashboard: React.FC<Props> = ({
           },
           { merge: true }
         );
+        recordFirestoreWrites(1);
         newReport.id = deterministicDocId;
       } else {
         newReport.id = `local_${deterministicDocId}`;

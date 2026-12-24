@@ -4,8 +4,10 @@ import {
   doc,
   getDocs,
   onSnapshot,
+  query,
   serverTimestamp,
   setDoc,
+  where,
   writeBatch,
 } from 'firebase/firestore';
 import { CBTExamResult, ExamResultsResetMeta } from '../types';
@@ -17,6 +19,7 @@ import {
   isQuotaExhaustedError,
   markFirestoreQuotaPaused,
 } from './firebase';
+import { recordFirestoreReads, recordFirestoreWrites } from './firestoreQuotaTracker';
 import {
   filterExamResultsByResetMeta,
   getStoredCBTResults,
@@ -196,6 +199,7 @@ export async function saveCbtResultToFirestore(result: CBTExamResult): Promise<b
       }).filter(([, v]) => v !== undefined)
     );
     await setDoc(doc(db, CBT_RESULTS_COLLECTION, docId), firestorePayload, { merge: true });
+    recordFirestoreWrites(1);
   });
 
   if (ok) {
@@ -247,6 +251,7 @@ export async function savePeriodicCbtDraftToFirestore(params: {
       }).filter(([, v]) => v !== undefined)
     );
     await setDoc(doc(db, CBT_RESULTS_COLLECTION, docId), payload, { merge: true });
+    recordFirestoreWrites(1);
   } catch (err) {
     if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
     // Checkpoint bersifat best-effort agar tidak mengganggu pengerjaan siswa
@@ -309,6 +314,7 @@ export async function deleteSingleCbtResultFromFirestore(params: {
         keysToTry.map(async (docId) => {
           removePendingCbtResult(docId);
           await deleteDoc(doc(db, CBT_RESULTS_COLLECTION, docId));
+          recordFirestoreWrites(1);
         })
       ),
       4500,
@@ -364,10 +370,15 @@ export async function clearCbtResultsInFirestore(options?: {
               batch.delete(doc(db, CBT_RESULTS_COLLECTION, id));
             });
             return withCbtTimeout(
-              batch.commit().catch((err) => {
-                if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
-                return undefined;
-              }),
+              batch
+                .commit()
+                .then(() => {
+                  recordFirestoreWrites(chunk.length);
+                })
+                .catch((err) => {
+                  if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
+                  return undefined;
+                }),
               4500,
               undefined
             );
@@ -426,13 +437,33 @@ export function mergeCbtResultsLists(
 
 export function subscribeToCbtResultsCollection(
   onUpdate: (results: CBTExamResult[]) => void,
-  onError?: (err: any) => void
+  onError?: (err: any) => void,
+  studentIds?: string | string[]
 ): () => void {
   try {
     const colRef = collection(db, CBT_RESULTS_COLLECTION);
+    const cleanStudentIds = Array.from(
+      new Set(
+        (Array.isArray(studentIds) ? studentIds : studentIds ? [studentIds] : [])
+          .map((id) => String(id || '').trim())
+          .filter(Boolean)
+      )
+    ).slice(0, 10);
+
+    // Batasi listener real-time ke dokumen siswa itu sendiri bila akun siswa/wali murid
+    const targetQuery =
+      cleanStudentIds.length === 1
+        ? query(colRef, where('studentId', '==', cleanStudentIds[0]))
+        : cleanStudentIds.length > 1
+        ? query(colRef, where('studentId', 'in', cleanStudentIds))
+        : colRef;
+
     return onSnapshot(
-      colRef,
+      targetQuery,
       (snapshot) => {
+        if (!snapshot.metadata?.fromCache) {
+          recordFirestoreReads(snapshot.docChanges().length);
+        }
         const list: CBTExamResult[] = [];
         snapshot.forEach((docSnap) => {
           const raw = docSnap.data() as any;

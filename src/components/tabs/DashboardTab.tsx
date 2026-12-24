@@ -27,6 +27,17 @@ import { getStorageStats, syncAllLocalToCloud } from '../../utils/cloudSync';
 import { parseLocalDate } from '../../utils/dateUtils';
 import { isDateInSemester } from '../../utils/semesterUtils';
 import { resolveWaliKelas } from '../../utils/teacherSync';
+import { isFirestoreQuotaPaused } from '../../utils/firebase';
+import {
+  FIRESTORE_DAILY_READ_LIMIT,
+  FIRESTORE_DAILY_WRITE_LIMIT,
+  FirestoreQuotaLevel,
+  getFirestoreDailyUsage,
+  getQuotaLevel,
+  getWorstQuotaLevel,
+  resetFirestoreDailyUsage,
+  subscribeToFirestoreUsage,
+} from '../../utils/firestoreQuotaTracker';
 
 interface Props {
   profile: SchoolProfile;
@@ -67,6 +78,8 @@ export const DashboardTab: React.FC<Props> = ({
 }) => {
   const [isSyncing, setIsSyncing] = useState(false);
   const [storageStats, setStorageStats] = useState(() => getStorageStats());
+  const [quotaUsage, setQuotaUsage] = useState(() => getFirestoreDailyUsage());
+  const [quotaPaused, setQuotaPaused] = useState(() => isFirestoreQuotaPaused());
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -74,6 +87,76 @@ export const DashboardTab: React.FC<Props> = ({
     }, 250);
     return () => window.clearTimeout(timer);
   }, [students, teachers, attendanceRecords]);
+
+  useEffect(() => {
+    const unsubscribe = subscribeToFirestoreUsage((nextUsage) => {
+      setQuotaUsage(nextUsage);
+      setQuotaPaused(isFirestoreQuotaPaused());
+    });
+    const pauseTimer = window.setInterval(() => {
+      setQuotaPaused(isFirestoreQuotaPaused());
+    }, 5000);
+    return () => {
+      unsubscribe();
+      window.clearInterval(pauseTimer);
+    };
+  }, []);
+
+  const readPct = Math.min(100, (quotaUsage.reads / FIRESTORE_DAILY_READ_LIMIT) * 100);
+  const writePct = Math.min(100, (quotaUsage.writes / FIRESTORE_DAILY_WRITE_LIMIT) * 100);
+  const readLevel = getQuotaLevel(quotaUsage.reads, FIRESTORE_DAILY_READ_LIMIT, quotaPaused);
+  const writeLevel = getQuotaLevel(quotaUsage.writes, FIRESTORE_DAILY_WRITE_LIMIT, quotaPaused);
+  const overallQuotaLevel = getWorstQuotaLevel(readLevel, writeLevel);
+
+  const QUOTA_STYLES: Record<
+    FirestoreQuotaLevel,
+    { label: string; badge: string; bar: string; text: string; dot: string; border: string }
+  > = {
+    safe: {
+      label: 'Aman',
+      badge: 'bg-emerald-100 text-emerald-800',
+      bar: 'bg-emerald-500',
+      text: 'text-emerald-700',
+      dot: 'bg-emerald-500',
+      border: 'border-emerald-200/80',
+    },
+    warning: {
+      label: 'Waspada',
+      badge: 'bg-amber-100 text-amber-800',
+      bar: 'bg-amber-500',
+      text: 'text-amber-700',
+      dot: 'bg-amber-500',
+      border: 'border-amber-200/80',
+    },
+    critical: {
+      label: 'Kritis',
+      badge: 'bg-rose-100 text-rose-800',
+      bar: 'bg-rose-600',
+      text: 'text-rose-700',
+      dot: 'bg-rose-600',
+      border: 'border-rose-200/80',
+    },
+    paused: {
+      label: 'Terjeda',
+      badge: 'bg-rose-100 text-rose-800',
+      bar: 'bg-rose-600',
+      text: 'text-rose-700',
+      dot: 'bg-rose-600',
+      border: 'border-rose-300',
+    },
+  };
+
+  const overallStyle = QUOTA_STYLES[overallQuotaLevel];
+  const readStyle = QUOTA_STYLES[readLevel];
+  const writeStyle = QUOTA_STYLES[writeLevel];
+
+  const handleResetQuotaCounter = () => {
+    setQuotaUsage(resetFirestoreDailyUsage());
+    setQuotaPaused(isFirestoreQuotaPaused());
+    if (showToast) {
+      showToast('Penghitung estimasi kuota harian pada perangkat ini telah direset.', 'success');
+    }
+  };
 
   // 1. Total Siswa & Rombel (Single pass memoized metrics)
   const totalSiswaAll = students.length;
@@ -535,33 +618,101 @@ export const DashboardTab: React.FC<Props> = ({
             </p>
           </div>
 
-          {/* Status 2: Kuota Operasi Harian & Latensi */}
+          {/* Status 2: Kuota Operasi Harian & Indikator Warna */}
           <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-extrabold text-slate-700 flex items-center gap-1.5">
-                <Server className="w-4 h-4 text-sky-600" /> Kuota Operasi Firebase
+                <Server className={`w-4 h-4 ${overallStyle.text}`} /> Kuota Operasi Firebase
               </span>
-              <span className="text-[10px] font-black uppercase bg-sky-100 text-sky-800 px-2 py-0.5 rounded-md">
-                Harian
+              <span
+                className={`inline-flex items-center gap-1 text-[10px] font-black uppercase px-2 py-0.5 rounded-md ${overallStyle.badge}`}
+                title="Status estimasi pemakaian harian dibanding batas gratis Firebase Spark"
+              >
+                <span className={`w-1.5 h-1.5 rounded-full ${overallStyle.dot} ${overallQuotaLevel !== 'safe' ? 'animate-pulse' : ''}`} />
+                {overallStyle.label}
               </span>
             </div>
 
             <div className="space-y-2">
-              <div className="flex justify-between items-center text-xs p-2 rounded-xl bg-white border border-slate-200">
-                <span className="text-slate-600">Batas Baca (Reads):</span>
-                <strong className="text-slate-800 font-mono">50.000 / Hari</strong>
+              {/* Baris Baca (Reads) */}
+              <div className={`p-2.5 rounded-xl bg-white border ${readStyle.border} space-y-1.5`}>
+                <div className="flex justify-between items-center text-[11px] gap-2">
+                  <span className="text-slate-600 font-semibold flex items-center gap-1.5">
+                    <span className={`w-2 h-2 rounded-full ${readStyle.dot}`} />
+                    Baca (Reads)
+                  </span>
+                  <strong className={`font-mono tabular-nums ${readStyle.text}`}>
+                    {readPct < 10 ? readPct.toFixed(1) : Math.round(readPct)}%
+                  </strong>
+                </div>
+                <div className="w-full bg-slate-100 h-2 rounded-full overflow-hidden">
+                  <div
+                    style={{ width: quotaUsage.reads > 0 ? `${Math.max(2, readPct)}%` : '0%' }}
+                    className={`${readStyle.bar} h-full rounded-full transition-all duration-300`}
+                  />
+                </div>
+                <div className="flex justify-between items-center text-[10.5px] font-mono tabular-nums text-slate-500">
+                  <strong className="text-slate-800">{quotaUsage.reads.toLocaleString('id-ID')}</strong>
+                  <span>/ {FIRESTORE_DAILY_READ_LIMIT.toLocaleString('id-ID')} hari</span>
+                </div>
               </div>
-              <div className="flex justify-between items-center text-xs p-2 rounded-xl bg-white border border-slate-200">
-                <span className="text-slate-600">Batas Tulis (Writes):</span>
-                <strong className="text-slate-800 font-mono">20.000 / Hari</strong>
+
+              {/* Baris Tulis (Writes) */}
+              <div className={`p-2.5 rounded-xl bg-white border ${writeStyle.border} space-y-1.5`}>
+                <div className="flex justify-between items-center text-[11px] gap-2">
+                  <span className="text-slate-600 font-semibold flex items-center gap-1.5">
+                    <span className={`w-2 h-2 rounded-full ${writeStyle.dot}`} />
+                    Tulis (Writes)
+                  </span>
+                  <strong className={`font-mono tabular-nums ${writeStyle.text}`}>
+                    {writePct < 10 ? writePct.toFixed(1) : Math.round(writePct)}%
+                  </strong>
+                </div>
+                <div className="w-full bg-slate-100 h-2 rounded-full overflow-hidden">
+                  <div
+                    style={{ width: quotaUsage.writes > 0 ? `${Math.max(2, writePct)}%` : '0%' }}
+                    className={`${writeStyle.bar} h-full rounded-full transition-all duration-300`}
+                  />
+                </div>
+                <div className="flex justify-between items-center text-[10.5px] font-mono tabular-nums text-slate-500">
+                  <strong className="text-slate-800">{quotaUsage.writes.toLocaleString('id-ID')}</strong>
+                  <span>/ {FIRESTORE_DAILY_WRITE_LIMIT.toLocaleString('id-ID')} hari</span>
+                </div>
               </div>
             </div>
 
-            <div className="text-[11px] text-slate-500 flex items-center justify-between border-t border-slate-200/60 pt-2">
-              <span>Database ID:</span>
-              <strong className="font-mono text-slate-700 truncate max-w-[170px]" title="ai-studio-sekolahkusdnrawa-2c2c24f0-83a4-4b8f-9f8e-269a8e95de29">
-                sekolahku-sdnrawa
-              </strong>
+            <div className="space-y-1.5 border-t border-slate-200/60 pt-2">
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[10px] font-semibold text-slate-500">
+                <span className="inline-flex items-center gap-1">
+                  <span className="w-2 h-2 rounded-full bg-emerald-500" /> &lt;60% Aman
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="w-2 h-2 rounded-full bg-amber-500" /> 60–84% Waspada
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="w-2 h-2 rounded-full bg-rose-600" /> ≥85% Kritis
+                </span>
+              </div>
+              <div className="text-[10.5px] text-slate-500 flex items-center justify-between gap-2">
+                <span className="leading-snug">
+                  {quotaPaused
+                    ? 'Kuota habis / dijeda sementara oleh proteksi otomatis.'
+                    : 'Estimasi lokal perangkat ini (reset 00:00 Pasifik).'}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleResetQuotaCounter}
+                  className="shrink-0 text-[10px] font-bold text-slate-600 hover:text-slate-900 underline underline-offset-2 cursor-pointer"
+                >
+                  Reset
+                </button>
+              </div>
+              <div className="text-[11px] text-slate-500 flex items-center justify-between pt-0.5">
+                <span>Database ID:</span>
+                <strong className="font-mono text-slate-700 truncate max-w-[170px]" title="ai-studio-sekolahkusdnrawa-2c2c24f0-83a4-4b8f-9f8e-269a8e95de29">
+                  sekolahku-sdnrawa
+                </strong>
+              </div>
             </div>
           </div>
 

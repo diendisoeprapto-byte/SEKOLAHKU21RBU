@@ -151,7 +151,7 @@ import {
   LAST_SNAPSHOT_REV_KEY,
 } from './utils/cloudSync';
 import {
-  subscribeToStudentsCollection,
+  fetchStudentsFromFirestore,
   saveStudentsToFirestoreBatch,
   sortStudentsAlphabetically,
 } from './utils/studentFirestore';
@@ -166,7 +166,7 @@ import {
   deleteAttendanceRecordsFromFirestore,
   applyPendingAttendanceOverlay,
   flushPendingAttendanceToFirestore,
-  subscribeToKaldikDoc,
+  fetchKaldikFromFirestore,
   saveKaldikToFirestore,
 } from './utils/attendanceFirestore';
 import { flushPendingAssessmentsToFirestore } from './utils/assessmentFirestore';
@@ -192,7 +192,7 @@ import {
   flushPendingCbtResultsToFirestore,
 } from './utils/cbtResultFirestore';
 import {
-  subscribeToTeachersCollection,
+  fetchTeachersFromFirestore,
   subscribeToUsersCollection,
   replaceTeachersInFirestore,
   deleteTeacherPermanently,
@@ -981,84 +981,95 @@ export default function App() {
         }
       });
 
-      // Realtime listener for cross-device updates (Laptop <-> Tablet)
-      const unsubscribe = subscribeToCloudChanges((cloudData) => {
-        if (cloudData) {
-          enqueueCloudPayload(cloudData);
-        }
-      });
-
-      // Realtime listener langsung untuk koleksi 'students' + bundled/students di Firestore (Anti-Reset Write-Guard)
-      const unsubStudents = subscribeToStudentsCollection(async (firestoreStudents) => {
-        await idbHydrationPromise;
-        if (!isMounted) return;
-
-        if (firestoreStudents.length > 0) {
-          studentsCollectionLoadedRef.current = true;
-          markLargeCollectionHydratedFromCloud(STORAGE_KEYS.STUDENTS);
-          runWithoutStorageSync(() => {
-            safeSetLocalStorage('sekolahku_students_seeded', 'true');
-            saveStoredStudents(firestoreStudents);
+      // Listener real-time lintas perangkat (primary_data) hanya untuk akun staf agar hemat kuota saat ratusan siswa login
+      const bootRole = String(activeUserRef.current?.role || '').toLowerCase();
+      const isBootLearner = bootRole === 'siswa' || bootRole === 'wali_murid';
+      const unsubscribe = isBootLearner
+        ? () => {}
+        : subscribeToCloudChanges((cloudData) => {
+            if (cloudData) {
+              enqueueCloudPayload(cloudData);
+            }
           });
-          setStudents(firestoreStudents);
-        } else {
-          // Guarded Cloud-First Merge: pertahankan data lokal/IDB jika Cloud snapshot kosong (penghapusan tunggal lewat deleteStudentFromFirestore)
-          const localStudents = getStoredStudents();
-          if (localStudents.length > 0) {
+
+      // Muat data siswa 1 kali per sesi (getDocs + persistentLocalCache) untuk memangkas read listener real-time
+      void fetchStudentsFromFirestore()
+        .then(async (firestoreStudents) => {
+          await idbHydrationPromise;
+          if (!isMounted) return;
+
+          if (firestoreStudents.length > 0) {
             studentsCollectionLoadedRef.current = true;
+            markLargeCollectionHydratedFromCloud(STORAGE_KEYS.STUDENTS);
             runWithoutStorageSync(() => {
               safeSetLocalStorage('sekolahku_students_seeded', 'true');
+              saveStoredStudents(firestoreStudents);
             });
-            setStudents(sortStudentsAlphabetically(localStudents));
+            setStudents(firestoreStudents);
+          } else {
+            const localStudents = getStoredStudents();
+            if (localStudents.length > 0) {
+              studentsCollectionLoadedRef.current = true;
+              runWithoutStorageSync(() => {
+                safeSetLocalStorage('sekolahku_students_seeded', 'true');
+              });
+              setStudents(sortStudentsAlphabetically(localStudents));
+            }
           }
-        }
-      });
-
-      // Realtime listener langsung untuk koleksi 'teachers' + bundled/teachers di Firestore (Anti-Reset Write-Guard)
-      const unsubTeachers = subscribeToTeachersCollection(async (firestoreTeachers) => {
-        await idbHydrationPromise;
-        if (!isMounted) return;
-        if (isDeletingRef.current) return;
-
-        teachersCollectionLoadedRef.current = true;
-        markLargeCollectionHydratedFromCloud(STORAGE_KEYS.TEACHERS);
-        runWithoutStorageSync(() => {
-          safeSetLocalStorage('sekolahku_teachers_seeded', 'true');
-          saveStoredTeachers(firestoreTeachers);
+        })
+        .catch((err) => {
+          console.warn('Fetch students one-time warning:', err);
         });
-        setTeachers(firestoreTeachers);
-        setProfile((prevProf) => {
-          const synced = syncProfileKepsekWithTeachers(prevProf, firestoreTeachers);
-          if (synced.changed) {
-            runWithoutStorageSync(() => saveStoredProfile(synced.profile));
-          }
-          return synced.profile;
+
+      // Muat data guru 1 kali per sesi dari bundled/teachers (1 read + persistentLocalCache)
+      void fetchTeachersFromFirestore()
+        .then(async (firestoreTeachers) => {
+          await idbHydrationPromise;
+          if (!isMounted || isDeletingRef.current) return;
+          if (firestoreTeachers.length === 0) return;
+
+          teachersCollectionLoadedRef.current = true;
+          markLargeCollectionHydratedFromCloud(STORAGE_KEYS.TEACHERS);
+          runWithoutStorageSync(() => {
+            safeSetLocalStorage('sekolahku_teachers_seeded', 'true');
+            saveStoredTeachers(firestoreTeachers);
+          });
+          setTeachers(firestoreTeachers);
+          setProfile((prevProf) => {
+            const synced = syncProfileKepsekWithTeachers(prevProf, firestoreTeachers);
+            if (synced.changed) {
+              runWithoutStorageSync(() => saveStoredProfile(synced.profile));
+            }
+            return synced.profile;
+          });
+        })
+        .catch((err) => {
+          console.warn('Fetch teachers one-time warning:', err);
         });
-      });
 
-      // Realtime listener langsung untuk bundled/users di Cloud Firestore
-      const unsubUsers = subscribeToUsersCollection();
+      // Realtime listener langsung untuk bundled/users (hanya 1 dokumen ringkas, dipakai untuk sinkronisasi login/peran staf)
+      const unsubUsers = isBootLearner ? () => {} : subscribeToUsersCollection();
 
-      // Realtime listener langsung untuk Kaldik (settings/kaldik_days)
-      const unsubKaldik = subscribeToKaldikDoc((firestoreKaldik) => {
-        if (firestoreKaldik.length > 0) {
+      // Muat Kaldik 1 kali per sesi (getDoc + persistentLocalCache) karena jarang berubah
+      void fetchKaldikFromFirestore()
+        .then((firestoreKaldik) => {
+          if (!isMounted || !firestoreKaldik || firestoreKaldik.length === 0) return;
           kaldikDocLoadedRef.current = true;
           runWithoutStorageSync(() => {
             setKaldikDays(firestoreKaldik);
             saveStoredKaldik(firestoreKaldik);
           });
-        }
-      });
+        })
+        .catch((err) => {
+          console.warn('Fetch kaldik one-time warning:', err);
+        });
 
       // Realtime listener dokumen bundled akademik_meta (catatan wali, ekskul, jumlah asesmen, tkaCpTp, durasi/aktif per term)
       const unsubAkademikMeta = subscribeToAkademikMetaBundle(getStoredProfile().npsn);
 
       cleanupCloudListeners = () => {
         unsubscribe();
-        unsubStudents();
-        unsubTeachers();
         unsubUsers();
-        unsubKaldik();
         unsubAkademikMeta();
       };
 
@@ -1433,9 +1444,12 @@ export default function App() {
     }
   }, [activeTab]);
 
-  // Scoped Listener 1: Absensi (hanya aktif saat membuka menu Presensi, Kalender, Dashboard, Siswa, Rapor, Buku Induk, Setting TKA, atau Admin Pembelajaran)
+  // Scoped Listener 1: Absensi (khusus staf/guru; akun siswa & wali murid tidak memakai attendanceRecords sehingga dilewati untuk menghemat ribuan read)
   useEffect(() => {
     if (!activeUser) return;
+    const isLearnerRole =
+      activeUser.role === 'siswa' || String(activeUser.role) === 'wali_murid';
+    if (isLearnerRole) return;
     const ATTENDANCE_TABS = new Set<string>([
       'dashboard',
       'absensi',
@@ -1564,9 +1578,28 @@ export default function App() {
         });
     }
 
+    const isScopedLearner =
+      activeUser.role === 'siswa' || String(activeUser.role) === 'wali_murid';
+    const scopedStudentIds = isScopedLearner
+      ? Array.from(
+          new Set(
+            [
+              activeUser.studentData?.id,
+              activeUser.studentData?.nisn,
+              !activeUser.studentData?.id ? activeUser.username : '',
+            ]
+              .map((v) => String(v || '').trim())
+              .filter(Boolean)
+          )
+        )
+      : undefined;
+
     let tkaEmptyReconcileAttempted = false;
-    const unsubTkaSubmissions = subscribeToTkaSubmissionsCollection(
-      async (firestoreSubs) => {
+    const unsubTkaSubmissions =
+      isScopedLearner && (!scopedStudentIds || scopedStudentIds.length === 0)
+        ? () => {}
+        : subscribeToTkaSubmissionsCollection(
+            async (firestoreSubs) => {
         if (!mounted) return;
         const resetMeta = getStoredExamResultsResetMeta();
         const tkaClearedAt = Number(resetMeta?.tkaClearedAt || 0);
@@ -1626,16 +1659,18 @@ export default function App() {
           }
         });
       },
-      (err) => {
-        console.warn('TKA submissions scoped listener warning:', err);
-      }
-    );
+            (err) => {
+              console.warn('TKA submissions scoped listener warning:', err);
+            },
+            undefined,
+            scopedStudentIds
+          );
 
     return () => {
       mounted = false;
       unsubTkaSubmissions();
     };
-  }, [activeUser?.role, activeUser?.username, activeTab]);
+  }, [activeUser?.role, activeUser?.username, activeUser?.studentData?.id, activeUser?.studentData?.nisn, activeTab]);
 
   // Scoped Listener 3: CBT Exams & CBT Results (auto-unsubscribe saat pindah keluar modul CBT/Penilaian)
   useEffect(() => {
@@ -1699,22 +1734,42 @@ export default function App() {
         });
     }
 
-    const unsubCbtResults = subscribeToCbtResultsCollection(
-      async (cloudCbtResults) => {
-        if (!mounted) return;
-        markLargeCollectionHydratedFromCloud('sekolahku_cbt_results');
-        applyMergedCbtResultsToLocal(cloudCbtResults);
-      },
-      (err) => {
-        console.warn('CBT results scoped listener warning:', err);
-      }
-    );
+    const isScopedLearner =
+      activeUser.role === 'siswa' || String(activeUser.role) === 'wali_murid';
+    const scopedStudentIds = isScopedLearner
+      ? Array.from(
+          new Set(
+            [
+              activeUser.studentData?.id,
+              activeUser.studentData?.nisn,
+              !activeUser.studentData?.id ? activeUser.username : '',
+            ]
+              .map((v) => String(v || '').trim())
+              .filter(Boolean)
+          )
+        )
+      : undefined;
+
+    const unsubCbtResults =
+      isScopedLearner && (!scopedStudentIds || scopedStudentIds.length === 0)
+        ? () => {}
+        : subscribeToCbtResultsCollection(
+            async (cloudCbtResults) => {
+              if (!mounted) return;
+              markLargeCollectionHydratedFromCloud('sekolahku_cbt_results');
+              applyMergedCbtResultsToLocal(cloudCbtResults);
+            },
+            (err) => {
+              console.warn('CBT results scoped listener warning:', err);
+            },
+            scopedStudentIds
+          );
 
     return () => {
       mounted = false;
       unsubCbtResults();
     };
-  }, [activeUser?.role, activeUser?.username, activeTab]);
+  }, [activeUser?.role, activeUser?.username, activeUser?.studentData?.id, activeUser?.studentData?.nisn, activeTab]);
 
   useEffect(() => {
     const handleBeforeUnload = (e: BeforeUnloadEvent) => {

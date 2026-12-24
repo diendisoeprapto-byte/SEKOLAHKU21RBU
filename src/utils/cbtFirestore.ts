@@ -19,6 +19,7 @@ import {
   markFirestoreQuotaPaused,
   sanitizeForFirestore,
 } from './firebase';
+import { recordFirestoreReads } from './firestoreQuotaTracker';
 import { CBTExam, CBTQuestion } from '../types';
 import { runWithoutStorageSync, saveStoredCBTExams, safeSetLocalStorage } from './storage';
 import {
@@ -441,6 +442,9 @@ export async function replaceCbtExamsInFirestore(exams: CBTExam[]): Promise<bool
 export async function fetchCbtExamsFromFirestore(): Promise<CBTExam[]> {
   try {
     const snapshot = await getDocs(collection(db, CBT_EXAMS_COLLECTION));
+    if (!snapshot.metadata?.fromCache) {
+      recordFirestoreReads(snapshot.size || 1);
+    }
     return assembleCbtExamsFromSnapshot(snapshot);
   } catch (error) {
     console.error('Gagal mengambil paket CBT dari Firestore:', error);

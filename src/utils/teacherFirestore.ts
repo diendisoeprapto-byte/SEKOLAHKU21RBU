@@ -20,6 +20,7 @@ import {
   isQuotaExhaustedError,
   markFirestoreQuotaPaused,
 } from './firebase';
+import { recordFirestoreReads } from './firestoreQuotaTracker';
 import { Teacher } from '../types';
 import { getStoredTeachers, saveStoredTeachers } from './storage';
 import { sortTeachersByHierarchy } from './teacherSync';
@@ -509,6 +510,9 @@ export async function fetchTeachersFromFirestore(): Promise<Teacher[]> {
       IMMUTABLE_BUNDLE_IDS.TEACHERS,
       npsn
     );
+    if (bundledData) {
+      recordFirestoreReads(1);
+    }
     const bundledList = extractTeachersFromBundledDoc(bundledData);
     const hasContainer = Boolean(
       bundledData &&

@@ -27,6 +27,7 @@ import {
   tenantCollection,
   withFirestoreWriteTimeout,
 } from './firebase';
+import { recordFirestoreReads } from './firestoreQuotaTracker';
 import { Student } from '../types';
 import { saveStoredStudents } from './storage';
 import {
@@ -554,6 +555,9 @@ export async function fetchStudentsFromFirestore(): Promise<Student[]> {
     // 1. Prioritaskan koleksi dokumen siswa terpecah `schools/{npsn}/students`
     const colRef = tenantCollection(STUDENTS_COLLECTION, npsn);
     const snapshot = await getDocs(query(colRef, limit(1000)));
+    if (!snapshot.metadata?.fromCache) {
+      recordFirestoreReads(snapshot.size || 1);
+    }
     const students: Student[] = [];
     snapshot.forEach((docSnap) => {
       const raw = docSnap.data() as Student;
