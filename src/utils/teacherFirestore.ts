@@ -2,6 +2,7 @@ import {
   collection,
   doc,
   onSnapshot,
+  getDoc,
   getDocs,
   deleteField,
   setDoc,
@@ -22,7 +23,7 @@ import {
 } from './firebase';
 import { recordFirestoreReads } from './firestoreQuotaTracker';
 import { Teacher } from '../types';
-import { getStoredTeachers, saveStoredTeachers } from './storage';
+import { getStoredTeachers, getTeachersSafetyBackup, saveStoredTeachers } from './storage';
 import { sortTeachersByHierarchy } from './teacherSync';
 import {
   IMMUTABLE_BUNDLE_IDS,
@@ -514,17 +515,14 @@ export async function fetchTeachersFromFirestore(): Promise<Teacher[]> {
       recordFirestoreReads(1);
     }
     const bundledList = extractTeachersFromBundledDoc(bundledData);
-    const hasContainer = Boolean(
-      bundledData &&
-        (Array.isArray(bundledData.list) ||
-          (bundledData.itemsById && typeof bundledData.itemsById === 'object'))
-    );
-    if (bundledList.length > 0 || hasContainer) {
+    // Hanya terima langsung jika benar-benar berisi data guru (jangan biarkan { list: [] } menutupi data asli!)
+    if (bundledList.length > 0) {
       return bundledList;
     }
 
-    // 2. Migrasi sekali pakai hanya jika bundled/teachers belum pernah dibuat
+    // 2. Fallback koleksi schools/{npsn}/teachers jika bundled/teachers kosong/belum dibuat
     const snap = await getDocs(query(tenantCollection(TEACHERS_COLLECTION, npsn), limit(100)));
+    if (!snap.metadata?.fromCache) recordFirestoreReads(snap.size || 1);
     const list: Teacher[] = [];
     snap.forEach((docSnap) => {
       const data = docSnap.data() as Teacher;
@@ -534,31 +532,69 @@ export async function fetchTeachersFromFirestore(): Promise<Teacher[]> {
     });
     if (list.length > 0) {
       const sorted = sortTeachersAlphabetically(list);
-      void safeWriteBundledDoc({
-        bundleId: IMMUTABLE_BUNDLE_IDS.TEACHERS,
-        npsn,
-        guardNonEmptyTarget: sorted,
-        payload: {
-          count: sorted.length,
-          itemsById: buildTeachersBundleItemsMap(sorted),
-        },
-        merge: false,
-      });
+      if (!isFirestoreQuotaPaused()) {
+        void safeWriteBundledDoc({
+          bundleId: IMMUTABLE_BUNDLE_IDS.TEACHERS,
+          npsn,
+          guardNonEmptyTarget: sorted,
+          payload: {
+            count: sorted.length,
+            itemsById: buildTeachersBundleItemsMap(sorted),
+          },
+          merge: false,
+        });
+      }
       return sorted;
     }
 
-    // 3. Fallback root collection jika masih kosong
+    // 3. Fallback koleksi root teachers lama jika masih kosong
     const legacySnap = await getDocs(query(collection(db, TEACHERS_COLLECTION), limit(100)));
+    if (!legacySnap.metadata?.fromCache) recordFirestoreReads(legacySnap.size || 1);
     legacySnap.forEach((docSnap) => {
       const data = docSnap.data() as Teacher;
       if (data && data.nama) {
         list.push({ ...data, id: docSnap.id });
       }
     });
-    return sortTeachersAlphabetically(list);
+    if (list.length > 0) {
+      const sorted = sortTeachersAlphabetically(list);
+      if (!isFirestoreQuotaPaused()) {
+        void safeWriteBundledDoc({
+          bundleId: IMMUTABLE_BUNDLE_IDS.TEACHERS,
+          npsn,
+          guardNonEmptyTarget: sorted,
+          payload: {
+            count: sorted.length,
+            itemsById: buildTeachersBundleItemsMap(sorted),
+          },
+          merge: false,
+        });
+      }
+      return sorted;
+    }
+
+    // 4. Fallback darurat ke dokumen school_data/primary_data.teachers jika masih ada salinan
+    try {
+      const primarySnap = await getDoc(doc(db, 'schools', npsn, 'school_data', 'primary_data'));
+      if (!primarySnap.metadata?.fromCache) recordFirestoreReads(1);
+      if (primarySnap.exists()) {
+        const primaryTeachers = primarySnap.data()?.teachers;
+        if (Array.isArray(primaryTeachers) && primaryTeachers.length > 0) {
+          const valid = sortTeachersAlphabetically(primaryTeachers.filter((t: any) => t && t.nama));
+          if (valid.length > 0) return valid;
+        }
+      }
+    } catch {
+      // Abaikan jika primary_data tidak dapat diakses
+    }
+
+    // 5. Fallback lokal terakhir (0 read) bila Cloud sedang kosong/tidak terjangkau
+    const localSafety = getTeachersSafetyBackup();
+    return localSafety.length > 0 ? sortTeachersAlphabetically(localSafety) : [];
   } catch (error) {
     console.warn('Gagal mengambil data guru/pegawai dari Firestore:', error);
-    return [];
+    const localSafety = getTeachersSafetyBackup();
+    return localSafety.length > 0 ? sortTeachersAlphabetically(localSafety) : [];
   }
 }
 

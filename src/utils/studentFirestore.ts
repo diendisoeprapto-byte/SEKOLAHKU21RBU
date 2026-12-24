@@ -46,8 +46,49 @@ import {
 export const STUDENTS_COLLECTION = 'students';
 const MAX_STUDENT_DOC_BYTES = 850_000;
 
+function parseStudentUpdatedAt(student: Partial<Student> & { updatedAt?: string | number }): number {
+  const raw = student?.updatedAt;
+  if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+  if (typeof raw === 'string' && raw.trim()) {
+    const parsed = Date.parse(raw);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return 0;
+}
+
+export function dedupeStudentsById(list: Student[]): Student[] {
+  if (!Array.isArray(list) || list.length <= 1) return Array.isArray(list) ? list : [];
+  const byId = new Map<string, Student>();
+  const withoutId: Student[] = [];
+
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const id = String(item.id || '').trim();
+    if (!id) {
+      withoutId.push(item);
+      continue;
+    }
+    const prev = byId.get(id);
+    if (!prev) {
+      byId.set(id, item);
+      continue;
+    }
+    const prevTs = parseStudentUpdatedAt(prev);
+    const nextTs = parseStudentUpdatedAt(item);
+    const winner = nextTs >= prevTs ? item : prev;
+    const loser = nextTs >= prevTs ? prev : item;
+    byId.set(id, {
+      ...loser,
+      ...winner,
+      fotoUrl: winner.fotoUrl || loser.fotoUrl || '',
+    });
+  }
+
+  return [...byId.values(), ...withoutId];
+}
+
 export function sortStudentsAlphabetically(list: Student[]): Student[] {
-  return [...list].sort((a, b) =>
+  return dedupeStudentsById(list).sort((a, b) =>
     (a.nama || '').localeCompare(b.nama || '', 'id', { sensitivity: 'base' })
   );
 }

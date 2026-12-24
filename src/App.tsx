@@ -1021,12 +1021,19 @@ export default function App() {
           console.warn('Fetch students one-time warning:', err);
         });
 
-      // Muat data guru 1 kali per sesi dari bundled/teachers (1 read + persistentLocalCache)
+      // Muat data guru 1 kali per sesi dari bundled/teachers (1 read + persistentLocalCache) dengan fallback berlapis
       void fetchTeachersFromFirestore()
         .then(async (firestoreTeachers) => {
           await idbHydrationPromise;
           if (!isMounted || isDeletingRef.current) return;
-          if (firestoreTeachers.length === 0) return;
+          if (firestoreTeachers.length === 0) {
+            const localTeachers = sortTeachersAlphabetically(getStoredTeachers());
+            if (localTeachers.length > 0) {
+              teachersCollectionLoadedRef.current = true;
+              setTeachers(localTeachers);
+            }
+            return;
+          }
 
           teachersCollectionLoadedRef.current = true;
           markLargeCollectionHydratedFromCloud(STORAGE_KEYS.TEACHERS);

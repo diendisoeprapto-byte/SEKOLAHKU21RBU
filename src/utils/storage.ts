@@ -399,12 +399,53 @@ export const saveStoredProfile = (profile: SchoolProfile) => {
  * Mengembalikan daftar guru dari penyimpanan lokal (`serbu21_data_teachers`).
  * Tidak pernah melakukan auto-seed data dummy agar data asli sekolah di Cloud tidak tertimpa.
  */
+const TEACHERS_SAFETY_BACKUP_KEY = 'serbu21_teachers_safety_backup_v1';
+
+export const getTeachersSafetyBackup = (): Teacher[] => {
+  try {
+    const raw = localStorage.getItem(TEACHERS_SAFETY_BACKUP_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((t) => t && t.nama) : [];
+  } catch {
+    return [];
+  }
+};
+
 export const getStoredTeachers = (): Teacher[] => {
-  return getHeavyCollection<Teacher[]>(STORAGE_KEYS.TEACHERS, [], []);
+  const list = getHeavyCollection<Teacher[]>(STORAGE_KEYS.TEACHERS, [], []);
+  if (Array.isArray(list) && list.length > 0) return list;
+  // Fallback otomatis ke cadangan aman lokal bila storage utama terhapus/kosong
+  const safety = getTeachersSafetyBackup();
+  return safety.length > 0 ? safety : [];
 };
 
 export const saveStoredTeachers = (teachers: Teacher[]) => {
+  if (!Array.isArray(teachers)) return;
+  if (teachers.length === 0) {
+    const existing = getHeavyCollection<Teacher[]>(STORAGE_KEYS.TEACHERS, [], []);
+    const safety = getTeachersSafetyBackup();
+    if (existing.length > 0 || safety.length > 0) {
+      console.warn('[Storage-Guard] Penulisan daftar guru kosong diblokir agar data guru lokal tidak hilang.');
+      return;
+    }
+  }
   saveHeavyCollection(STORAGE_KEYS.TEACHERS, teachers);
+  if (teachers.length > 0) {
+    try {
+      const compactBackup = teachers.map((t) => ({
+        ...t,
+        // Hindari bloat base64 raksasa di cadangan pengaman localStorage
+        fotoUrl:
+          typeof t.fotoUrl === 'string' && t.fotoUrl.startsWith('data:image/') && t.fotoUrl.length > 15000
+            ? ''
+            : t.fotoUrl || '',
+      }));
+      safeSetLocalStorage(TEACHERS_SAFETY_BACKUP_KEY, JSON.stringify(compactBackup));
+    } catch {
+      // Ignore quota exceeded on secondary safety copy
+    }
+  }
 };
 
 /**
