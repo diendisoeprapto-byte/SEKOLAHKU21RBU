@@ -1358,7 +1358,8 @@ export function applyDynamicThemeToDocument(
   const storedMode = getStoredThemeMode();
   const effectiveConfig =
     config && config.enabled ? config : DEFAULT_SERBU_THEME_CONFIG;
-  const mode: DynamicThemeMode = explicitMode || config?.mode || storedMode || 'light';
+  // Jangan otomatis melompat ke layar gelap dari cloud config; gunakan tema terang kecuali user secara eksplisit memilih mode gelap di perangkat ini.
+  const mode: DynamicThemeMode = explicitMode || storedMode || 'light';
 
   const scheme =
     mode === 'dark'

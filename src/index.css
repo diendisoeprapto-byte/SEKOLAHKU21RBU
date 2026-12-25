@@ -29,25 +29,11 @@
     --serbu-header-text: #FFFFFF;
   }
 
-  /* Seamless Transition Between Themes */
-  html,
-  body,
-  main,
-  aside,
-  aside > div,
-  header,
-  footer,
-  section,
-  div[class*="rounded-2xl"],
-  div[class*="rounded-3xl"],
-  button:not(.no-theme-transition),
-  input,
-  select,
-  textarea {
-    transition: background-color 200ms cubic-bezier(0.16, 1, 0.3, 1),
-                border-color 200ms cubic-bezier(0.16, 1, 0.3, 1),
-                color 200ms cubic-bezier(0.16, 1, 0.3, 1);
+  html {
+    background-color: var(--serbu-bg);
   }
+
+  /* Disable slow global theme fade so dark/light switching is instant with no black flash */
 
   body {
     font-family: var(--font-sans);
