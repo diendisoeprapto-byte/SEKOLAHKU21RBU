@@ -19,6 +19,7 @@ import {
   tenantDoc,
   withFirestoreWriteTimeout,
 } from './firebase';
+import { recordFirestoreWrites } from './firestoreQuotaTracker';
 import {
   SchoolProfile,
   Teacher,
@@ -898,6 +899,7 @@ export async function pushAllDataToCloud(
       'pushAllDataToCloud',
       7000
     );
+    recordFirestoreWrites(1);
     if (fragmentKeys) {
       lastPushFragmentHashes.set(fragmentKeys, fragmentHash);
     }
@@ -1343,12 +1345,26 @@ export async function restoreBackupJsonToCloudRealtime(
     : getStoredTKASubmissions();
   await replaceTkaSubmissionsInFirestore(restoredTkaSubs);
 
-  // 5. Simpan cadangan penuh ke backups/latest (chunked otomatis bila > 250 KB)
-  const fullBackupMap = collectPersistentLocalBackup();
-  await writeCloudBackupDocs(fullBackupMap, username);
+  // 5. Hemat kuota tulis: lewati unggah ulang chunked backups/latest penuh segera setelah restore
+  // karena seluruh koleksi (siswa, guru, absensi, kaldik, TKA, CBT) sudah ditulis langsung ke Firestore di langkah 2–4.
+  recordFirestoreWrites(
+    restoredStudents.length +
+      restoredTeachers.length +
+      attendanceList.length +
+      restoredTkaQuestions.length +
+      restoredCbtExams.length +
+      restoredTkaSubs.length +
+      1
+  );
 
-  // 6. Tulis snapshot chunked + dokumen sentral ringan school_data/primary_data (memicu onSnapshot di semua perangkat!)
-  await pushSnapshotAndPrimaryDocs(username, { restoreVersion });
+  // 6. Tulis penanda ringan di school_data/primary_data (hindari upload chunk snapshot raksasa berulang)
+  await pushAllDataToCloud(
+    {
+      restoreVersion,
+      profile: getStoredProfile(),
+    },
+    username
+  );
 
   dispatchCloudSyncEvents();
 

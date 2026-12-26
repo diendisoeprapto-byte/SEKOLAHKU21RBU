@@ -11,6 +11,7 @@ import {
   isQuotaExhaustedError,
   markFirestoreQuotaPaused,
 } from './firebase';
+import { recordFirestoreReads, recordFirestoreWrites } from './firestoreQuotaTracker';
 import { getActiveSchoolNpsn, SCHOOLS_COLLECTION } from './examAnswerKeyFirestore';
 import { idbGet, idbSet } from './idbStorage';
 import { APP_VERSION, getMajorVersionNumber } from './appVersion';
@@ -1188,23 +1189,51 @@ export async function saveDynamicThemeToSchoolFirestore(
   if (isFirestoreQuotaPaused()) return;
   const tenant = getActiveSchoolNpsn(npsn);
   const schoolRef = doc(db, SCHOOLS_COLLECTION, tenant);
+  // Pangkas wallpaper base64 raksasa agar dokumen utama sekolah tetap ringkas & hemat unit read/write/push
+  const sizeSafeConfig =
+    config &&
+    typeof config.wallpaperUrl === 'string' &&
+    config.wallpaperUrl.startsWith('data:image/') &&
+    config.wallpaperUrl.length > 80_000
+      ? { ...config, wallpaperUrl: '' }
+      : config;
   try {
     await setDoc(
       schoolRef,
       {
         npsn: tenant,
-        dynamicTheme: config,
+        dynamicTheme: sizeSafeConfig,
         dynamicThemeUpdatedAt: new Date().toISOString(),
         serverTime: serverTimestamp(),
       },
       { merge: true }
     );
+    recordFirestoreWrites(1);
   } catch (err) {
     if (isQuotaExhaustedError(err)) {
       markFirestoreQuotaPaused(err);
       return;
     }
     throw err;
+  }
+}
+
+export async function fetchSchoolDynamicTheme(
+  npsn?: string
+): Promise<DynamicThemeConfig | null> {
+  const tenant = getActiveSchoolNpsn(npsn);
+  try {
+    const schoolRef = doc(db, SCHOOLS_COLLECTION, tenant);
+    const snap = await getDoc(schoolRef);
+    if (!snap.metadata?.fromCache) {
+      recordFirestoreReads(1);
+    }
+    if (!snap.exists()) return null;
+    const data = snap.data() as { dynamicTheme?: DynamicThemeConfig | null } | undefined;
+    return data && data.dynamicTheme ? data.dynamicTheme : null;
+  } catch (err) {
+    console.warn('Fetch dynamic theme warning:', err);
+    return null;
   }
 }
 

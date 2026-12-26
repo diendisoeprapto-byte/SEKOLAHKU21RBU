@@ -109,7 +109,7 @@ import {
   getDynamicThemeLocal,
   saveDynamicThemeLocal,
   saveDynamicThemeToSchoolFirestore,
-  subscribeToSchoolDynamicTheme,
+  fetchSchoolDynamicTheme,
   syncThemeWithAppReleaseVersion,
   toggleThemeMode,
 } from './utils/dynamicThemeEngine';
@@ -476,7 +476,10 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const unsubTheme = subscribeToSchoolDynamicTheme(profile.npsn, (cloudTheme) => {
+    let active = true;
+    // Muat tema sekolah 1 kali per sesi (getDoc + persistentLocalCache) agar tidak memantau dokumen root sekolah terus-menerus
+    void fetchSchoolDynamicTheme(profile.npsn).then((cloudTheme) => {
+      if (!active || !cloudTheme) return;
       const normalized = cloudTheme && cloudTheme.enabled ? cloudTheme : null;
       saveDynamicThemeLocal(normalized, profile.npsn);
       const allowDarkLight = canUseDarkLightMode(activeUserRef.current);
@@ -502,7 +505,9 @@ export default function App() {
         return next;
       });
     });
-    return () => unsubTheme();
+    return () => {
+      active = false;
+    };
   }, [profile.npsn]);
 
   // Sinkronkan wallpaper & tema secara otomatis ketika versi SERBU naik ke generasi baru
