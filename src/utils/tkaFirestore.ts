@@ -19,6 +19,11 @@ import {
   sanitizeForFirestore,
 } from './firebase';
 import { recordFirestoreReads, recordFirestoreWrites } from './firestoreQuotaTracker';
+import {
+  DEFAULT_MASTER_CACHE_TTL_MS,
+  isCloudFetchFresh,
+  markCloudFetchFresh,
+} from './firestoreCacheTtl';
 import { CBTExamResult, ExamResultsResetMeta, Student, TKAQuestion } from '../types';
 import { DEFAULT_STUDENTS } from '../data/defaultData';
 import {
@@ -778,7 +783,20 @@ export async function replaceTkaQuestionsInFirestore(
 /**
  * Mengambil seluruh soal TKA dari koleksi 'tka_questions' di Firestore.
  */
-export async function fetchTkaQuestionsFromFirestore(): Promise<TKAQuestion[]> {
+export async function fetchTkaQuestionsFromFirestore(options?: {
+  force?: boolean;
+  ttlMs?: number;
+}): Promise<TKAQuestion[]> {
+  const ttlKey = 'tka_questions_all';
+  const ttlMs = options?.ttlMs ?? DEFAULT_MASTER_CACHE_TTL_MS;
+
+  if (!options?.force && isCloudFetchFresh(ttlKey, ttlMs)) {
+    const cached = getStoredTKAQuestions();
+    if (cached.length > 0) {
+      return sortTkaQuestionsOrder(cached);
+    }
+  }
+
   try {
     const snapshot = await getDocs(collection(db, TKA_QUESTIONS_COLLECTION));
     if (!snapshot.metadata?.fromCache) {
@@ -788,6 +806,9 @@ export async function fetchTkaQuestionsFromFirestore(): Promise<TKAQuestion[]> {
     snapshot.forEach((docSnap) => {
       rawList.push({ ...(docSnap.data() as TKAQuestion), id: docSnap.id });
     });
+    if (rawList.length > 0) {
+      markCloudFetchFresh(ttlKey);
+    }
     return sortTkaQuestionsOrder(rawList);
   } catch (error) {
     console.error('Gagal mengambil soal TKA dari Firestore:', error);

@@ -99,7 +99,7 @@ export const LaporanAbsensiTab: React.FC<Props> = ({
         await onRefreshAttendanceDate(getLocalTodayStr());
       }
     },
-    intervalMs: 10 * 60 * 1000,
+    intervalMs: 15 * 60 * 1000,
     enabled: Boolean(onRefreshAttendanceDate),
     deps: [activeClass],
   });
@@ -530,7 +530,7 @@ export const LaporanAbsensiTab: React.FC<Props> = ({
               onRefresh={refreshAttendance}
               isRefreshing={isRefreshingAttendance}
               lastUpdated={attendanceLastUpdated}
-              badgeLabel="Auto-Refresh 10 Menit"
+              badgeLabel="Auto-Refresh 15 Menit"
               badgeTone="emerald"
               compact
             />

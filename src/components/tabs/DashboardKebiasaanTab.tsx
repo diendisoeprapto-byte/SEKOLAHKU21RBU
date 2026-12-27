@@ -119,6 +119,9 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
   // Filters (auto-scoped for wali_murid to their child)
   const [selectedClassFilter, setSelectedClassFilter] = useState<string>(() => {
     if (isWali && activeUser?.studentData?.kelas) return activeUser.studentData.kelas;
+    if (initialClass && initialClass !== 'Semua Kelas' && initialClass !== 'Semua') {
+      return initialClass;
+    }
     return 'Semua Kelas';
   });
   const [selectedDateFilter, setSelectedDateFilter] = useState<string>('');
@@ -218,6 +221,9 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
         snapshot = await executeQuery(true);
       } catch (err: any) {
         if (effectiveClassForQuery && effectiveClassForQuery !== 'Semua Kelas' && err?.code === 'failed-precondition') {
+          console.warn(
+            'Composite index Firestore (bulan, kelas) belum dibuat untuk koleksi laporan_kebiasaan. Buat index di Firebase Console agar hemat kuota read.'
+          );
           snapshot = await executeQuery(false);
         } else {
           throw err;
@@ -260,7 +266,7 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
     markUpdated,
   } = useSmartPolling({
     fetchData: fetchHabitReports,
-    intervalMs: 10 * 60 * 1000, // Auto-refresh 10 menit hanya saat tab aktif
+    intervalMs: 15 * 60 * 1000, // Auto-refresh 15 menit hanya saat tab aktif
     deps: [activeMonthForQuery, effectiveClassForQuery, activeYear, activeSemester],
   });
 
@@ -969,7 +975,7 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
                 onRefresh={handleManualRefresh}
                 isRefreshing={isRefreshing}
                 lastUpdated={lastUpdatedTime}
-                badgeLabel={realtimeStatus === 'offline' ? 'Mode Offline' : 'Auto-Refresh 10 Menit'}
+                badgeLabel={realtimeStatus === 'offline' ? 'Mode Offline' : 'Auto-Refresh 15 Menit'}
                 badgeTone={realtimeStatus === 'offline' ? 'amber' : 'emerald'}
                 compact
                 className="no-print"
@@ -1218,7 +1224,7 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
             </span>
             {lastUpdatedTime && (
               <span className="text-[10px] text-slate-500">
-                Diperbarui {lastUpdatedTime} (Auto-Refresh 10 Menit)
+                Diperbarui {lastUpdatedTime} (Auto-Refresh 15 Menit)
               </span>
             )}
           </div>

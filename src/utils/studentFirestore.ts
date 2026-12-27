@@ -27,8 +27,13 @@ import {
   withFirestoreWriteTimeout,
 } from './firebase';
 import { recordFirestoreReads } from './firestoreQuotaTracker';
+import {
+  DEFAULT_MASTER_CACHE_TTL_MS,
+  isCloudFetchFresh,
+  markCloudFetchFresh,
+} from './firestoreCacheTtl';
 import { Student } from '../types';
-import { saveStoredStudents } from './storage';
+import { getStoredStudents, saveStoredStudents } from './storage';
 import {
   IMMUTABLE_BUNDLE_IDS,
   IMMUTABLE_LOCAL_KEYS,
@@ -588,8 +593,21 @@ export async function deleteMultipleStudentsFromFirestore(
   }
 }
 
-export async function fetchStudentsFromFirestore(): Promise<Student[]> {
+export async function fetchStudentsFromFirestore(options?: {
+  force?: boolean;
+  ttlMs?: number;
+}): Promise<Student[]> {
   const npsn = resolveTenantNpsn();
+  const ttlKey = `students_${npsn}`;
+  const ttlMs = options?.ttlMs ?? DEFAULT_MASTER_CACHE_TTL_MS;
+
+  if (!options?.force && isCloudFetchFresh(ttlKey, ttlMs)) {
+    const cached = getStoredStudents();
+    if (cached.length > 0) {
+      return sortStudentsAlphabetically(cached);
+    }
+  }
+
   const tenantPath = `schools/${npsn}/${STUDENTS_COLLECTION}`;
   try {
     // 1. Prioritaskan koleksi dokumen siswa terpecah `schools/{npsn}/students`
@@ -606,6 +624,7 @@ export async function fetchStudentsFromFirestore(): Promise<Student[]> {
       }
     });
     if (students.length > 0) {
+      markCloudFetchFresh(ttlKey);
       return sortStudentsAlphabetically(students);
     }
 
@@ -613,6 +632,7 @@ export async function fetchStudentsFromFirestore(): Promise<Student[]> {
     const bundledData = await readBundledDocOnce<Record<string, any>>(IMMUTABLE_BUNDLE_IDS.STUDENTS, npsn);
     const bundledList = extractStudentsFromBundledDoc(bundledData);
     if (bundledList.length > 0 || (bundledData && (Array.isArray(bundledData.list) || bundledData.itemsById))) {
+      markCloudFetchFresh(ttlKey);
       return sortStudentsAlphabetically(bundledList);
     }
 
@@ -624,6 +644,9 @@ export async function fetchStudentsFromFirestore(): Promise<Student[]> {
         students.push({ ...raw, id: raw.id || docSnap.id });
       }
     });
+    if (students.length > 0) {
+      markCloudFetchFresh(ttlKey);
+    }
     return sortStudentsAlphabetically(students);
   } catch (error) {
     logFirestoreError(error, OperationType.LIST, tenantPath);

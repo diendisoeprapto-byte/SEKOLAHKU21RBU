@@ -998,34 +998,44 @@ export default function App() {
             }
           });
 
-      // Muat data siswa 1 kali per sesi (getDocs + persistentLocalCache) untuk memangkas read listener real-time
-      void fetchStudentsFromFirestore()
-        .then(async (firestoreStudents) => {
-          await idbHydrationPromise;
-          if (!isMounted) return;
+      // Akun siswa/wali murid yang sudah membawa data diri sendiri tidak perlu mengunduh seluruh koleksi siswa
+      const learnerHasOwnData = isBootLearner && Boolean(activeUserRef.current?.studentData?.id);
+      if (learnerHasOwnData) {
+        const localStudents = getStoredStudents();
+        if (localStudents.length > 0) {
+          studentsCollectionLoadedRef.current = true;
+          setStudents(sortStudentsAlphabetically(localStudents));
+        }
+      } else {
+        // Muat data siswa 1 kali per sesi (getDocs + TTL cache 6 jam + persistentLocalCache)
+        void fetchStudentsFromFirestore()
+          .then(async (firestoreStudents) => {
+            await idbHydrationPromise;
+            if (!isMounted) return;
 
-          if (firestoreStudents.length > 0) {
-            studentsCollectionLoadedRef.current = true;
-            markLargeCollectionHydratedFromCloud(STORAGE_KEYS.STUDENTS);
-            runWithoutStorageSync(() => {
-              safeSetLocalStorage('sekolahku_students_seeded', 'true');
-              saveStoredStudents(firestoreStudents);
-            });
-            setStudents(firestoreStudents);
-          } else {
-            const localStudents = getStoredStudents();
-            if (localStudents.length > 0) {
+            if (firestoreStudents.length > 0) {
               studentsCollectionLoadedRef.current = true;
+              markLargeCollectionHydratedFromCloud(STORAGE_KEYS.STUDENTS);
               runWithoutStorageSync(() => {
                 safeSetLocalStorage('sekolahku_students_seeded', 'true');
+                saveStoredStudents(firestoreStudents);
               });
-              setStudents(sortStudentsAlphabetically(localStudents));
+              setStudents(firestoreStudents);
+            } else {
+              const localStudents = getStoredStudents();
+              if (localStudents.length > 0) {
+                studentsCollectionLoadedRef.current = true;
+                runWithoutStorageSync(() => {
+                  safeSetLocalStorage('sekolahku_students_seeded', 'true');
+                });
+                setStudents(sortStudentsAlphabetically(localStudents));
+              }
             }
-          }
-        })
-        .catch((err) => {
-          console.warn('Fetch students one-time warning:', err);
-        });
+          })
+          .catch((err) => {
+            console.warn('Fetch students one-time warning:', err);
+          });
+      }
 
       // Muat data guru 1 kali per sesi dari bundled/teachers (1 read + persistentLocalCache) dengan fallback berlapis
       void fetchTeachersFromFirestore()

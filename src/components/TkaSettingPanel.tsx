@@ -111,7 +111,7 @@ export const TkaSettingPanel: React.FC<TkaSettingPanelProps> = ({
   } | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
-  const [monitorPaketFilter, setMonitorPaketFilter] = useState<string>('all');
+  const [monitorPaketFilter, setMonitorPaketFilter] = useState<string>(() => TKA_JENIS_LIST[0] || 'all');
   const [monitorStatusFilter, setMonitorStatusFilter] = useState<'all' | 'belum' | 'sedang' | 'selesai'>('all');
   const [liveSubmissions, setLiveSubmissions] = useState<TKASubmissionItem[]>([]);
   const [unlockingStudentId, setUnlockingStudentId] = useState<string | null>(null);
@@ -166,7 +166,7 @@ export const TkaSettingPanel: React.FC<TkaSettingPanelProps> = ({
     markUpdated: markMonitorUpdated,
   } = useSmartPolling({
     fetchData: fetchLiveTkaSubmissions,
-    intervalMs: 5 * 60 * 1000, // Auto-refresh 5 menit hanya saat tab aktif
+    intervalMs: monitorPaketFilter !== 'all' ? 5 * 60 * 1000 : 0, // Auto-refresh 5 menit khusus 1 paket aktif; 'Semua Paket' manual saja
     enabled: hasAccess,
     deps: [hasAccess, monitorPaketFilter],
   });
@@ -1448,8 +1448,10 @@ export const TkaSettingPanel: React.FC<TkaSettingPanelProps> = ({
               onRefresh={handleRefreshMonitor}
               isRefreshing={isRefreshingMonitor}
               lastUpdated={monitorLastUpdated}
-              badgeLabel="Auto-Refresh 5 Menit"
-              badgeTone="sky"
+              badgeLabel={
+                monitorPaketFilter !== 'all' ? 'Auto-Refresh 5 Menit' : 'Refresh Manual'
+              }
+              badgeTone={monitorPaketFilter !== 'all' ? 'sky' : 'slate'}
               compact
             />
             <span className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-800 text-xs font-bold">
