@@ -1,4 +1,4 @@
-import { deleteDoc, doc, getDoc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
+import { deleteDoc, doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import {
   DynamicThemeConfig,
   DynamicThemeMode,
@@ -1242,20 +1242,21 @@ export function subscribeToSchoolDynamicTheme(
   onThemeChange: (config: DynamicThemeConfig | null) => void
 ): () => void {
   const tenant = getActiveSchoolNpsn(npsn);
-  const schoolRef = doc(db, SCHOOLS_COLLECTION, tenant);
-  return onSnapshot(
-    schoolRef,
-    (snap) => {
-      if (!snap.exists()) return;
+  let cancelled = false;
+  void getDoc(doc(db, SCHOOLS_COLLECTION, tenant))
+    .then((snap) => {
+      if (cancelled || !snap.exists()) return;
       const data = snap.data() as { dynamicTheme?: DynamicThemeConfig | null } | undefined;
       if (data && 'dynamicTheme' in data) {
         onThemeChange(data.dynamicTheme || null);
       }
-    },
-    (err) => {
-      console.warn('Dynamic theme listener warning:', err);
-    }
-  );
+    })
+    .catch((err) => {
+      if (!cancelled) console.warn('Dynamic theme fetch warning:', err);
+    });
+  return () => {
+    cancelled = true;
+  };
 }
 
 export const DEFAULT_SERBU_THEME_CONFIG: DynamicThemeConfig = {
@@ -1704,15 +1705,19 @@ export function subscribeToVersionWallpapersIndex(
   const tenant = getActiveSchoolNpsn(npsn);
   const indexRef = doc(db, 'settings', getVersionWallpapersIndexDocId(tenant));
 
-  const unsubFirestore = onSnapshot(
-    indexRef,
-    () => {
-      void loadAllVersionWallpapers(tenant).then(onChange).catch(() => {});
-    },
-    (err) => {
-      console.warn('Version wallpapers index listener warning:', err);
-    }
-  );
+  let cancelled = false;
+  const unsubFirestore = () => {
+    cancelled = true;
+  };
+  void getDoc(indexRef)
+    .then(() => {
+      if (!cancelled) {
+        void loadAllVersionWallpapers(tenant).then(onChange).catch(() => {});
+      }
+    })
+    .catch((err) => {
+      if (!cancelled) console.warn('Version wallpapers index fetch warning:', err);
+    });
 
   const handleLocalEvent = (e: Event) => {
     const custom = e as CustomEvent<{ npsn?: string; map?: VersionWallpaperMap }>;

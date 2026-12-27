@@ -1,7 +1,6 @@
 import {
   doc,
   getDoc,
-  onSnapshot,
   serverTimestamp,
   setDoc,
   deleteDoc,
@@ -413,25 +412,28 @@ export function subscribeToSumatifTpDoc(params: {
     subjectCodeOrId
   );
 
-  try {
-    const npsn = getActiveSchoolNpsn(overrideNpsn);
-    const ref = doc(db, 'schools', npsn, SUMATIF_TP_COLLECTION, docId);
-    return onSnapshot(
-      ref,
-      (snap) => {
-        if (snap.exists()) {
+  let cancelled = false;
+  if (!isFirestoreQuotaPaused()) {
+    try {
+      const npsn = getActiveSchoolNpsn(overrideNpsn);
+      const ref = doc(db, 'schools', npsn, SUMATIF_TP_COLLECTION, docId);
+      void getDoc(ref)
+        .then((snap) => {
+          if (cancelled || !snap.exists()) return;
           const data = snap.data() as SumatifTpDocPayload;
           writeLocalSumatifTp(docId, data);
           onUpdate(data);
-        }
-      },
-      (err) => {
-        if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
-      }
-    );
-  } catch {
-    return () => {};
+        })
+        .catch((err) => {
+          if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
+        });
+    } catch {
+      return () => {};
+    }
   }
+  return () => {
+    cancelled = true;
+  };
 }
 
 export async function saveSumatifTpToCloud(

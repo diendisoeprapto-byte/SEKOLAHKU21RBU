@@ -2,7 +2,7 @@ import {
   collection,
   deleteDoc,
   doc,
-  onSnapshot,
+  getDocs,
   setDoc,
   serverTimestamp,
   writeBatch,
@@ -260,9 +260,11 @@ export function subscribeLearningDocsFromFirestore(
 ): () => void {
   const npsnKey = cleanSchoolNpsn(npsn);
   const colRef = collection(db, 'schools', npsnKey, 'learning_docs');
-  return onSnapshot(
-    colRef,
-    (snapshot) => {
+  let cancelled = false;
+  if (isFirestoreQuotaPaused()) return () => {};
+  void getDocs(colRef)
+    .then((snapshot) => {
+      if (cancelled) return;
       const list: LearningAdminDoc[] = [];
       snapshot.forEach((snap) => {
         const data = snap.data() as LearningAdminDoc;
@@ -273,12 +275,16 @@ export function subscribeLearningDocsFromFirestore(
         fromCache: snapshot.metadata.fromCache,
         hasPendingWrites: snapshot.metadata.hasPendingWrites,
       });
-    },
-    (err) => {
-      console.warn('Gagal menyinkronkan perangkat ajar dari Firestore:', err);
-      onError?.(err);
-    }
-  );
+    })
+    .catch((err) => {
+      if (!cancelled) {
+        console.warn('Gagal mengambil perangkat ajar dari Firestore:', err);
+        onError?.(err);
+      }
+    });
+  return () => {
+    cancelled = true;
+  };
 }
 
 // ==================== TEACHING JOURNALS ====================
@@ -355,9 +361,11 @@ export function subscribeTeachingJournalsFromFirestore(
 ): () => void {
   const npsnKey = cleanSchoolNpsn(npsn);
   const colRef = collection(db, 'schools', npsnKey, 'learning_journals');
-  return onSnapshot(
-    colRef,
-    (snapshot) => {
+  let cancelled = false;
+  if (isFirestoreQuotaPaused()) return () => {};
+  void getDocs(colRef)
+    .then((snapshot) => {
+      if (cancelled) return;
       const list: TeachingJournal[] = [];
       snapshot.forEach((snap) => {
         const data = snap.data() as TeachingJournal;
@@ -368,12 +376,16 @@ export function subscribeTeachingJournalsFromFirestore(
         fromCache: snapshot.metadata.fromCache,
         hasPendingWrites: snapshot.metadata.hasPendingWrites,
       });
-    },
-    (err) => {
-      console.warn('Gagal menyinkronkan jurnal mengajar dari Firestore:', err);
-      onError?.(err);
-    }
-  );
+    })
+    .catch((err) => {
+      if (!cancelled) {
+        console.warn('Gagal mengambil jurnal mengajar dari Firestore:', err);
+        onError?.(err);
+      }
+    });
+  return () => {
+    cancelled = true;
+  };
 }
 
 // ==================== REMEDIAL RECORDS ====================
@@ -425,9 +437,11 @@ export function subscribeStudentRemedialsFromFirestore(
 ): () => void {
   const npsnKey = cleanSchoolNpsn(npsn);
   const colRef = collection(db, 'schools', npsnKey, 'learning_remedials');
-  return onSnapshot(
-    colRef,
-    (snapshot) => {
+  let cancelled = false;
+  if (isFirestoreQuotaPaused()) return () => {};
+  void getDocs(colRef)
+    .then((snapshot) => {
+      if (cancelled) return;
       const list: StudentRemedialRecord[] = [];
       snapshot.forEach((snap) => {
         const data = snap.data() as StudentRemedialRecord;
@@ -438,10 +452,14 @@ export function subscribeStudentRemedialsFromFirestore(
         fromCache: snapshot.metadata.fromCache,
         hasPendingWrites: snapshot.metadata.hasPendingWrites,
       });
-    },
-    (err) => {
-      console.warn('Gagal menyinkronkan catatan remedial dari Firestore:', err);
-      onError?.(err);
-    }
-  );
+    })
+    .catch((err) => {
+      if (!cancelled) {
+        console.warn('Gagal mengambil catatan remedial dari Firestore:', err);
+        onError?.(err);
+      }
+    });
+  return () => {
+    cancelled = true;
+  };
 }

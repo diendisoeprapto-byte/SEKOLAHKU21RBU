@@ -4,7 +4,6 @@ import {
   doc,
   getDoc,
   getDocs,
-  onSnapshot,
   serverTimestamp,
   setDoc,
   writeBatch,
@@ -955,48 +954,48 @@ export function subscribeToSanitizedTenantExams(
   onUpdate: (exams: CBTExam[]) => void,
   overrideNpsn?: string
 ): () => void {
-  try {
-    const npsn = getActiveSchoolNpsn(overrideNpsn);
-    return onSnapshot(
-      collection(db, SCHOOLS_COLLECTION, npsn, TENANT_EXAMS_SUBCOLLECTION),
-      (snap) => {
-        const parents: Array<CBTExam & { soalChunkCount?: number }> = [];
-        const chunksByParent = new Map<string, Array<{ chunkIndex: number; soalList: CBTQuestion[] }>>();
-        snap.forEach((docSnap) => {
-          const raw = docSnap.data() as any;
-          if (raw?.isSoalChunk || docSnap.id.includes(SOAL_CHUNK_MARKER)) {
-            const parentId = String(raw?.parentExamId || docSnap.id.split(SOAL_CHUNK_MARKER)[0] || '');
-            const chunkIdx = Number(raw?.chunkIndex ?? docSnap.id.split(SOAL_CHUNK_MARKER)[1] ?? 0);
-            if (parentId) {
-              const arr = chunksByParent.get(parentId) || [];
-              arr.push({
-                chunkIndex: Number.isFinite(chunkIdx) ? chunkIdx : 0,
-                soalList: Array.isArray(raw?.soalList) ? raw.soalList : [],
-              });
-              chunksByParent.set(parentId, arr);
-            }
-            return;
+  let cancelled = false;
+  if (isFirestoreQuotaPaused()) return () => {};
+  const npsn = getActiveSchoolNpsn(overrideNpsn);
+  void getDocs(collection(db, SCHOOLS_COLLECTION, npsn, TENANT_EXAMS_SUBCOLLECTION))
+    .then((snap) => {
+      if (cancelled) return;
+      const parents: Array<CBTExam & { soalChunkCount?: number }> = [];
+      const chunksByParent = new Map<string, Array<{ chunkIndex: number; soalList: CBTQuestion[] }>>();
+      snap.forEach((docSnap) => {
+        const raw = docSnap.data() as any;
+        if (raw?.isSoalChunk || docSnap.id.includes(SOAL_CHUNK_MARKER)) {
+          const parentId = String(raw?.parentExamId || docSnap.id.split(SOAL_CHUNK_MARKER)[0] || '');
+          const chunkIdx = Number(raw?.chunkIndex ?? docSnap.id.split(SOAL_CHUNK_MARKER)[1] ?? 0);
+          if (parentId) {
+            const arr = chunksByParent.get(parentId) || [];
+            arr.push({
+              chunkIndex: Number.isFinite(chunkIdx) ? chunkIdx : 0,
+              soalList: Array.isArray(raw?.soalList) ? raw.soalList : [],
+            });
+            chunksByParent.set(parentId, arr);
           }
-          parents.push({ ...(raw as CBTExam), id: docSnap.id });
-        });
+          return;
+        }
+        parents.push({ ...(raw as CBTExam), id: docSnap.id });
+      });
 
-        const assembled = parents.map((p) => {
-          const entries = chunksByParent.get(p.id);
-          const soalList =
-            entries && entries.length > 0 && (p.soalChunkCount || !p.soalList?.length)
-              ? [...entries].sort((a, b) => a.chunkIndex - b.chunkIndex).flatMap((e) => e.soalList)
-              : Array.isArray(p.soalList)
-              ? p.soalList
-              : [];
-          return stripAnswerKeysFromCbtExam({ ...p, soalList });
-        });
-        onUpdate(assembled);
-      },
-      () => {}
-    );
-  } catch {
-    return () => {};
-  }
+      const assembled = parents.map((p) => {
+        const entries = chunksByParent.get(p.id);
+        const soalList =
+          entries && entries.length > 0 && (p.soalChunkCount || !p.soalList?.length)
+            ? [...entries].sort((a, b) => a.chunkIndex - b.chunkIndex).flatMap((e) => e.soalList)
+            : Array.isArray(p.soalList)
+            ? p.soalList
+            : [];
+        return stripAnswerKeysFromCbtExam({ ...p, soalList });
+      });
+      onUpdate(assembled);
+    })
+    .catch(() => {});
+  return () => {
+    cancelled = true;
+  };
 }
 
 /**

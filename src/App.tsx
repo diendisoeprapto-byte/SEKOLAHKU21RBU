@@ -9,7 +9,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useRef, Suspense } from 'react';
+import React, { useState, useEffect, useRef, useCallback, Suspense } from 'react';
 import {
   SchoolProfile,
   Teacher,
@@ -161,6 +161,7 @@ import {
 } from './utils/teacherSync';
 import {
   subscribeToAttendanceCollection,
+  fetchAttendanceByDate,
   saveSingleAttendanceToFirestore,
   saveBatchAttendanceToFirestore,
   deleteAttendanceRecordsFromFirestore,
@@ -2051,6 +2052,20 @@ export default function App() {
     return await saveSingleAttendanceToFirestore(cleanRecord);
   };
 
+  // Segarkan absensi hanya untuk 1 tanggal tertentu (hemat kuota Firestore)
+  const handleRefreshAttendanceByDate = useCallback(async (dateKey: string): Promise<void> => {
+    const cleanDate = String(dateKey || '').trim();
+    if (!cleanDate) return;
+    const fetched = await fetchAttendanceByDate(cleanDate);
+    if (fetched && Object.keys(fetched).length > 0) {
+      setAttendanceRecords((prev) => {
+        const next = { ...prev, ...fetched };
+        saveStoredAttendance(next);
+        return next;
+      });
+    }
+  }, []);
+
   // Simpan banyak catatan kehadiran sekaligus (Tandai Semua Hadir) ke koleksi Firestore 'attendance'
   const handleSaveBatchAttendance = async (records: AttendanceRecordItem[]): Promise<boolean> => {
     if (isReadOnlyRole(activeUserRef.current?.role)) return false;
@@ -2573,7 +2588,7 @@ export default function App() {
                 />
               )}
 
-              {/* Tab 2.5: Dashboard Laporan 7 Kebiasaan Siswa (Real-time onSnapshot) */}
+              {/* Tab 2.5: Dashboard Laporan 7 Kebiasaan Siswa (One-Time Fetch + Smart Polling 10 Menit) */}
               {activeUser.role !== 'siswa' && activeTab === 'laporan-kebiasaan' && (
                 <DashboardKebiasaanTab
                   students={students}
@@ -2664,6 +2679,7 @@ export default function App() {
                   activeUser={activeUser}
                   schoolNpsn={profile.npsn}
                   onSaveStudents={handleSaveStudents}
+                  onRefreshAttendanceDate={handleRefreshAttendanceByDate}
                 />
               )}
 
@@ -2704,6 +2720,7 @@ export default function App() {
                   showToast={showToast}
                   onOpenZoom={(url, title) => setZoomModal({ isOpen: true, url, title })}
                   isReadOnly={isReadOnlyRole(activeUser.role)}
+                  onRefreshAttendanceDate={handleRefreshAttendanceByDate}
                 />
               )}
 

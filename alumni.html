@@ -694,7 +694,6 @@
       getFirestore,
       collection,
       doc,
-      onSnapshot,
       setDoc,
       updateDoc,
       deleteDoc,
@@ -2294,30 +2293,27 @@
       document.getElementById('preview-doc-stage').innerHTML = '';
     });
 
-    function startAlumniRealtimeSync() {
-      onSnapshot(
-        collection(db, 'alumni'),
-        (snapshot) => {
-          const list = [];
-          snapshot.forEach((docSnap) => {
-            list.push(normalizeAlumniDoc(docSnap.id, docSnap.data()));
-          });
-          list.sort((a, b) => {
-            const yrCmp = (b.kelulusan.tahunLulus || '').localeCompare(a.kelulusan.tahunLulus || '');
-            if (yrCmp !== 0) return yrCmp;
-            return (a.biodata.nama || '').localeCompare(b.biodata.nama || '', 'id', { sensitivity: 'base' });
-          });
-          alumniList = list;
-          renderMainDashboard();
-          if (activeAlumniId && !document.getElementById('modal-buku-induk').classList.contains('hidden')) {
-            renderBukuIndukModal();
-          }
-        },
-        (err) => {
-          console.error('Alumni snapshot error:', err);
-          showToast('Gagal memuat koleksi alumni dari Firestore.', 'error');
+    async function startAlumniRealtimeSync() {
+      try {
+        const snapshot = await getDocs(collection(db, 'alumni'));
+        const list = [];
+        snapshot.forEach((docSnap) => {
+          list.push(normalizeAlumniDoc(docSnap.id, docSnap.data()));
+        });
+        list.sort((a, b) => {
+          const yrCmp = (b.kelulusan.tahunLulus || '').localeCompare(a.kelulusan.tahunLulus || '');
+          if (yrCmp !== 0) return yrCmp;
+          return (a.biodata.nama || '').localeCompare(b.biodata.nama || '', 'id', { sensitivity: 'base' });
+        });
+        alumniList = list;
+        renderMainDashboard();
+        if (activeAlumniId && !document.getElementById('modal-buku-induk').classList.contains('hidden')) {
+          renderBukuIndukModal();
         }
-      );
+      } catch (err) {
+        console.error('Alumni fetch error:', err);
+        showToast('Gagal memuat koleksi alumni dari Firestore.', 'error');
+      }
     }
 
     // Boot Application

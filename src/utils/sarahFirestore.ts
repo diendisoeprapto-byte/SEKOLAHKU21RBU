@@ -6,7 +6,6 @@ import {
   getDoc,
   getDocs,
   limit,
-  onSnapshot,
   orderBy,
   query,
   serverTimestamp,
@@ -140,10 +139,15 @@ export const DEFAULT_SARAH_CONFIG: SarahConfigDoc = {
 export function subscribeToSarahConfig(
   onUpdate: (cfg: SarahConfigDoc) => void
 ): () => void {
+  let cancelled = false;
+  if (isFirestoreQuotaPaused()) {
+    onUpdate(DEFAULT_SARAH_CONFIG);
+    return () => {};
+  }
   try {
-    return onSnapshot(
-      doc(db, 'settings', SARAH_CONFIG_DOC_PATH),
-      (snap) => {
+    void getDoc(doc(db, 'settings', SARAH_CONFIG_DOC_PATH))
+      .then((snap) => {
+        if (cancelled) return;
         if (snap.exists()) {
           const data = snap.data() as Partial<SarahConfigDoc>;
           onUpdate({
@@ -153,14 +157,17 @@ export function subscribeToSarahConfig(
         } else {
           onUpdate(DEFAULT_SARAH_CONFIG);
         }
-      },
-      () => {
-        onUpdate(DEFAULT_SARAH_CONFIG);
-      }
-    );
+      })
+      .catch((err) => {
+        if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
+        if (!cancelled) onUpdate(DEFAULT_SARAH_CONFIG);
+      });
   } catch {
-    return () => {};
+    onUpdate(DEFAULT_SARAH_CONFIG);
   }
+  return () => {
+    cancelled = true;
+  };
 }
 
 export async function syncSarahConfigToFirestore(
@@ -219,10 +226,12 @@ export function subscribeToSarahKnowledgeBase(
   onUpdate: (items: SarahKnowledgeItem[]) => void,
   onError?: (err: any) => void
 ): () => void {
+  let cancelled = false;
+  if (isFirestoreQuotaPaused()) return () => {};
   try {
-    return onSnapshot(
-      collection(db, SARAH_KB_COLLECTION),
-      (snap) => {
+    void getDocs(collection(db, SARAH_KB_COLLECTION))
+      .then((snap) => {
+        if (cancelled) return;
         const list: SarahKnowledgeItem[] = [];
         snap.forEach((d) => {
           const data = d.data() as any;
@@ -242,16 +251,19 @@ export function subscribeToSarahKnowledgeBase(
           (a, b) => resolveTimestampMillis(b.created_at) - resolveTimestampMillis(a.created_at)
         );
         onUpdate(list);
-      },
-      (err) => {
-        console.warn('SARAH KB listener warning:', err?.message);
+      })
+      .catch((err) => {
+        if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
+        if (cancelled) return;
+        console.warn('SARAH KB fetch warning:', err?.message);
         if (onError) onError(err);
-      }
-    );
+      });
   } catch (err) {
-    console.warn('Gagal subscribe sarah_knowledge_base:', err);
-    return () => {};
+    console.warn('Gagal memuat sarah_knowledge_base:', err);
   }
+  return () => {
+    cancelled = true;
+  };
 }
 
 export async function addSarahKnowledgeItem(
@@ -295,10 +307,12 @@ export function subscribeToSarahStudentLogs(
   onUpdate: (logs: SarahStudentLogItem[]) => void,
   onError?: (err: any) => void
 ): () => void {
+  let cancelled = false;
+  if (isFirestoreQuotaPaused()) return () => {};
   try {
-    return onSnapshot(
-      collection(db, SARAH_STUDENT_LOGS_COLLECTION),
-      (snap) => {
+    void getDocs(collection(db, SARAH_STUDENT_LOGS_COLLECTION))
+      .then((snap) => {
+        if (cancelled) return;
         const list: SarahStudentLogItem[] = [];
         snap.forEach((d) => {
           const data = d.data() as any;
@@ -318,16 +332,19 @@ export function subscribeToSarahStudentLogs(
           (a, b) => resolveTimestampMillis(b.created_at) - resolveTimestampMillis(a.created_at)
         );
         onUpdate(list);
-      },
-      (err) => {
-        console.warn('SARAH student logs listener warning:', err?.message);
+      })
+      .catch((err) => {
+        if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
+        if (cancelled) return;
+        console.warn('SARAH student logs fetch warning:', err?.message);
         if (onError) onError(err);
-      }
-    );
+      });
   } catch (err) {
-    console.warn('Gagal subscribe sarah_student_logs:', err);
-    return () => {};
+    console.warn('Gagal memuat sarah_student_logs:', err);
   }
+  return () => {
+    cancelled = true;
+  };
 }
 
 export async function logSarahStudentQuestion(
@@ -544,10 +561,12 @@ export async function deleteSarahChatSession(sessionId: string): Promise<void> {
 export function subscribeToMediaAjarForSarah(
   onUpdate: (docs: SarahMediaAjarContextDoc[]) => void
 ): () => void {
+  let cancelled = false;
+  if (isFirestoreQuotaPaused()) return () => {};
   try {
-    return onSnapshot(
-      collection(db, MEDIA_AJAR_COLLECTION),
-      (snap) => {
+    void getDocs(collection(db, MEDIA_AJAR_COLLECTION))
+      .then((snap) => {
+        if (cancelled) return;
         const list: SarahMediaAjarContextDoc[] = [];
         snap.forEach((d) => {
           const data = d.data() as any;
@@ -562,12 +581,16 @@ export function subscribeToMediaAjarForSarah(
           });
         });
         onUpdate(list);
-      },
-      () => {}
-    );
+      })
+      .catch((err) => {
+        if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
+      });
   } catch {
     return () => {};
   }
+  return () => {
+    cancelled = true;
+  };
 }
 
 function extractGradeDigit(raw?: string): string {
@@ -1988,9 +2011,15 @@ export function subscribeToSarahKnowledgeLinks(
   onError?: (err: Error) => void
 ): () => void {
   const cleanNpsn = cleanSchoolNpsn(npsn);
-  return onSnapshot(
-    collection(db, 'schools', cleanNpsn, 'sarah_knowledge_links'),
-    (snap) => {
+  let cancelled = false;
+  if (isFirestoreQuotaPaused()) {
+    const fallback = sarahKnowledgeLinksSessionCache.get(cleanNpsn) || [];
+    if (fallback.length > 0) onUpdate(fallback);
+    return () => {};
+  }
+  void getDocs(collection(db, 'schools', cleanNpsn, 'sarah_knowledge_links'))
+    .then((snap) => {
+      if (cancelled) return;
       const items: SarahKnowledgeLink[] = [];
       snap.forEach((d) => {
         items.push(mapDocToSarahKnowledgeLink(d.id, d.data()));
@@ -1998,11 +2027,14 @@ export function subscribeToSarahKnowledgeLinks(
       const sorted = sortKnowledgeLinksDesc(items);
       sarahKnowledgeLinksSessionCache.set(cleanNpsn, sorted);
       onUpdate(sorted);
-    },
-    (err) => {
-      if (onError) onError(err as Error);
-    }
-  );
+    })
+    .catch((err) => {
+      if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
+      if (!cancelled && onError) onError(err as Error);
+    });
+  return () => {
+    cancelled = true;
+  };
 }
 
 export async function saveSarahKnowledgeLink(

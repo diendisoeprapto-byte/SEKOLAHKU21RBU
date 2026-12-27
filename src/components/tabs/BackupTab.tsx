@@ -178,7 +178,7 @@ export const BackupTab: React.FC<Props> = ({
     });
   }, [propStudents]);
 
-  // Realtime listeners (onSnapshot) for backups/latest & school_data/primary_data
+  // One-time fetch (tanpa onSnapshot) untuk backups/latest & school_data/primary_data
   React.useEffect(() => {
     const refreshLogs = () => {
       setDeletionLogs(getStoredExamDeletionLog());
@@ -837,10 +837,10 @@ export const BackupTab: React.FC<Props> = ({
               </div>
               <div>
                 <h3 className="font-display font-black text-base text-slate-800 flex items-center gap-2">
-                  Database Cloud Firebase Firestore (Sinkronisasi Realtime)
+                  Database Cloud Firebase Firestore (Mode Hemat Kuota)
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Listener <code className="font-mono">onSnapshot</code> aktif memantau perubahan data &amp; pemulihan cadangan di seluruh perangkat.
+                  Data diambil 1 kali saat halaman dibuka (tanpa listener terus-menerus) untuk menghemat kuota read Firestore.
                 </p>
               </div>
             </div>
@@ -854,7 +854,7 @@ export const BackupTab: React.FC<Props> = ({
                 }`}
               >
                 <Radio className="w-3.5 h-3.5" />
-                <span>{cloudStatus === 'error' ? 'Terputus' : 'Terkoneksi Realtime'}</span>
+                <span>{cloudStatus === 'error' ? 'Terputus' : 'One-Time Fetch'}</span>
               </span>
               <button
                 type="button"

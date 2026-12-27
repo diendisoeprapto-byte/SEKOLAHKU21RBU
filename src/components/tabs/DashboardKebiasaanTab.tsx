@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   Sparkles,
   Search,
@@ -29,9 +29,11 @@ import {
   TrendingDown,
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
-import { collection, onSnapshot, query, where, deleteDoc, doc, writeBatch } from 'firebase/firestore';
+import { collection, getDocs, query, where, deleteDoc, doc, writeBatch } from 'firebase/firestore';
 import { db, guardReadOnlyFirestore, isFirestoreQuotaPaused, isQuotaExhaustedError, markFirestoreQuotaPaused } from '../../utils/firebase';
 import { recordFirestoreReads, recordFirestoreWrites } from '../../utils/firestoreQuotaTracker';
+import { useSmartPolling } from '../../hooks/useSmartPolling';
+import { RefreshStatusBar } from '../common/RefreshStatusBar';
 import { KebiasaanReportItem, TUJUH_KEBIASAAN_LIST, Student, SchoolProfile, Teacher, KaldikDay, ActiveUser, isReadOnlyRole } from '../../types';
 import { CLASSES_LIST } from '../../utils/storage';
 import { getLocalTodayStr } from '../../utils/dateUtils';
@@ -100,7 +102,6 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
   const [reports, setReports] = useState<KebiasaanReportItem[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [realtimeStatus, setRealtimeStatus] = useState<'connecting' | 'connected' | 'offline'>('connecting');
-  const [lastUpdatedTime, setLastUpdatedTime] = useState<string>('');
 
   // Active Tab inside Laporan 7 Kebiasaan ('rekap_masuk' | 'kebiasaan_terbaik' | 'indikator')
   const [activeSubTab, setActiveSubTab] = useState<'rekap_masuk' | 'kebiasaan_terbaik' | 'indikator'>('rekap_masuk');
@@ -152,115 +153,116 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
     setUseMockPreviewFallback(isDefaultInitialTerm(activeYear, activeSemester));
   }, [activeYear, activeSemester]);
 
-  // Real-time listener efisien: wajib filter bulan (dan kelas bila dipilih), patch inkremental via docChanges()
-  useEffect(() => {
+  // One-Time Fetch (getDocs) dengan filter ketat bulan (dan kelas bila dipilih) + Smart Polling 10 menit
+  const mapDocToHabitItem = useCallback((id: string, data: any): KebiasaanReportItem => ({
+    id,
+    namaSiswa: data.namaSiswa || 'Siswa',
+    studentId: data.studentId || '',
+    kelas: data.kelas || 'Kelas 6A',
+    tanggal: data.tanggal || getLocalTodayStr(),
+    waktuKirim: data.waktuKirim || '06:30 WIB',
+    kebiasaan: data.kebiasaan || {
+      bangunPagi: false,
+      ibadah: false,
+      mandiGosokGigi: false,
+      sarapanSehat: false,
+      berpamitan: false,
+      membacaBuku: false,
+      membantuOrangTua: false,
+    },
+    indikatorTerpilih: data.indikatorTerpilih || {},
+    catatan: data.catatan || {},
+    skor: typeof data.skor === 'number' ? data.skor : 7,
+    catatanSiswa: data.catatanSiswa || '',
+    createdAt: data.createdAt || new Date().toISOString(),
+  }), []);
+
+  const sortHabitItems = useCallback((list: KebiasaanReportItem[]): KebiasaanReportItem[] =>
+    [...list].sort((a, b) => {
+      const dateCmp = (b.tanggal || '').localeCompare(a.tanggal || '');
+      if (dateCmp !== 0) return dateCmp;
+      return (b.waktuKirim || '').localeCompare(a.waktuKirim || '');
+    }), []);
+
+  const activeMonthForQuery =
+    selectedMonth || getDefaultMonthForSemester(activeYear, activeSemester, getLocalTodayStr());
+  const effectiveClassForQuery =
+    isWali && activeUser?.studentData?.kelas ? activeUser.studentData.kelas : selectedClassFilter;
+
+  const fetchHabitReports = useCallback(async () => {
     setLoading(true);
     setRealtimeStatus('connecting');
-    setReports([]);
 
-    const activeMonth = selectedMonth || getDefaultMonthForSemester(activeYear, activeSemester, getLocalTodayStr());
-    const effectiveClass = isWali && activeUser?.studentData?.kelas
-      ? activeUser.studentData.kelas
-      : selectedClassFilter;
+    if (isFirestoreQuotaPaused()) {
+      setRealtimeStatus('offline');
+      setLoading(false);
+      return;
+    }
 
-    let unsubscribe: () => void = () => {};
-    let isCancelled = false;
+    const colRef = collection(db, 'laporan_kebiasaan');
+    const executeQuery = async (includeClassWhere: boolean) => {
+      const q =
+        includeClassWhere && effectiveClassForQuery && effectiveClassForQuery !== 'Semua Kelas'
+          ? query(
+              colRef,
+              where('bulan', '==', activeMonthForQuery),
+              where('kelas', '==', effectiveClassForQuery)
+            )
+          : query(colRef, where('bulan', '==', activeMonthForQuery));
+      return getDocs(q);
+    };
 
-    const mapDocToItem = (id: string, data: any): KebiasaanReportItem => ({
-      id,
-      namaSiswa: data.namaSiswa || 'Siswa',
-      studentId: data.studentId || '',
-      kelas: data.kelas || 'Kelas 6A',
-      tanggal: data.tanggal || getLocalTodayStr(),
-      waktuKirim: data.waktuKirim || '06:30 WIB',
-      kebiasaan: data.kebiasaan || {
-        bangunPagi: false,
-        ibadah: false,
-        mandiGosokGigi: false,
-        sarapanSehat: false,
-        berpamitan: false,
-        membacaBuku: false,
-        membantuOrangTua: false,
-      },
-      indikatorTerpilih: data.indikatorTerpilih || {},
-      catatan: data.catatan || {},
-      skor: typeof data.skor === 'number' ? data.skor : 7,
-      catatanSiswa: data.catatanSiswa || '',
-      createdAt: data.createdAt || new Date().toISOString(),
-    });
+    try {
+      let snapshot;
+      try {
+        snapshot = await executeQuery(true);
+      } catch (err: any) {
+        if (effectiveClassForQuery && effectiveClassForQuery !== 'Semua Kelas' && err?.code === 'failed-precondition') {
+          snapshot = await executeQuery(false);
+        } else {
+          throw err;
+        }
+      }
 
-    const sortItems = (list: KebiasaanReportItem[]): KebiasaanReportItem[] =>
-      list.sort((a, b) => {
-        const dateCmp = (b.tanggal || '').localeCompare(a.tanggal || '');
-        if (dateCmp !== 0) return dateCmp;
-        return (b.waktuKirim || '').localeCompare(a.waktuKirim || '');
+      if (!snapshot.metadata?.fromCache) {
+        recordFirestoreReads(snapshot.size || 1);
+      }
+
+      const items: KebiasaanReportItem[] = [];
+      snapshot.forEach((docSnap) => {
+        const data = docSnap.data();
+        if (
+          effectiveClassForQuery &&
+          effectiveClassForQuery !== 'Semua Kelas' &&
+          data.kelas &&
+          data.kelas !== effectiveClassForQuery
+        ) {
+          return;
+        }
+        items.push(mapDocToHabitItem(docSnap.id, data));
       });
 
-    const attachListener = (includeClassWhere: boolean) => {
-      try {
-        const colRef = collection(db, 'laporan_kebiasaan');
-        const q =
-          includeClassWhere && effectiveClass && effectiveClass !== 'Semua Kelas'
-            ? query(colRef, where('bulan', '==', activeMonth), where('kelas', '==', effectiveClass))
-            : query(colRef, where('bulan', '==', activeMonth));
+      setReports(sortHabitItems(items));
+      setRealtimeStatus('connected');
+    } catch (error: any) {
+      if (isQuotaExhaustedError(error)) markFirestoreQuotaPaused(error);
+      console.warn('getDocs laporan_kebiasaan error:', error);
+      setRealtimeStatus('offline');
+    } finally {
+      setLoading(false);
+    }
+  }, [activeMonthForQuery, effectiveClassForQuery, mapDocToHabitItem, sortHabitItems]);
 
-        unsubscribe = onSnapshot(
-          q,
-          (snapshot) => {
-            if (isCancelled) return;
-            const changes = snapshot.docChanges();
-            if (!snapshot.metadata?.fromCache) {
-              recordFirestoreReads(changes.length);
-            }
-            if (changes.length > 0 || snapshot.empty) {
-              setReports((prev) => {
-                const byId = new Map<string, KebiasaanReportItem>();
-                prev.forEach((item) => {
-                  if (item.id) byId.set(item.id, item);
-                });
-                changes.forEach((change) => {
-                  if (change.type === 'removed') {
-                    byId.delete(change.doc.id);
-                  } else {
-                    byId.set(change.doc.id, mapDocToItem(change.doc.id, change.doc.data()));
-                  }
-                });
-                return sortItems(Array.from(byId.values()));
-              });
-            }
-
-            setLoading(false);
-            setRealtimeStatus('connected');
-            setLastUpdatedTime(new Date().toLocaleTimeString('id-ID'));
-          },
-          (error: any) => {
-            if (isCancelled) return;
-            // Fallback otomatis bila composite index (bulan + kelas) belum tersedia
-            if (includeClassWhere && error?.code === 'failed-precondition') {
-              console.warn('Composite index bulan+kelas belum ada, fallback ke filter where(bulan):', error?.message);
-              unsubscribe();
-              attachListener(false);
-              return;
-            }
-            console.warn('onSnapshot laporan_kebiasaan error:', error);
-            setRealtimeStatus('offline');
-            setLoading(false);
-          }
-        );
-      } catch (err) {
-        console.error('Failed to initialize onSnapshot:', err);
-        setRealtimeStatus('offline');
-        setLoading(false);
-      }
-    };
-
-    attachListener(true);
-
-    return () => {
-      isCancelled = true;
-      unsubscribe();
-    };
-  }, [selectedMonth, selectedClassFilter, isWali, activeUser?.studentData?.kelas, activeYear, activeSemester]);
+  const {
+    lastUpdated: lastUpdatedTime,
+    isRefreshing,
+    refresh: handleManualRefresh,
+    markUpdated,
+  } = useSmartPolling({
+    fetchData: fetchHabitReports,
+    intervalMs: 10 * 60 * 1000, // Auto-refresh 10 menit hanya saat tab aktif
+    deps: [activeMonthForQuery, effectiveClassForQuery, activeYear, activeSemester],
+  });
 
   // Term-scoped reports based on activeYear & activeSemester
   const termReports = useMemo(() => {
@@ -559,6 +561,9 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
         return;
       }
       await deleteDoc(doc(db, 'laporan_kebiasaan', targetId));
+      recordFirestoreWrites(1);
+      setReports((prev) => prev.filter((item) => item.id !== targetId));
+      markUpdated();
       showToast('Laporan berhasil dihapus dari sistem Firestore!', 'success');
     } catch (err: any) {
       if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
@@ -593,6 +598,9 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
         await batch.commit();
         recordFirestoreWrites(chunk.length);
       }
+      const deletedSet = new Set(ids);
+      setReports((prev) => prev.filter((item) => !item.id || !deletedSet.has(item.id)));
+      markUpdated();
       setIsClearAllModalOpen(false);
       showToast(`Seluruh data laporan 7 kebiasaan ${activeSemester} (${activeYear}) bulan ${selectedMonth} berhasil dikosongkan! (${ids.length} data dihapus)`, 'success');
     } catch (err: any) {
@@ -677,6 +685,37 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
       });
       await batch.commit();
       recordFirestoreWrites(sampleNames.length);
+      const seededItems: KebiasaanReportItem[] = sampleNames.map((s, idx) => {
+        const studentId = `std_sample_${targetTanggal.replace(/-/g, '')}_${idx + 1}`;
+        const docId = `${studentId}_${targetTanggal}`.replace(/[^a-zA-Z0-9_-]/g, '_');
+        return mapDocToHabitItem(docId, {
+          namaSiswa: s.nama,
+          studentId,
+          kelas: s.kelas,
+          tanggal: targetTanggal,
+          bulan: targetBulan,
+          waktuKirim: '06:45 WIB',
+          kebiasaan: {
+            bangunPagi: true,
+            ibadah: true,
+            mandiGosokGigi: true,
+            sarapanSehat: true,
+            berpamitan: true,
+            membacaBuku: s.skor >= 6,
+            membantuOrangTua: s.skor === 7,
+          },
+          skor: s.skor,
+          catatanSiswa: 'Hari ini saya sangat bersemangat menjalankan 7 Kebiasaan Anak Indonesia Hebat!',
+          createdAt: new Date().toISOString(),
+        });
+      });
+      setReports((prev) => {
+        const byId = new Map<string, KebiasaanReportItem>();
+        prev.forEach((item) => { if (item.id) byId.set(item.id, item); });
+        seededItems.forEach((item) => { if (item.id) byId.set(item.id, item); });
+        return sortHabitItems(Array.from(byId.values()));
+      });
+      markUpdated();
       showToast(`6 Data sampel Laporan 7 Kebiasaan (${targetBulan}) berhasil ditambahkan dalam 1 batch ke Firestore!`, 'success');
     } catch (err: any) {
       if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
@@ -926,10 +965,15 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
               <span className="text-[11px] font-black uppercase tracking-wide bg-amber-100 text-amber-900 px-3 py-1 rounded-full border border-amber-300">
                 Menu Administrator • {activeSemester} • {activeYear}
               </span>
-              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-black bg-emerald-50 text-emerald-800 border border-emerald-300">
-                <span className={`w-2 h-2 rounded-full ${realtimeStatus === 'connected' ? 'bg-emerald-500 animate-pulse' : realtimeStatus === 'connecting' ? 'bg-amber-500 animate-pulse' : 'bg-slate-400'}`} />
-                <span>Real-Time onSnapshot Aktif</span>
-              </span>
+              <RefreshStatusBar
+                onRefresh={handleManualRefresh}
+                isRefreshing={isRefreshing}
+                lastUpdated={lastUpdatedTime}
+                badgeLabel={realtimeStatus === 'offline' ? 'Mode Offline' : 'Auto-Refresh 10 Menit'}
+                badgeTone={realtimeStatus === 'offline' ? 'amber' : 'emerald'}
+                compact
+                className="no-print"
+              />
             </div>
             <h2 className="text-xl sm:text-2xl font-display font-black text-slate-900 mt-2.5 flex items-center gap-2.5 text-balance">
               <Sparkles className="w-6 h-6 text-[#D97706] shrink-0" />
@@ -939,11 +983,6 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
               Pemantauan harian pembiasaan 7 Kebiasaan Anak Indonesia Hebat periode{' '}
               <strong className="text-slate-700">{selectedMonthLabel}</strong>
               {selectedClassFilter !== 'Semua Kelas' ? ` · ${selectedClassFilter}` : ' · Semua Kelas'}.
-              {lastUpdatedTime && (
-                <span className="ml-2 text-slate-400">
-                  (Diperbarui {lastUpdatedTime} WIB)
-                </span>
-              )}
             </p>
           </div>
 
@@ -1179,7 +1218,7 @@ export const DashboardKebiasaanTab: React.FC<Props> = ({
             </span>
             {lastUpdatedTime && (
               <span className="text-[10px] text-slate-500">
-                Terakhir diperbarui: {lastUpdatedTime} WIB (Otomatis via onSnapshot)
+                Diperbarui {lastUpdatedTime} (Auto-Refresh 10 Menit)
               </span>
             )}
           </div>

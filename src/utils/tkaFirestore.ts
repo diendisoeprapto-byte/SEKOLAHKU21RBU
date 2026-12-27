@@ -2,7 +2,6 @@ import {
   collection,
   doc,
   writeBatch,
-  onSnapshot,
   getDocs,
   getDoc,
   deleteDoc,
@@ -43,6 +42,7 @@ import {
   TKAMapelScoreKey,
   extractBaseTkaPaket,
 } from './storage';
+export { extractBaseTkaPaket };
 import { compressDataUrlImage } from './imageUtils';
 import { formatDurasiDetik } from './examRanking';
 import { writeDocWithRetry } from './cbtResultFirestore';
@@ -796,32 +796,37 @@ export async function fetchTkaQuestionsFromFirestore(): Promise<TKAQuestion[]> {
 }
 
 /**
- * Memasang real-time onSnapshot listener untuk koleksi 'tka_questions' di Firestore.
+ * Mengambil koleksi 'tka_questions' 1 kali dengan getDocs() (tanpa onSnapshot agar hemat read).
  */
 export function subscribeToTkaQuestionsCollection(
   onUpdate: (questions: TKAQuestion[]) => void,
   onError?: (err: any) => void
 ): () => void {
-  try {
-    const colRef = collection(db, TKA_QUESTIONS_COLLECTION);
-    return onSnapshot(
-      colRef,
-      (snapshot) => {
-        const rawList: Array<TKAQuestion & { orderIndex?: number; updatedAt?: string }> = [];
-        snapshot.forEach((docSnap) => {
-          rawList.push({ ...(docSnap.data() as TKAQuestion), id: docSnap.id });
-        });
-        onUpdate(sortTkaQuestionsOrder(rawList));
-      },
-      (error) => {
-        console.warn('TKA questions onSnapshot listener info:', error?.message);
-        if (onError) onError(error);
-      }
-    );
-  } catch (error) {
-    console.warn('Gagal memasang listener tka_questions:', error);
+  let cancelled = false;
+  if (isFirestoreQuotaPaused()) {
     return () => {};
   }
+  void getDocs(collection(db, TKA_QUESTIONS_COLLECTION))
+    .then((snapshot) => {
+      if (cancelled) return;
+      if (!snapshot.metadata?.fromCache) {
+        recordFirestoreReads(snapshot.size || 1);
+      }
+      const rawList: Array<TKAQuestion & { orderIndex?: number; updatedAt?: string }> = [];
+      snapshot.forEach((docSnap) => {
+        rawList.push({ ...(docSnap.data() as TKAQuestion), id: docSnap.id });
+      });
+      onUpdate(sortTkaQuestionsOrder(rawList));
+    })
+    .catch((error) => {
+      if (cancelled) return;
+      if (isQuotaExhaustedError(error)) markFirestoreQuotaPaused(error);
+      console.warn('TKA questions fetch info:', error?.message);
+      if (onError) onError(error);
+    });
+  return () => {
+    cancelled = true;
+  };
 }
 
 // ============================================================================
@@ -1686,7 +1691,12 @@ export function subscribeToTkaSubmissionsCollection(
       )
     ).slice(0, 10);
 
-    // Prioritaskan filter studentId untuk akun siswa/wali murid agar 100% real-time namun hemat read (tanpa broadcast seluruh sekolah)
+    let cancelled = false;
+    if (isFirestoreQuotaPaused()) {
+      return () => {};
+    }
+
+    // Prioritaskan filter studentId untuk siswa/wali, atau paketDasar untuk guru/admin
     const targetQuery =
       cleanStudentIds.length === 1
         ? query(colRef, where('studentId', '==', cleanStudentIds[0]))
@@ -1696,11 +1706,11 @@ export function subscribeToTkaSubmissionsCollection(
         ? query(colRef, where('paketDasar', '==', extractBaseTkaPaket(trimmedPaket)))
         : colRef;
 
-    return onSnapshot(
-      targetQuery,
-      (snapshot) => {
+    void getDocs(targetQuery)
+      .then((snapshot) => {
+        if (cancelled) return;
         if (!snapshot.metadata?.fromCache) {
-          recordFirestoreReads(snapshot.docChanges().length);
+          recordFirestoreReads(snapshot.size || 1);
         }
         const list: TKASubmissionItem[] = [];
         snapshot.forEach((docSnap) => {
@@ -1719,14 +1729,19 @@ export function subscribeToTkaSubmissionsCollection(
         });
         list.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
         onUpdate(list);
-      },
-      (error) => {
-        console.warn('TKA submissions onSnapshot listener info:', error?.message);
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        if (isQuotaExhaustedError(error)) markFirestoreQuotaPaused(error);
+        console.warn('TKA submissions fetch info:', error?.message);
         if (onError) onError(error);
-      }
-    );
+      });
+
+    return () => {
+      cancelled = true;
+    };
   } catch (error) {
-    console.warn('Gagal memasang listener tka_submissions:', error);
+    console.warn('Gagal mengambil tka_submissions:', error);
     return () => {};
   }
 }

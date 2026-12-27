@@ -1,5 +1,5 @@
 import * as faceapi from '@vladmandic/face-api';
-import { doc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
+import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { Student } from '../types';
 import { db, guardReadOnlyFirestore, isFirestoreQuotaPaused, isQuotaExhaustedError, markFirestoreQuotaPaused } from './firebase';
 import { notifyStorageMutation, safeSetLocalStorage } from './storage';
@@ -122,47 +122,45 @@ export const saveStoredFaceProfiles = (
 export const subscribeFaceProfilesFromCloud = (
   onSync: (merged: Record<string, StoredFaceProfile>) => void
 ): (() => void) => {
-  try {
-    const unsub = onSnapshot(
-      doc(db, FACE_FIRESTORE_COLLECTION, FACE_FIRESTORE_DOC),
-      (snap) => {
-        if (!snap.exists()) return;
-        const data = snap.data() as { profiles?: Record<string, StoredFaceProfile> } | undefined;
-        if (!data?.profiles || typeof data.profiles !== 'object') return;
+  let cancelled = false;
+  if (isFirestoreQuotaPaused()) return () => {};
+  void getDoc(doc(db, FACE_FIRESTORE_COLLECTION, FACE_FIRESTORE_DOC))
+    .then((snap) => {
+      if (cancelled || !snap.exists()) return;
+      const data = snap.data() as { profiles?: Record<string, StoredFaceProfile> } | undefined;
+      if (!data?.profiles || typeof data.profiles !== 'object') return;
 
-        const local = getStoredFaceProfiles();
-        const merged: Record<string, StoredFaceProfile> = { ...local };
-        let changed = false;
+      const local = getStoredFaceProfiles();
+      const merged: Record<string, StoredFaceProfile> = { ...local };
+      let changed = false;
 
-        Object.entries(data.profiles).forEach(([id, cloudItem]) => {
-          if (!cloudItem || !Array.isArray(cloudItem.descriptor) || cloudItem.descriptor.length !== 128) {
-            return;
-          }
-          const localItem = local[id];
-          const cloudTime = new Date(cloudItem.updatedAt || 0).getTime();
-          const localTime = localItem ? new Date(localItem.updatedAt || 0).getTime() : -1;
-          if (!localItem || cloudTime > localTime) {
-            merged[id] = {
-              ...cloudItem,
-              thumbnailDataUrl: localItem?.thumbnailDataUrl || cloudItem.thumbnailDataUrl,
-            };
-            changed = true;
-          }
-        });
-
-        if (changed) {
-          saveStoredFaceProfiles(merged, { skipCloudWrite: true });
-          onSync(merged);
+      Object.entries(data.profiles).forEach(([id, cloudItem]) => {
+        if (!cloudItem || !Array.isArray(cloudItem.descriptor) || cloudItem.descriptor.length !== 128) {
+          return;
         }
-      },
-      (err) => {
-        console.warn('Face profiles snapshot listener warning:', err);
+        const localItem = local[id];
+        const cloudTime = new Date(cloudItem.updatedAt || 0).getTime();
+        const localTime = localItem ? new Date(localItem.updatedAt || 0).getTime() : -1;
+        if (!localItem || cloudTime > localTime) {
+          merged[id] = {
+            ...cloudItem,
+            thumbnailDataUrl: localItem?.thumbnailDataUrl || cloudItem.thumbnailDataUrl,
+          };
+          changed = true;
+        }
+      });
+
+      if (changed) {
+        saveStoredFaceProfiles(merged, { skipCloudWrite: true });
+        onSync(merged);
       }
-    );
-    return unsub;
-  } catch {
-    return () => {};
-  }
+    })
+    .catch((err) => {
+      if (!cancelled) console.warn('Face profiles fetch warning:', err);
+    });
+  return () => {
+    cancelled = true;
+  };
 };
 
 export const averageFaceDescriptors = (descriptors: Array<Float32Array | number[]>): number[] => {

@@ -1,4 +1,4 @@
-import { doc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
+import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { db, guardReadOnlyFirestore, isFirestoreQuotaPaused, isQuotaExhaustedError, markFirestoreQuotaPaused } from './firebase';
 import { safeSetLocalStorage, CLASSES_LIST } from './storage';
 
@@ -259,43 +259,40 @@ export function subscribeClassSchedule(
     window.addEventListener(ATTENDANCE_SCHEDULE_EVENT, handleLocalEvent);
   }
 
-  let unsubFirestore = () => {};
-  try {
-    unsubFirestore = onSnapshot(
-      doc(db, 'schools', safeNpsn, 'settings', 'attendance_schedule'),
-      (snap) => {
-        if (!snap.exists()) return;
-        const data = snap.data() as Partial<AttendanceScheduleConfig> | undefined;
-        if (!data || !data.schedule) return;
-        const cleanSchedule: ClassScheduleMap = { ...DEFAULT_CLASS_SCHEDULE };
-        CLASSES_LIST.forEach((cls) => {
-          if (data.schedule?.[cls] === 'siang' || data.schedule?.[cls] === 'pagi') {
-            cleanSchedule[cls] = data.schedule[cls];
-          }
-        });
-        const syncedConfig: AttendanceScheduleConfig = {
-          schedule: cleanSchedule,
-          preset: data.preset || 'custom',
-          updatedAt: data.updatedAt,
-          updatedBy: data.updatedBy,
-        };
-        try {
-          const key = `${ATTENDANCE_SCHEDULE_STORAGE_KEY}_${safeNpsn}`;
-          const serialized = JSON.stringify(syncedConfig);
-          safeSetLocalStorage(key, serialized);
-          safeSetLocalStorage(ATTENDANCE_SCHEDULE_STORAGE_KEY, serialized);
-        } catch {
-          // ignore
+  let cancelled = false;
+  const unsubFirestore = () => {
+    cancelled = true;
+  };
+  void getDoc(doc(db, 'schools', safeNpsn, 'settings', 'attendance_schedule'))
+    .then((snap) => {
+      if (cancelled || !snap.exists()) return;
+      const data = snap.data() as Partial<AttendanceScheduleConfig> | undefined;
+      if (!data || !data.schedule) return;
+      const cleanSchedule: ClassScheduleMap = { ...DEFAULT_CLASS_SCHEDULE };
+      CLASSES_LIST.forEach((cls) => {
+        if (data.schedule?.[cls] === 'siang' || data.schedule?.[cls] === 'pagi') {
+          cleanSchedule[cls] = data.schedule[cls];
         }
-        onSync(syncedConfig);
-      },
-      (err) => {
-        console.warn('Attendance schedule snapshot warning:', err);
+      });
+      const syncedConfig: AttendanceScheduleConfig = {
+        schedule: cleanSchedule,
+        preset: data.preset || 'custom',
+        updatedAt: data.updatedAt,
+        updatedBy: data.updatedBy,
+      };
+      try {
+        const key = `${ATTENDANCE_SCHEDULE_STORAGE_KEY}_${safeNpsn}`;
+        const serialized = JSON.stringify(syncedConfig);
+        safeSetLocalStorage(key, serialized);
+        safeSetLocalStorage(ATTENDANCE_SCHEDULE_STORAGE_KEY, serialized);
+      } catch {
+        // ignore
       }
-    );
-  } catch {
-    // Ignore listener setup errors
-  }
+      onSync(syncedConfig);
+    })
+    .catch((err) => {
+      if (!cancelled) console.warn('Attendance schedule fetch warning:', err);
+    });
 
   return () => {
     if (typeof window !== 'undefined') {

@@ -4,7 +4,6 @@ import {
   getDocs,
   setDoc,
   deleteDoc,
-  onSnapshot,
   serverTimestamp,
 } from 'firebase/firestore';
 import { db, guardReadOnlyFirestore, isFirestoreQuotaPaused, isQuotaExhaustedError, markFirestoreQuotaPaused } from './firebase';
@@ -14,9 +13,11 @@ export const KKG_COLLECTION = 'shared_kkg_items';
 
 export function subscribeToSharedKkgItems(callback: (items: SharedKkgItem[]) => void) {
   const colRef = collection(db, KKG_COLLECTION);
-  return onSnapshot(
-    colRef,
-    (snapshot) => {
+  let cancelled = false;
+  if (isFirestoreQuotaPaused()) return () => {};
+  void getDocs(colRef)
+    .then((snapshot) => {
+      if (cancelled) return;
       const list: SharedKkgItem[] = [];
       snapshot.forEach((docSnap) => {
         const data = docSnap.data() as SharedKkgItem;
@@ -25,12 +26,16 @@ export function subscribeToSharedKkgItems(callback: (items: SharedKkgItem[]) => 
         }
       });
       callback(list);
-    },
-    (err) => {
-      console.warn('Shared KKG subscription warning:', err);
-      callback([]);
-    }
-  );
+    })
+    .catch((err) => {
+      if (!cancelled) {
+        console.warn('Shared KKG fetch warning:', err);
+        callback([]);
+      }
+    });
+  return () => {
+    cancelled = true;
+  };
 }
 
 export async function publishItemToKkgLibrary(item: Omit<SharedKkgItem, 'id' | 'createdAt'>): Promise<boolean> {

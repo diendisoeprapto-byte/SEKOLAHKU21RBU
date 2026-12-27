@@ -50,7 +50,6 @@ import {
   getDoc,
   getDocs,
   limit,
-  onSnapshot,
   increment,
   serverTimestamp,
   writeBatch,
@@ -688,28 +687,31 @@ export const PerpustakaanTab: React.FC<Props> = ({
       },
     });
 
+    let cancelled = false;
     const qBooks = query(tenantCollection('perpustakaan', npsn), limit(120));
-    const unsubBooks = onSnapshot(
-      qBooks,
-      (snap) => {
+    void getDocs(qBooks)
+      .then((snap) => {
+        if (cancelled) return;
         const items: PerpustakaanBook[] = snap.docs.map(mapBookDoc);
         if (items.length === 0 && !checkedLegacyBooks && !snap.metadata?.fromCache) {
           checkedLegacyBooks = true;
           void getDocs(query(collection(db, 'perpustakaan'), orderBy('createdAt', 'desc'), limit(120)))
             .catch(() => getDocs(query(collection(db, 'perpustakaan'), limit(120))))
             .then((legacySnap) => {
+              if (cancelled) return;
               collectionBooks = legacySnap.docs.map(mapBookDoc);
               sortAndPublishBooks(true);
             })
             .catch(() => {
-              sortAndPublishBooks(false);
+              if (!cancelled) sortAndPublishBooks(false);
             });
           return;
         }
         collectionBooks = items;
         sortAndPublishBooks(!snap.metadata?.fromCache);
-      },
-      (err) => {
+      })
+      .catch((err) => {
+        if (cancelled) return;
         setBooksLoaded(true);
         const latestCached = readLocalJsonWithMigration<PerpustakaanBook[]>(
           storageKeys.canonical,
@@ -721,8 +723,7 @@ export const PerpustakaanTab: React.FC<Props> = ({
           setFirestoreError(`Gagal memuat katalog perpustakaan (${summary}).`);
         }
         logFirestoreError(err, OperationType.LIST, `schools/${npsn}/perpustakaan`);
-      }
-    );
+      });
 
     const mapLogDoc = (d: any): LogLiterasiItem => {
       const data = d.data() as any;
@@ -740,23 +741,26 @@ export const PerpustakaanTab: React.FC<Props> = ({
       };
     };
 
-    const unsubLogs = onSnapshot(
-      query(tenantCollection('log_literasi', npsn), limit(60)),
-      (snap) => {
+    void getDocs(query(tenantCollection('log_literasi', npsn), limit(60)))
+      .then((snap) => {
+        if (cancelled) return;
         const items: LogLiterasiItem[] = snap.docs.map(mapLogDoc);
         if (items.length === 0 && !checkedLegacyLogs && !snap.metadata?.fromCache) {
           checkedLegacyLogs = true;
           void getDocs(query(collection(db, 'log_literasi'), limit(60)))
-            .then((legacySnap) => setLiteracyLogs(legacySnap.docs.map(mapLogDoc)))
-            .catch(() => setLiteracyLogs([]));
+            .then((legacySnap) => {
+              if (!cancelled) setLiteracyLogs(legacySnap.docs.map(mapLogDoc));
+            })
+            .catch(() => {
+              if (!cancelled) setLiteracyLogs([]);
+            });
           return;
         }
         setLiteracyLogs(items);
-      },
-      (err) => {
-        logFirestoreError(err, OperationType.LIST, `schools/${npsn}/log_literasi`);
-      }
-    );
+      })
+      .catch((err) => {
+        if (!cancelled) logFirestoreError(err, OperationType.LIST, `schools/${npsn}/log_literasi`);
+      });
 
     let pinjamanDocs: PeminjamanPerpustakaanItem[] = [];
     let legacyDocs: PeminjamanPerpustakaanItem[] = [];
@@ -788,6 +792,7 @@ export const PerpustakaanTab: React.FC<Props> = ({
     };
 
     const mergeAndSortLoans = () => {
+      if (cancelled) return;
       const merged = [...pinjamanDocs, ...legacyDocs].sort((a, b) => {
         if (a.status !== b.status) return a.status === 'Dipinjam' ? -1 : 1;
         return (b.tanggal_pinjam || '').localeCompare(a.tanggal_pinjam || '');
@@ -795,9 +800,9 @@ export const PerpustakaanTab: React.FC<Props> = ({
       setLoans(merged);
     };
 
-    const unsubPinjaman = onSnapshot(
-      query(tenantCollection('pinjaman', npsn), limit(60)),
-      (snap) => {
+    void getDocs(query(tenantCollection('pinjaman', npsn), limit(60)))
+      .then((snap) => {
+        if (cancelled) return;
         pinjamanDocs = snap.docs.map((d) => mapLoanDoc(d, 'pinjaman'));
         if (pinjamanDocs.length === 0 && !checkedLegacyPinjaman && !snap.metadata?.fromCache) {
           checkedLegacyPinjaman = true;
@@ -810,15 +815,14 @@ export const PerpustakaanTab: React.FC<Props> = ({
           return;
         }
         mergeAndSortLoans();
-      },
-      (err) => {
-        logFirestoreError(err, OperationType.LIST, `schools/${npsn}/pinjaman`);
-      }
-    );
+      })
+      .catch((err) => {
+        if (!cancelled) logFirestoreError(err, OperationType.LIST, `schools/${npsn}/pinjaman`);
+      });
 
-    const unsubLegacyLoans = onSnapshot(
-      query(tenantCollection('peminjaman_perpustakaan', npsn), limit(60)),
-      (snap) => {
+    void getDocs(query(tenantCollection('peminjaman_perpustakaan', npsn), limit(60)))
+      .then((snap) => {
+        if (cancelled) return;
         legacyDocs = snap.docs.map((d) => mapLoanDoc(d, 'peminjaman_perpustakaan'));
         if (legacyDocs.length === 0 && !checkedLegacyPeminjaman && !snap.metadata?.fromCache) {
           checkedLegacyPeminjaman = true;
@@ -831,18 +835,14 @@ export const PerpustakaanTab: React.FC<Props> = ({
           return;
         }
         mergeAndSortLoans();
-      },
-      (err) => {
-        logFirestoreError(err, OperationType.LIST, `schools/${npsn}/peminjaman_perpustakaan`);
-      }
-    );
+      })
+      .catch((err) => {
+        if (!cancelled) logFirestoreError(err, OperationType.LIST, `schools/${npsn}/peminjaman_perpustakaan`);
+      });
 
     return () => {
-      unsubBooks();
+      cancelled = true;
       unsubBooksBundle();
-      unsubLogs();
-      unsubPinjaman();
-      unsubLegacyLoans();
     };
   }, [profile?.npsn, retryNonce]);
 

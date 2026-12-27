@@ -31,7 +31,6 @@ import {
   doc,
   getDocs,
   limit,
-  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
@@ -1078,25 +1077,28 @@ export const MediaAjarTab: React.FC<Props> = ({
       },
     });
 
-    const unsubscribe = onSnapshot(
-      q,
-      (snapshot) => {
+    let cancelled = false;
+    void getDocs(q)
+      .then((snapshot) => {
+        if (cancelled) return;
         if (snapshot.empty && !checkedLegacy && !snapshot.metadata?.fromCache) {
           checkedLegacy = true;
           void getDocs(query(collection(db, 'media_ajar'), limit(100)))
             .then((legacySnap) => {
+              if (cancelled) return;
               collectionRows = legacySnap.docs.map((d) => mapDocLike(d.id, d.data()));
               mergeAndPublish(true);
             })
             .catch(() => {
-              mergeAndPublish(false);
+              if (!cancelled) mergeAndPublish(false);
             });
           return;
         }
         collectionRows = snapshot.docs.map((d) => mapDocLike(d.id, d.data()));
         mergeAndPublish(!snapshot.metadata?.fromCache);
-      },
-      (err) => {
+      })
+      .catch((err) => {
+        if (cancelled) return;
         setIsLoading(false);
         const latestCached = readLocalJsonWithMigration<MediaAjarItem[]>(
           storageKeys.canonical,
@@ -1108,11 +1110,10 @@ export const MediaAjarTab: React.FC<Props> = ({
           setLoadError(`Gagal memuat daftar media ajar dari Firestore (${summary}).`);
         }
         logFirestoreError(err, OperationType.GET, `schools/${npsn}/media_ajar`);
-      }
-    );
+      });
 
     return () => {
-      unsubscribe();
+      cancelled = true;
       unsubBundle();
     };
   }, [accessProfile, selectedAdminKelasFilter, profile?.npsn, retryNonce]);

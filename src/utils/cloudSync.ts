@@ -3,7 +3,6 @@ import {
   getDoc,
   setDoc,
   writeBatch,
-  onSnapshot,
   serverTimestamp,
   deleteField,
 } from 'firebase/firestore';
@@ -951,77 +950,66 @@ export async function pullAllDataFromCloud(): Promise<CloudSyncPayload | null> {
 }
 
 /**
- * Listener realtime untuk perubahan data di perangkat lain (schools/{npsn}/school_data/primary_data)
+ * One-time fetch perubahan data cloud (schools/{npsn}/school_data/primary_data) tanpa onSnapshot
  */
 export function subscribeToCloudChanges(
   onDataChanged: (data: CloudSyncPayload) => void
 ): () => void {
-  let checkedLegacy = false;
-  try {
-    const docRef = tenantDoc(PRIMARY_DOC_PATH, PRIMARY_DOC_ID);
-    const unsubscribe = onSnapshot(
-      docRef,
-      (snapshot) => {
-        if (snapshot.exists()) {
-          const data = snapshot.data() as CloudSyncPayload;
-          onDataChanged(data);
-        } else if (!checkedLegacy && !snapshot.metadata?.fromCache) {
-          checkedLegacy = true;
-          void getDoc(doc(db, PRIMARY_DOC_PATH, PRIMARY_DOC_ID))
-            .then((legacySnap) => {
-              if (legacySnap.exists()) {
-                onDataChanged(legacySnap.data() as CloudSyncPayload);
-              }
-            })
-            .catch(() => {});
+  let cancelled = false;
+  if (isFirestoreQuotaPaused()) return () => {};
+  const docRef = tenantDoc(PRIMARY_DOC_PATH, PRIMARY_DOC_ID);
+  void getDoc(docRef)
+    .then(async (snapshot) => {
+      if (cancelled) return;
+      if (snapshot.exists()) {
+        onDataChanged(snapshot.data() as CloudSyncPayload);
+      } else if (!snapshot.metadata?.fromCache) {
+        const legacySnap = await getDoc(doc(db, PRIMARY_DOC_PATH, PRIMARY_DOC_ID));
+        if (!cancelled && legacySnap.exists()) {
+          onDataChanged(legacySnap.data() as CloudSyncPayload);
         }
-      },
-      (error) => {
-        console.warn('Realtime cloud listener info:', error.message);
       }
-    );
-    return unsubscribe;
-  } catch (e) {
-    console.warn('Gagal memasang realtime sync:', e);
-    return () => {};
-  }
+    })
+    .catch((error) => {
+      if (!cancelled) console.warn('Cloud primary_data fetch info:', error?.message);
+    });
+  return () => {
+    cancelled = true;
+  };
 }
 
 /**
- * Listener realtime untuk dokumen cadangan cloud (schools/{npsn}/backups/latest)
+ * One-time fetch dokumen cadangan cloud (schools/{npsn}/backups/latest) tanpa onSnapshot
  */
 export function subscribeToCloudBackupDoc(
   onUpdate: (meta: CloudBackupDocMeta | null) => void,
   onError?: (err: any) => void
 ): () => void {
-  let checkedLegacy = false;
-  try {
-    const docRef = tenantDoc(BACKUP_DOC_PATH, BACKUP_DOC_ID);
-    return onSnapshot(
-      docRef,
-      (snapshot) => {
-        if (snapshot.exists()) {
-          onUpdate(snapshot.data() as CloudBackupDocMeta);
-        } else if (!checkedLegacy && !snapshot.metadata?.fromCache) {
-          checkedLegacy = true;
-          void getDoc(doc(db, BACKUP_DOC_PATH, BACKUP_DOC_ID))
-            .then((legacySnap) => {
-              onUpdate(legacySnap.exists() ? (legacySnap.data() as CloudBackupDocMeta) : null);
-            })
-            .catch(() => onUpdate(null));
-        } else {
-          onUpdate(null);
+  let cancelled = false;
+  if (isFirestoreQuotaPaused()) return () => {};
+  const docRef = tenantDoc(BACKUP_DOC_PATH, BACKUP_DOC_ID);
+  void getDoc(docRef)
+    .then(async (snapshot) => {
+      if (cancelled) return;
+      if (snapshot.exists()) {
+        onUpdate(snapshot.data() as CloudBackupDocMeta);
+      } else if (!snapshot.metadata?.fromCache) {
+        const legacySnap = await getDoc(doc(db, BACKUP_DOC_PATH, BACKUP_DOC_ID));
+        if (!cancelled) {
+          onUpdate(legacySnap.exists() ? (legacySnap.data() as CloudBackupDocMeta) : null);
         }
-      },
-      (error) => {
-        console.warn('Backup listener info:', error?.message);
-        if (onError) onError(error);
+      } else {
+        onUpdate(null);
       }
-    );
-  } catch (e) {
-    if (onError) onError(e);
-    return () => {};
-  }
+    })
+    .catch((error) => {
+      if (cancelled) return;
+      console.warn('Backup fetch info:', error?.message);
+      if (onError) onError(error);
+    });
+  return () => {
+    cancelled = true;
+  };
 }
 
 /**

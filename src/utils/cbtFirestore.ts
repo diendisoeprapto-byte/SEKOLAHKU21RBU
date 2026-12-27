@@ -2,7 +2,6 @@ import {
   collection,
   doc,
   writeBatch,
-  onSnapshot,
   getDocs,
   getDoc,
   deleteDoc,
@@ -453,26 +452,29 @@ export async function fetchCbtExamsFromFirestore(): Promise<CBTExam[]> {
 }
 
 /**
- * Memasang real-time onSnapshot listener untuk koleksi 'cbt_exams' di Firestore.
+ * Mengambil koleksi 'cbt_exams' 1 kali dengan getDocs() (tanpa onSnapshot).
  */
 export function subscribeToCbtExamsCollection(
   onUpdate: (exams: CBTExam[]) => void,
   onError?: (err: any) => void
 ): () => void {
-  try {
-    const colRef = collection(db, CBT_EXAMS_COLLECTION);
-    return onSnapshot(
-      colRef,
-      (snapshot) => {
-        onUpdate(assembleCbtExamsFromSnapshot(snapshot));
-      },
-      (error) => {
-        console.warn('CBT exams onSnapshot listener info:', error?.message);
-        if (onError) onError(error);
+  let cancelled = false;
+  if (isFirestoreQuotaPaused()) return () => {};
+  void getDocs(collection(db, CBT_EXAMS_COLLECTION))
+    .then((snapshot) => {
+      if (cancelled) return;
+      if (!snapshot.metadata?.fromCache) {
+        recordFirestoreReads(snapshot.size || 1);
       }
-    );
-  } catch (error) {
-    console.warn('Gagal memasang listener cbt_exams:', error);
-    return () => {};
-  }
+      onUpdate(assembleCbtExamsFromSnapshot(snapshot));
+    })
+    .catch((error) => {
+      if (cancelled) return;
+      if (isQuotaExhaustedError(error)) markFirestoreQuotaPaused(error);
+      console.warn('CBT exams fetch info:', error?.message);
+      if (onError) onError(error);
+    });
+  return () => {
+    cancelled = true;
+  };
 }

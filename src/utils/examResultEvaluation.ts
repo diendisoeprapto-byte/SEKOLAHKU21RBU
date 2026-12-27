@@ -1,4 +1,4 @@
-import { doc, onSnapshot } from 'firebase/firestore';
+import { doc, getDoc } from 'firebase/firestore';
 import { CBTQuestion, Subject } from '../types';
 import {
   db,
@@ -208,29 +208,26 @@ export function subscribeToExamEvalSettings(
     window.addEventListener(EXAM_EVAL_SETTINGS_EVENT, handleLocal);
   }
 
-  let unsubFirestore = () => {};
-  try {
-    unsubFirestore = onSnapshot(
-      doc(db, 'schools', safeNpsn, 'settings', 'exam_result_eval'),
-      (snap) => {
-        if (!snap.exists()) return;
-        const data = snap.data() as Partial<ExamEvalSettings> | undefined;
-        if (!data) return;
-        const normalized = normalizeExamEvalSettings(data);
-        try {
-          safeSetLocalStorage(EXAM_EVAL_SETTINGS_STORAGE_KEY, JSON.stringify(normalized));
-        } catch {
-          // ignore
-        }
-        onSync(normalized);
-      },
-      (err) => {
-        console.warn('Exam evaluation settings listener warning:', err);
+  let cancelled = false;
+  const unsubFirestore = () => {
+    cancelled = true;
+  };
+  void getDoc(doc(db, 'schools', safeNpsn, 'settings', 'exam_result_eval'))
+    .then((snap) => {
+      if (cancelled || !snap.exists()) return;
+      const data = snap.data() as Partial<ExamEvalSettings> | undefined;
+      if (!data) return;
+      const normalized = normalizeExamEvalSettings(data);
+      try {
+        safeSetLocalStorage(EXAM_EVAL_SETTINGS_STORAGE_KEY, JSON.stringify(normalized));
+      } catch {
+        // ignore
       }
-    );
-  } catch {
-    // ignore listener error
-  }
+      onSync(normalized);
+    })
+    .catch((err) => {
+      if (!cancelled) console.warn('Exam evaluation settings fetch warning:', err);
+    });
 
   return () => {
     if (typeof window !== 'undefined') {

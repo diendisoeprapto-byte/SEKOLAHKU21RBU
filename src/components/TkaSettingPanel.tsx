@@ -1,8 +1,10 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import * as XLSX from 'xlsx';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { collection, onSnapshot } from 'firebase/firestore';
+import { collection, getDocs, query, where } from 'firebase/firestore';
+import { useSmartPolling } from '../hooks/useSmartPolling';
+import { RefreshStatusBar } from './common/RefreshStatusBar';
 import {
   AlertCircle,
   Calendar,
@@ -36,7 +38,8 @@ import {
 } from '../types';
 import { getLocalTimeStr, getLocalTodayStr, formatTanggalIndo } from '../utils/dateUtils';
 import { getActiveSchoolNpsn } from '../utils/examAnswerKeyFirestore';
-import { db } from '../utils/firebase';
+import { db, isFirestoreQuotaPaused, isQuotaExhaustedError, markFirestoreQuotaPaused } from '../utils/firebase';
+import { recordFirestoreReads } from '../utils/firestoreQuotaTracker';
 import { TKA_JENIS_LIST } from '../data/defaultData';
 import {
   AttendanceRecordItem,
@@ -47,6 +50,7 @@ import {
 import {
   TKA_SUBMISSIONS_COLLECTION,
   deleteSingleTkaSubmissionFromFirestore,
+  extractBaseTkaPaket,
 } from '../utils/tkaFirestore';
 import {
   buildDefaultTkaSessionConfig,
@@ -126,34 +130,46 @@ export const TkaSettingPanel: React.FC<TkaSettingPanelProps> = ({
     return () => window.clearInterval(timer);
   }, []);
 
-  // Scoped listener untuk Monitor Live Sesi TKA (unsubscribe otomatis saat keluar menu)
-  useEffect(() => {
-    if (!hasAccess) return;
-    let isMounted = true;
-    const unsub = onSnapshot(
-      collection(db, TKA_SUBMISSIONS_COLLECTION),
-      (snapshot) => {
-        if (!isMounted) return;
-        const rows: TKASubmissionItem[] = [];
-        snapshot.forEach((docSnap) => {
-          const raw = docSnap.data() as any;
-          const { serverTime: _st, ...rest } = raw || {};
-          rows.push({
-            ...(rest as TKASubmissionItem),
-            id: docSnap.id,
-          });
-        });
-        setLiveSubmissions(rows);
-      },
-      (err) => {
-        console.warn('Monitor Live TKA listener warning:', err?.message || err);
+  // One-time fetch + Smart Polling 5 menit untuk Monitor Sesi TKA (filter paketId bila dipilih)
+  const fetchLiveTkaSubmissions = useCallback(async () => {
+    if (!hasAccess || isFirestoreQuotaPaused()) return;
+    try {
+      const colRef = collection(db, TKA_SUBMISSIONS_COLLECTION);
+      const q =
+        monitorPaketFilter !== 'all'
+          ? query(colRef, where('paketDasar', '==', extractBaseTkaPaket(monitorPaketFilter)))
+          : colRef;
+      const snapshot = await getDocs(q);
+      if (!snapshot.metadata?.fromCache) {
+        recordFirestoreReads(snapshot.size || 1);
       }
-    );
-    return () => {
-      isMounted = false;
-      unsub();
-    };
-  }, [hasAccess]);
+      const rows: TKASubmissionItem[] = [];
+      snapshot.forEach((docSnap) => {
+        const raw = docSnap.data() as any;
+        const { serverTime: _st, ...rest } = raw || {};
+        rows.push({
+          ...(rest as TKASubmissionItem),
+          id: docSnap.id,
+        });
+      });
+      setLiveSubmissions(rows);
+    } catch (err: any) {
+      if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
+      console.warn('Monitor TKA fetch warning:', err?.message || err);
+    }
+  }, [hasAccess, monitorPaketFilter]);
+
+  const {
+    lastUpdated: monitorLastUpdated,
+    isRefreshing: isRefreshingMonitor,
+    refresh: handleRefreshMonitor,
+    markUpdated: markMonitorUpdated,
+  } = useSmartPolling({
+    fetchData: fetchLiveTkaSubmissions,
+    intervalMs: 5 * 60 * 1000, // Auto-refresh 5 menit hanya saat tab aktif
+    enabled: hasAccess,
+    deps: [hasAccess, monitorPaketFilter],
+  });
 
   // Subscribe config from Firestore
   useEffect(() => {
@@ -550,6 +566,7 @@ export const TkaSettingPanel: React.FC<TkaSettingPanelProps> = ({
     setUnlockingStudentId(student.id);
     setFeedback(null);
     try {
+      const deletedSubIds = new Set(matchedSubmissions.map((s) => s?.id).filter(Boolean) as string[]);
       for (const sub of matchedSubmissions) {
         if (sub?.id) {
           await deleteSingleTkaSubmissionFromFirestore(sub.id);
@@ -561,6 +578,10 @@ export const TkaSettingPanel: React.FC<TkaSettingPanelProps> = ({
           studentName: student.nama,
           paket: sub?.paket || (monitorPaketFilter !== 'all' ? monitorPaketFilter : undefined),
         });
+      }
+      if (deletedSubIds.size > 0) {
+        setLiveSubmissions((prev) => prev.filter((item) => !item.id || !deletedSubIds.has(item.id)));
+        markMonitorUpdated();
       }
 
       if (matchedSubmissions.length === 0) {
@@ -1410,19 +1431,27 @@ export const TkaSettingPanel: React.FC<TkaSettingPanelProps> = ({
         )}
       </div>
 
-      {/* Monitor Sesi TKA Real-Time & Izin Susulan */}
+      {/* Monitor Sesi TKA & Izin Susulan */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 border-b border-slate-100 pb-4">
           <div>
             <h3 className="text-lg font-bold text-slate-900 flex items-center gap-2">
-              <Radio className="w-5 h-5 text-emerald-600 animate-pulse" />
-              Monitor Sesi TKA Real-Time &amp; Izin Susulan
+              <Radio className="w-5 h-5 text-emerald-600" />
+              Monitor Sesi TKA &amp; Izin Susulan
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              Pantau status pengerjaan siswa secara langsung dari koleksi <code className="font-mono">tka_submissions</code> dan buka kunci bila siswa perlu mengikuti ujian susulan.
+              Pantau status pengerjaan siswa dari koleksi <code className="font-mono">tka_submissions</code> dan buka kunci bila siswa perlu mengikuti ujian susulan.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <RefreshStatusBar
+              onRefresh={handleRefreshMonitor}
+              isRefreshing={isRefreshingMonitor}
+              lastUpdated={monitorLastUpdated}
+              badgeLabel="Auto-Refresh 5 Menit"
+              badgeTone="sky"
+              compact
+            />
             <span className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-800 text-xs font-bold">
               Total: {monitorCounts.total}
             </span>

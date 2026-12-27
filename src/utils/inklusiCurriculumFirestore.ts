@@ -9,7 +9,6 @@ import {
   setDoc,
   query,
   limit,
-  onSnapshot,
   Unsubscribe,
   writeBatch,
 } from 'firebase/firestore';
@@ -209,17 +208,18 @@ export function subscribeToInklusiCurriculum(
 
   let checkedLegacyBundled = false;
 
+  let cancelled = false;
+  if (isFirestoreQuotaPaused()) return () => {};
   const colRef = collection(db, 'schools', tenant, INKLUSI_CP_TP_COLLECTION);
-  const unsubSplit = onSnapshot(
-    query(colRef, limit(500)),
-    (snapshot) => {
+  void getDocs(query(colRef, limit(500)))
+    .then(async (snapshot) => {
+      if (cancelled) return;
       if (!snapshot.empty) {
         const byId = new Map<string, InklusiCpTpItem>();
         snapshot.forEach((d) => {
           const data = d.data() as Record<string, any>;
           if (!data || typeof data !== 'object') return;
 
-          // Format dokumen terpecah per [jenis_inklusi]_[kelas_fase]_[mata_pelajaran]
           if (data.itemsById && typeof data.itemsById === 'object') {
             Object.entries(data.itemsById).forEach(([k, raw]: [string, any]) => {
               if (raw && typeof raw === 'object' && raw.deskripsi_tp) {
@@ -233,7 +233,6 @@ export function subscribeToInklusiCurriculum(
             return;
           }
 
-          // Format lama: dokumen tunggal per item
           if (data.deskripsi_tp) {
             const item = normalizeInklusiItem({
               ...(data as InklusiCpTpItem),
@@ -251,46 +250,45 @@ export function subscribeToInklusiCurriculum(
         return;
       }
 
-      // Fallback baca bundled/cp_tp.inklusiById sekali saja jika koleksi terpisah kosong
       if (snapshot.empty && !snapshot.metadata?.fromCache && !checkedLegacyBundled) {
         checkedLegacyBundled = true;
-        void getDoc(doc(db, 'schools', tenant, 'bundled', IMMUTABLE_BUNDLE_IDS.CP_TP))
-          .then((bundleSnap) => {
-            if (!bundleSnap.exists()) return;
-            const bundleData = bundleSnap.data() as Record<string, any>;
-            const clearedAt = Number(bundleData?.inklusiClearedAt || 0);
-            const bucket = bundleData?.inklusiById;
-            if (bucket && typeof bucket === 'object') {
-              const list: InklusiCpTpItem[] = [];
-              Object.values(bucket).forEach((raw: any) => {
-                if (raw && typeof raw === 'object' && raw.deskripsi_tp) {
-                  const itemTs = Date.parse(String(raw.updatedAt || '')) || 0;
-                  if (!clearedAt || itemTs >= clearedAt) {
-                    list.push(normalizeInklusiItem(raw as InklusiCpTpItem));
-                  }
+        try {
+          const bundleSnap = await getDoc(doc(db, 'schools', tenant, 'bundled', IMMUTABLE_BUNDLE_IDS.CP_TP));
+          if (cancelled || !bundleSnap.exists()) return;
+          const bundleData = bundleSnap.data() as Record<string, any>;
+          const clearedAt = Number(bundleData?.inklusiClearedAt || 0);
+          const bucket = bundleData?.inklusiById;
+          if (bucket && typeof bucket === 'object') {
+            const list: InklusiCpTpItem[] = [];
+            Object.values(bucket).forEach((raw: any) => {
+              if (raw && typeof raw === 'object' && raw.deskripsi_tp) {
+                const itemTs = Date.parse(String(raw.updatedAt || '')) || 0;
+                if (!clearedAt || itemTs >= clearedAt) {
+                  list.push(normalizeInklusiItem(raw as InklusiCpTpItem));
                 }
-              });
-              if (list.length > 0) {
-                setLocalInklusiCpTpItems(list);
-                onChange(list);
               }
-            } else if (clearedAt > 0) {
-              setLocalInklusiCpTpItems([]);
-              onChange([]);
+            });
+            if (list.length > 0) {
+              setLocalInklusiCpTpItems(list);
+              onChange(list);
             }
-          })
-          .catch((err) => {
-            console.warn('Fallback bundled CP/TP Inklusi:', err);
-          });
+          } else if (clearedAt > 0) {
+            setLocalInklusiCpTpItems([]);
+            onChange([]);
+          }
+        } catch (err) {
+          console.warn('Fallback bundled CP/TP Inklusi:', err);
+        }
       }
-    },
-    (err) => {
-      onError?.(err instanceof Error ? err : new Error(String(err || 'Gagal sinkronisasi inklusi')));
-    }
-  );
+    })
+    .catch((err) => {
+      if (!cancelled) {
+        onError?.(err instanceof Error ? err : new Error(String(err || 'Gagal mengambil inklusi')));
+      }
+    });
 
   return () => {
-    unsubSplit();
+    cancelled = true;
   };
 }
 

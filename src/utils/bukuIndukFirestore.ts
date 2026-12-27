@@ -2,7 +2,7 @@ import {
   collection,
   doc,
   getDoc,
-  onSnapshot,
+  getDocs,
   setDoc,
   query,
   orderBy,
@@ -247,9 +247,13 @@ export function subscribeToBukuIndukCollection(
   const colRef = collection(db, 'schools', tenant, 'buku_induk');
   const q = query(colRef, orderBy('nama'), limit(500));
 
-  const unsubCol = onSnapshot(
-    q,
-    (snapshot) => {
+  let cancelled = false;
+  const unsubCol = () => {
+    cancelled = true;
+  };
+  void getDocs(q)
+    .then((snapshot) => {
+      if (cancelled) return;
       const merged: Record<string, BukuIndukRecord> = { ...getLocalBukuIndukMap() };
       snapshot.forEach((d) => {
         const data = d.data() as BukuIndukRecord;
@@ -265,12 +269,13 @@ export function subscribeToBukuIndukCollection(
       });
       setLocalBukuIndukMap(merged);
       onChange(merged);
-    },
-    (err) => {
-      console.warn('Listener Buku Induk Firestore:', err);
-      onError?.(err);
-    }
-  );
+    })
+    .catch((err) => {
+      if (!cancelled) {
+        console.warn('Fetch Buku Induk Firestore:', err);
+        onError?.(err);
+      }
+    });
 
   const unsubBundled = subscribeToBundledDoc<Record<string, any>>({
     bundleId: IMMUTABLE_BUNDLE_IDS.BUKU_INDUK,

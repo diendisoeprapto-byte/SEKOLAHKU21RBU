@@ -1,11 +1,11 @@
 import {
   collection,
   doc,
+  getDoc,
   getDocs,
   setDoc,
   deleteDoc,
   writeBatch,
-  onSnapshot,
   serverTimestamp,
 } from 'firebase/firestore';
 import { db, guardReadOnlyFirestore, isFirestoreQuotaPaused, isQuotaExhaustedError, markFirestoreQuotaPaused } from './firebase';
@@ -22,9 +22,11 @@ export function getInventoryCollectionRef(npsn?: string) {
 export function subscribeToInventoryItems(npsn: string | undefined, callback: (items: InventoryItem[]) => void) {
   const tenant = getActiveSchoolNpsn(npsn);
   const colRef = collection(db, SCHOOLS_COLLECTION, tenant, INVENTORY_SUBCOLLECTION);
-  return onSnapshot(
-    colRef,
-    (snapshot) => {
+  let cancelled = false;
+  if (isFirestoreQuotaPaused()) return () => {};
+  void getDocs(colRef)
+    .then((snapshot) => {
+      if (cancelled) return;
       const list: InventoryItem[] = [];
       snapshot.forEach((docSnap) => {
         const data = docSnap.data() as InventoryItem;
@@ -33,12 +35,16 @@ export function subscribeToInventoryItems(npsn: string | undefined, callback: (i
         }
       });
       callback(list);
-    },
-    (err) => {
-      console.warn('Inventory subscription warning:', err);
-      callback([]);
-    }
-  );
+    })
+    .catch((err) => {
+      if (!cancelled) {
+        console.warn('Inventory fetch warning:', err);
+        callback([]);
+      }
+    });
+  return () => {
+    cancelled = true;
+  };
 }
 
 export async function saveInventoryItemToFirestore(item: InventoryItem, npsn?: string): Promise<boolean> {
@@ -132,9 +138,11 @@ export function subscribeToInventoryRooms(
 ) {
   const tenant = getActiveSchoolNpsn(npsn);
   const schoolDocRef = doc(db, SCHOOLS_COLLECTION, tenant);
-  return onSnapshot(
-    schoolDocRef,
-    (docSnap) => {
+  let cancelled = false;
+  if (isFirestoreQuotaPaused()) return () => {};
+  void getDoc(schoolDocRef)
+    .then((docSnap) => {
+      if (cancelled) return;
       if (docSnap.exists()) {
         const data = docSnap.data();
         if (Array.isArray(data?.inventoryRooms)) {
@@ -146,11 +154,13 @@ export function subscribeToInventoryRooms(
         }
       }
       callback(null);
-    },
-    () => {
-      callback(null);
-    }
-  );
+    })
+    .catch(() => {
+      if (!cancelled) callback(null);
+    });
+  return () => {
+    cancelled = true;
+  };
 }
 
 export async function saveInventoryRoomsToFirestore(

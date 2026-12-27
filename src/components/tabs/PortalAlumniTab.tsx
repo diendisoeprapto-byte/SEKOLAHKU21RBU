@@ -23,7 +23,6 @@ import {
   deleteDoc,
   doc,
   getDocs,
-  onSnapshot,
   setDoc,
   updateDoc,
   writeBatch,
@@ -436,11 +435,17 @@ export const PortalAlumniTab: React.FC<Props> = ({
   // Print Area HTML
   const [printHtml, setPrintHtml] = useState<string>('');
 
-  // Realtime Firestore Listener on `alumni`
+  // One-time Firestore fetch on `alumni` (tanpa onSnapshot/polling)
   useEffect(() => {
-    const unsub = onSnapshot(
-      collection(db, 'alumni'),
-      (snap) => {
+    let cancelled = false;
+    const loadAlumni = async () => {
+      if (isFirestoreQuotaPaused()) {
+        setLoading(false);
+        return;
+      }
+      try {
+        const snap = await getDocs(collection(db, 'alumni'));
+        if (cancelled) return;
         const list: AlumniRecord[] = [];
         snap.forEach((d) => {
           list.push(normalizeAlumni(d.id, d.data()));
@@ -451,14 +456,17 @@ export const PortalAlumniTab: React.FC<Props> = ({
           return (a.biodata.nama || '').localeCompare(b.biodata.nama || '', 'id', { sensitivity: 'base' });
         });
         setAlumniList(list);
-        setLoading(false);
-      },
-      (err) => {
-        console.error('Firestore alumni listener error:', err);
-        setLoading(false);
+      } catch (err) {
+        if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
+        console.error('Firestore alumni fetch error:', err);
+      } finally {
+        if (!cancelled) setLoading(false);
       }
-    );
-    return () => unsub();
+    };
+    void loadAlumni();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const uniqueYears = useMemo(() => {

@@ -49,6 +49,8 @@ import {
   subscribeClassSchedule,
 } from '../../utils/attendanceSchedule';
 import { AttendanceSchedulePanel } from '../AttendanceSchedulePanel';
+import { useSmartPolling } from '../../hooks/useSmartPolling';
+import { RefreshStatusBar } from '../common/RefreshStatusBar';
 
 interface Props {
   students: Student[];
@@ -64,6 +66,7 @@ interface Props {
   showToast: (msg: string, type?: 'success' | 'error') => void;
   onOpenZoom?: (url: string, title: string) => void;
   isReadOnly?: boolean;
+  onRefreshAttendanceDate?: (dateKey: string) => Promise<void>;
 }
 
 export const LaporanAbsensiTab: React.FC<Props> = ({
@@ -80,10 +83,26 @@ export const LaporanAbsensiTab: React.FC<Props> = ({
   showToast,
   onOpenZoom,
   isReadOnly = false,
+  onRefreshAttendanceDate,
 }) => {
   const [selectedMonth, setSelectedMonth] = useState(() =>
     getDefaultMonthForSemester(activeYear, activeSemester, getLocalTodayStr())
   );
+
+  const {
+    lastUpdated: attendanceLastUpdated,
+    isRefreshing: isRefreshingAttendance,
+    refresh: refreshAttendance,
+  } = useSmartPolling({
+    fetchData: async () => {
+      if (onRefreshAttendanceDate) {
+        await onRefreshAttendanceDate(getLocalTodayStr());
+      }
+    },
+    intervalMs: 10 * 60 * 1000,
+    enabled: Boolean(onRefreshAttendanceDate),
+    deps: [activeClass],
+  });
 
   useEffect(() => {
     setSelectedMonth(getDefaultMonthForSemester(activeYear, activeSemester, getLocalTodayStr()));
@@ -505,24 +524,36 @@ export const LaporanAbsensiTab: React.FC<Props> = ({
             </h3>
           </div>
         </div>
-        {!isReadOnly && (
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => onNavigateTab('absensi')}
-              className="bg-emerald-600 hover:bg-emerald-700 text-white font-display font-extrabold px-3.5 py-2 rounded-xl text-xs transition flex items-center gap-1.5 cursor-pointer"
-            >
-              <Clock className="w-4 h-4" /> Ke Scan Absensi
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigateTab('kalender')}
-              className="bg-rose-50 hover:bg-rose-600 hover:text-white text-rose-800 border border-rose-200 font-display font-extrabold px-3.5 py-2 rounded-xl text-xs transition flex items-center gap-1.5 cursor-pointer"
-            >
-              <Calendar className="w-4 h-4" /> Ke Kalender Pendidikan
-            </button>
-          </div>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {onRefreshAttendanceDate && (
+            <RefreshStatusBar
+              onRefresh={refreshAttendance}
+              isRefreshing={isRefreshingAttendance}
+              lastUpdated={attendanceLastUpdated}
+              badgeLabel="Auto-Refresh 10 Menit"
+              badgeTone="emerald"
+              compact
+            />
+          )}
+          {!isReadOnly && (
+            <>
+              <button
+                type="button"
+                onClick={() => onNavigateTab('absensi')}
+                className="bg-emerald-600 hover:bg-emerald-700 text-white font-display font-extrabold px-3.5 py-2 rounded-xl text-xs transition flex items-center gap-1.5 cursor-pointer"
+              >
+                <Clock className="w-4 h-4" /> Ke Scan Absensi
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigateTab('kalender')}
+                className="bg-rose-50 hover:bg-rose-600 hover:text-white text-rose-800 border border-rose-200 font-display font-extrabold px-3.5 py-2 rounded-xl text-xs transition flex items-center gap-1.5 cursor-pointer"
+              >
+                <Calendar className="w-4 h-4" /> Ke Kalender Pendidikan
+              </button>
+            </>
+          )}
+        </div>
       </div>
 
       <div className="bg-white p-6 rounded-3xl shadow-md border border-slate-100 space-y-6">

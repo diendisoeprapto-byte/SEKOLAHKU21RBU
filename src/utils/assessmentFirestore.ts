@@ -4,7 +4,6 @@ import {
   getDoc,
   getDocs,
   limit,
-  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
@@ -603,63 +602,50 @@ export function subscribeToClassAssessmentsBundle(params: {
 }): () => void {
   if (!params.className || !params.semester) return () => {};
   const npsn = resolveTenantNpsn(params.npsn);
-  const unsubs: Array<() => void> = [];
+  let cancelled = false;
+  if (isFirestoreQuotaPaused()) return () => {};
 
-  try {
-    const splitQ = query(
-      collection(db, 'schools', npsn, ASSESSMENTS_COLLECTION),
-      where('className', '==', params.className),
-      limit(150)
-    );
-    unsubs.push(
-      onSnapshot(
-        splitQ,
-        (snap) => {
-          let changed = false;
-          snap.forEach((d) => {
-            const { updated } = applySplitAssessmentDoc(d.data(), {
-              academicYear: params.academicYear,
-              semester: params.semester,
-              className: params.className,
-            });
-            if (updated) changed = true;
-          });
-          if (changed) params.onUpdate();
-        },
-        (err) => {
-          console.warn('Class split assessments listener warning:', err);
-        }
-      )
-    );
+  const splitQ = query(
+    collection(db, 'schools', npsn, ASSESSMENTS_COLLECTION),
+    where('className', '==', params.className),
+    limit(150)
+  );
+  const bundleId = getImmutableAssessmentsBundleId(params.className, params.semester);
 
-    const bundleId = getImmutableAssessmentsBundleId(params.className, params.semester);
-    unsubs.push(
-      onSnapshot(
-        doc(db, 'schools', npsn, 'bundled', bundleId),
-        (snap) => {
-          if (!snap.exists()) return;
-          const { subjectsUpdated } = applyClassAssessmentBundleData(snap.data(), {
-            academicYear: params.academicYear,
-            semester: params.semester,
-            className: params.className,
-          });
-          if (subjectsUpdated) params.onUpdate();
-        },
-        (err) => {
-          console.warn('Class assessments bundle listener warning:', err);
-        }
-      )
-    );
-  } catch {
-    // ignore listener errors
-  }
+  void getDocs(splitQ)
+    .then((snap) => {
+      if (cancelled) return;
+      let changed = false;
+      snap.forEach((d) => {
+        const { updated } = applySplitAssessmentDoc(d.data(), {
+          academicYear: params.academicYear,
+          semester: params.semester,
+          className: params.className,
+        });
+        if (updated) changed = true;
+      });
+      if (changed) params.onUpdate();
+    })
+    .catch((err) => {
+      if (!cancelled) console.warn('Class split assessments fetch warning:', err);
+    });
+
+  void getDoc(doc(db, 'schools', npsn, 'bundled', bundleId))
+    .then((snap) => {
+      if (cancelled || !snap.exists()) return;
+      const { subjectsUpdated } = applyClassAssessmentBundleData(snap.data(), {
+        academicYear: params.academicYear,
+        semester: params.semester,
+        className: params.className,
+      });
+      if (subjectsUpdated) params.onUpdate();
+    })
+    .catch((err) => {
+      if (!cancelled) console.warn('Class assessments bundle fetch warning:', err);
+    });
 
   return () => {
-    unsubs.forEach((u) => {
-      try {
-        u();
-      } catch {}
-    });
+    cancelled = true;
   };
 }
 
@@ -671,82 +657,65 @@ export function subscribeToAssessmentDoc(
   const npsn = resolveTenantNpsn();
   const parsed = parseAssessmentKey(assessKey);
   const docId = makeAssessmentDocId(assessKey);
-  const unsubs: Array<() => void> = [];
+  let cancelled = false;
+  if (isFirestoreQuotaPaused()) return () => {};
 
-  try {
-    // Dengarkan dokumen terpisah `[tahun_ajaran]_[semester]_[kelas]_[mapel]`
-    unsubs.push(
-      onSnapshot(
-        tenantDoc(ASSESSMENTS_COLLECTION, docId, npsn),
-        (snap) => {
-          if (!snap.exists()) return;
-          const payload = snap.data() as { data?: AssessmentData; count?: number };
-          if (typeof payload?.count === 'number') {
-            runWithoutStorageSync(() => {
-              setAssessmentCount(assessKey, payload.count as number);
-            });
-          }
-          if (!payload?.data || typeof payload.data !== 'object') return;
+  void getDoc(tenantDoc(ASSESSMENTS_COLLECTION, docId, npsn))
+    .then((snap) => {
+      if (cancelled || !snap.exists()) return;
+      const payload = snap.data() as { data?: AssessmentData; count?: number };
+      if (typeof payload?.count === 'number') {
+        runWithoutStorageSync(() => {
+          setAssessmentCount(assessKey, payload.count as number);
+        });
+      }
+      if (!payload?.data || typeof payload.data !== 'object') return;
+      const pending = getPendingAssessmentsMap()[assessKey];
+      const localCurrent = getStoredAssessments(assessKey);
+      const merged = pending
+        ? mergeAssessmentData(payload.data, pending.data)
+        : mergeAssessmentData(localCurrent, payload.data);
+      runWithoutStorageSync(() => {
+        saveStoredAssessments(assessKey, merged);
+      });
+      onUpdate(merged);
+    })
+    .catch((err) => {
+      if (!cancelled) console.warn('Assessment split doc fetch warning:', err);
+    });
+
+  if (parsed) {
+    const bundleId = getImmutableAssessmentsBundleId(parsed.className, parsed.semester);
+    const subEntryKey = makeSubjectEntryKey(parsed.academicYear, parsed.subjectId);
+    void getDoc(doc(db, 'schools', npsn, 'bundled', bundleId))
+      .then((snap) => {
+        if (cancelled || !snap.exists()) return;
+        const data = snap.data() as Record<string, any>;
+        const countEntry = data?.counts?.[subEntryKey];
+        if (countEntry && typeof countEntry.count === 'number') {
+          runWithoutStorageSync(() => {
+            setAssessmentCount(assessKey, countEntry.count);
+          });
+        }
+        const subjectEntry = data?.subjects?.[subEntryKey];
+        if (subjectEntry?.data && typeof subjectEntry.data === 'object') {
           const pending = getPendingAssessmentsMap()[assessKey];
+          const remoteData = subjectEntry.data as AssessmentData;
           const localCurrent = getStoredAssessments(assessKey);
           const merged = pending
-            ? mergeAssessmentData(payload.data, pending.data)
-            : mergeAssessmentData(localCurrent, payload.data);
+            ? mergeAssessmentData(remoteData, pending.data)
+            : mergeAssessmentData(localCurrent, remoteData);
           runWithoutStorageSync(() => {
             saveStoredAssessments(assessKey, merged);
           });
           onUpdate(merged);
-        },
-        (err) => {
-          console.warn('Assessment split doc listener warning:', err);
         }
-      )
-    );
-
-    // Tetap dengarkan dokumen bundled lama untuk kompatibilitas migrasi satu arah
-    if (parsed) {
-      const bundleId = getImmutableAssessmentsBundleId(parsed.className, parsed.semester);
-      const subEntryKey = makeSubjectEntryKey(parsed.academicYear, parsed.subjectId);
-      unsubs.push(
-        onSnapshot(
-          doc(db, 'schools', npsn, 'bundled', bundleId),
-          (snap) => {
-            if (!snap.exists()) return;
-            const data = snap.data() as Record<string, any>;
-            const countEntry = data?.counts?.[subEntryKey];
-            if (countEntry && typeof countEntry.count === 'number') {
-              runWithoutStorageSync(() => {
-                setAssessmentCount(assessKey, countEntry.count);
-              });
-            }
-            const subjectEntry = data?.subjects?.[subEntryKey];
-            if (subjectEntry?.data && typeof subjectEntry.data === 'object') {
-              const pending = getPendingAssessmentsMap()[assessKey];
-              const remoteData = subjectEntry.data as AssessmentData;
-              const localCurrent = getStoredAssessments(assessKey);
-              const merged = pending
-                ? mergeAssessmentData(remoteData, pending.data)
-                : mergeAssessmentData(localCurrent, remoteData);
-              runWithoutStorageSync(() => {
-                saveStoredAssessments(assessKey, merged);
-              });
-              onUpdate(merged);
-            }
-          },
-          () => {}
-        )
-      );
-    }
-  } catch {
-    // ignore listener setup error
+      })
+      .catch(() => {});
   }
 
   return () => {
-    unsubs.forEach((u) => {
-      try {
-        u();
-      } catch {}
-    });
+    cancelled = true;
   };
 }
 

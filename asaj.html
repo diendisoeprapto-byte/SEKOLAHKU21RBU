@@ -1111,8 +1111,8 @@
     import { initializeApp, getApps, getApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
     import {
       getFirestore,
-      onSnapshot,
       doc,
+      getDoc,
       setDoc,
       collection,
       getDocs,
@@ -2718,9 +2718,10 @@
       if (subEl) subEl.textContent = `Nilai Ijazah tiap mapel dihitung otomatis dari kombinasi berbobot Rata-rata Rapor (${bR}%) & Nilai ASAJ (${bA}%).`;
     }
 
-    function initRealtimeListeners() {
-      // Listener KOSP & Format Penomoran (settings_asaj/config)
-      onSnapshot(doc(db, 'settings_asaj', 'config'), (docSnap) => {
+    async function initRealtimeListeners() {
+      // One-time fetch KOSP & Format Penomoran (settings_asaj/config)
+      try {
+        const docSnap = await getDoc(doc(db, 'settings_asaj', 'config'));
         if (docSnap.exists()) {
           kospSettings = { ...kospSettings, ...docSnap.data() };
           const elRapor = document.getElementById('kosp-bobot-rapor');
@@ -2758,10 +2759,13 @@
           renderCetakList();
           if (session.role === 'siswa') updateStudentPortalView();
         }
-      });
+      } catch (err) {
+        console.warn('settings_asaj fetch warning:', err);
+      }
 
-      // Listener Koleksi nilai_asaj Real-time
-      onSnapshot(collection(db, 'nilai_asaj'), (snapshot) => {
+      // One-time fetch koleksi nilai_asaj (tanpa onSnapshot)
+      try {
+        const snapshot = await getDocs(collection(db, 'nilai_asaj'));
         const nextMap = {};
         snapshot.forEach((docSnap) => {
           nextMap[docSnap.id] = { ...docSnap.data(), studentId: docSnap.id };
@@ -2774,11 +2778,11 @@
         renderRekapIjazahSemuaMapel();
         renderCetakList();
         maybeAutoConnectPreviousSemesters();
-      }, (err) => {
-        console.warn('nilai_asaj listener warning:', err);
+      } catch (err) {
+        console.warn('nilai_asaj fetch warning:', err);
         firestoreNilaiLoaded = true;
         maybeAutoConnectPreviousSemesters();
-      });
+      }
     }
 
     document.querySelectorAll('.skl-fmt-input, .ijazah-fmt-input, .nin-fmt-input').forEach((el) => {

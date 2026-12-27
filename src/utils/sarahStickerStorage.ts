@@ -6,7 +6,6 @@ import {
   setDoc,
   getDocs,
   deleteDoc,
-  onSnapshot,
 } from 'firebase/firestore';
 
 export interface CustomRealisticStickerEntry {
@@ -26,7 +25,6 @@ export const SARAH_STICKERS_UPDATED_EVENT = 'serbu21-sarah-stickers-updated';
 const inMemoryStickerCache = new Map<string, CustomRealisticStickerEntry>();
 let idbHydrated = false;
 let hydratePromise: Promise<void> | null = null;
-let firestoreSubscribed = false;
 
 function openStickerDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -82,37 +80,7 @@ async function loadFromIndexedDBLocal(): Promise<CustomRealisticStickerEntry[]> 
   }
 }
 
-function setupFirestoreStickerListener() {
-  if (firestoreSubscribed || typeof window === 'undefined') return;
-  firestoreSubscribed = true;
-  try {
-    onSnapshot(
-      collection(db, STICKER_FIRESTORE_COLLECTION),
-      (snap) => {
-        let changed = false;
-        snap.forEach((d) => {
-          const data = d.data() as CustomRealisticStickerEntry;
-          if (data?.id && data?.dataUrl) {
-            const existing = inMemoryStickerCache.get(data.id);
-            if (!existing || existing.updatedAt !== data.updatedAt) {
-              inMemoryStickerCache.set(data.id, data);
-              changed = true;
-            }
-          }
-        });
-        if (changed) {
-          idbHydrated = true;
-          const allEntries = Array.from(inMemoryStickerCache.values());
-          void saveToIndexedDBLocal(allEntries);
-          window.dispatchEvent(new Event(SARAH_STICKERS_UPDATED_EVENT));
-        }
-      },
-      () => {}
-    );
-  } catch {
-    // ignore offline listener errors
-  }
-}
+// Realtime onSnapshot dihapus untuk menghemat kuota Firestore; stiker dimuat 1x via getDocs + IndexedDB.
 
 export async function hydrateCustomEndiStickers(): Promise<CustomRealisticStickerEntry[]> {
   if (typeof window === 'undefined') return [];
@@ -148,10 +116,8 @@ export async function hydrateCustomEndiStickers(): Promise<CustomRealisticSticke
         }
 
         idbHydrated = true;
-        setupFirestoreStickerListener();
       } catch {
         idbHydrated = true;
-        setupFirestoreStickerListener();
       } finally {
         if (typeof window !== 'undefined') {
           window.dispatchEvent(new Event(SARAH_STICKERS_UPDATED_EVENT));

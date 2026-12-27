@@ -3,7 +3,6 @@ import {
   deleteDoc,
   doc,
   getDocs,
-  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
@@ -450,7 +449,10 @@ export function subscribeToCbtResultsCollection(
       )
     ).slice(0, 10);
 
-    // Batasi listener real-time ke dokumen siswa itu sendiri bila akun siswa/wali murid
+    let cancelled = false;
+    if (isFirestoreQuotaPaused()) return () => {};
+
+    // Batasi query ke dokumen siswa itu sendiri bila akun siswa/wali murid
     const targetQuery =
       cleanStudentIds.length === 1
         ? query(colRef, where('studentId', '==', cleanStudentIds[0]))
@@ -458,11 +460,11 @@ export function subscribeToCbtResultsCollection(
         ? query(colRef, where('studentId', 'in', cleanStudentIds))
         : colRef;
 
-    return onSnapshot(
-      targetQuery,
-      (snapshot) => {
+    void getDocs(targetQuery)
+      .then((snapshot) => {
+        if (cancelled) return;
         if (!snapshot.metadata?.fromCache) {
-          recordFirestoreReads(snapshot.docChanges().length);
+          recordFirestoreReads(snapshot.size || 1);
         }
         const list: CBTExamResult[] = [];
         snapshot.forEach((docSnap) => {
@@ -473,14 +475,19 @@ export function subscribeToCbtResultsCollection(
         });
         const filtered = filterExamResultsByResetMeta(list);
         onUpdate(filtered);
-      },
-      (err) => {
-        console.warn('cbt_results onSnapshot listener info:', err?.message);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
+        console.warn('cbt_results fetch info:', err?.message);
         if (onError) onError(err);
-      }
-    );
+      });
+
+    return () => {
+      cancelled = true;
+    };
   } catch (err) {
-    console.warn('Gagal memasang listener cbt_results:', err);
+    console.warn('Gagal mengambil cbt_results:', err);
     return () => {};
   }
 }

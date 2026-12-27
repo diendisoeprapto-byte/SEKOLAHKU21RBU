@@ -27,8 +27,8 @@ import * as XLSX from 'xlsx';
 import {
   collection,
   doc,
+  getDoc,
   getDocs,
-  onSnapshot,
   query,
   setDoc,
   where,
@@ -555,46 +555,54 @@ export const ManajemenASAJTab: React.FC<Props> = ({
   const [isEnvelopeOpened, setIsEnvelopeOpened] = useState(false);
   const [studentResult, setStudentResult] = useState<NilaiAsajRecord | null>(null);
 
-  // Sync KOSP settings & nilai_asaj realtime from Firestore
+  // One-time fetch KOSP settings & nilai_asaj dari Firestore (tanpa onSnapshot/polling)
   useEffect(() => {
-    const unsubKosp = onSnapshot(
-      doc(db, 'settings_asaj', 'config'),
-      (snap) => {
-        if (snap.exists()) {
+    let cancelled = false;
+    const loadAsajData = async () => {
+      if (isFirestoreQuotaPaused()) {
+        setFirestoreLoaded(true);
+        return;
+      }
+      try {
+        const [kospSnap, nilaiSnap] = await Promise.all([
+          getDoc(doc(db, 'settings_asaj', 'config')).catch((err) => {
+            console.warn('settings_asaj fetch warning:', err);
+            return null;
+          }),
+          getDocs(collection(db, 'nilai_asaj')).catch((err) => {
+            console.warn('nilai_asaj fetch warning:', err);
+            return null;
+          }),
+        ]);
+        if (cancelled) return;
+        if (kospSnap && kospSnap.exists()) {
           setKosp((prev) => ({
             ...prev,
-            ...(snap.data() as Partial<KospSettingsAsaj>),
+            ...(kospSnap.data() as Partial<KospSettingsAsaj>),
             tahunPelajaran: activeYear || prev.tahunPelajaran || '2026/2027',
           }));
         }
-      },
-      (err) => console.warn('settings_asaj listener warning:', err)
-    );
-
-    const unsubNilai = onSnapshot(
-      collection(db, 'nilai_asaj'),
-      (snap) => {
-        const docs: NilaiAsajRecord[] = [];
-        snap.forEach((docSnap) => {
-          const d = docSnap.data() as NilaiAsajRecord;
-          docs.push({
-            ...d,
-            studentId: d.studentId || docSnap.id,
-            tahunPelajaran: d.tahunPelajaran || '2026/2027',
+        if (nilaiSnap) {
+          const docs: NilaiAsajRecord[] = [];
+          nilaiSnap.forEach((docSnap) => {
+            const d = docSnap.data() as NilaiAsajRecord;
+            docs.push({
+              ...d,
+              studentId: d.studentId || docSnap.id,
+              tahunPelajaran: d.tahunPelajaran || '2026/2027',
+            });
           });
-        });
-        setAllNilaiDocs(docs);
-        setFirestoreLoaded(true);
-      },
-      (err) => {
-        console.warn('nilai_asaj listener warning:', err);
-        setFirestoreLoaded(true);
+          setAllNilaiDocs(docs);
+        }
+      } catch (err) {
+        if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
+      } finally {
+        if (!cancelled) setFirestoreLoaded(true);
       }
-    );
-
+    };
+    void loadAsajData();
     return () => {
-      unsubKosp();
-      unsubNilai();
+      cancelled = true;
     };
   }, []);
 

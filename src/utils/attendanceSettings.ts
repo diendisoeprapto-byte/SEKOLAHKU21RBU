@@ -1,4 +1,4 @@
-import { doc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
+import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import {
   db,
   enqueueOutboxWrite,
@@ -177,39 +177,35 @@ export function subscribeAttendanceSettingsFromCloud(
     window.addEventListener(ATTENDANCE_SETTINGS_EVENT, handleLocalEvent);
   }
 
-  let unsubFirestore = () => {};
-  try {
-    unsubFirestore = onSnapshot(
-      doc(db, 'schools', safeNpsn, 'settings', 'attendance'),
-      (snap) => {
-        if (!snap.exists()) return;
-        const data = snap.data() as Partial<AttendanceFaceSettings> | undefined;
-        if (!data || data.minFaceMatchPercent === undefined) return;
-        // If migrating from legacy v1/v2/v3 settings, enforce new minimum default 90% until Admin explicitly saves v4 setting
-        const effectivePercent =
-          (data.policyVersion ?? 0) < ATTENDANCE_SETTINGS_POLICY_VERSION
-            ? DEFAULT_FACE_MATCH_PERCENT
-            : clampFaceMatchPercent(data.minFaceMatchPercent);
-        const normalized: AttendanceFaceSettings = {
-          minFaceMatchPercent: effectivePercent,
-          policyVersion: ATTENDANCE_SETTINGS_POLICY_VERSION,
-          updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : undefined,
-          updatedBy: typeof data.updatedBy === 'string' ? data.updatedBy : undefined,
-        };
-        try {
-          safeSetLocalStorage(ATTENDANCE_SETTINGS_STORAGE_KEY, JSON.stringify(normalized));
-        } catch {
-          // Ignore storage error
-        }
-        onSync(normalized);
-      },
-      (err) => {
-        console.warn('Attendance settings snapshot warning:', err);
+  let cancelled = false;
+  const unsubFirestore = () => {
+    cancelled = true;
+  };
+  void getDoc(doc(db, 'schools', safeNpsn, 'settings', 'attendance'))
+    .then((snap) => {
+      if (cancelled || !snap.exists()) return;
+      const data = snap.data() as Partial<AttendanceFaceSettings> | undefined;
+      if (!data || data.minFaceMatchPercent === undefined) return;
+      const effectivePercent =
+        (data.policyVersion ?? 0) < ATTENDANCE_SETTINGS_POLICY_VERSION
+          ? DEFAULT_FACE_MATCH_PERCENT
+          : clampFaceMatchPercent(data.minFaceMatchPercent);
+      const normalized: AttendanceFaceSettings = {
+        minFaceMatchPercent: effectivePercent,
+        policyVersion: ATTENDANCE_SETTINGS_POLICY_VERSION,
+        updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : undefined,
+        updatedBy: typeof data.updatedBy === 'string' ? data.updatedBy : undefined,
+      };
+      try {
+        safeSetLocalStorage(ATTENDANCE_SETTINGS_STORAGE_KEY, JSON.stringify(normalized));
+      } catch {
+        // Ignore storage error
       }
-    );
-  } catch {
-    // Ignore listener setup failure
-  }
+      onSync(normalized);
+    })
+    .catch((err) => {
+      if (!cancelled) console.warn('Attendance settings fetch warning:', err);
+    });
 
   return () => {
     if (typeof window !== 'undefined') {

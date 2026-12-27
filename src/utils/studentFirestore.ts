@@ -4,7 +4,6 @@ import {
   doc,
   getDocs,
   limit,
-  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
@@ -638,68 +637,63 @@ export function subscribeToStudentsCollection(
 ): () => void {
   const npsn = resolveTenantNpsn();
   const tenantPath = `schools/${npsn}/${STUDENTS_COLLECTION}`;
-  let checkedFallback = false;
+  let cancelled = false;
+  if (isFirestoreQuotaPaused()) return () => {};
 
-  try {
-    const colRef = tenantCollection(STUDENTS_COLLECTION, npsn);
-    return onSnapshot(
-      query(colRef, limit(1000)),
-      (snapshot) => {
-        if (isDeletingRef.current) return;
-        const list: Student[] = [];
-        snapshot.forEach((docSnap) => {
-          const raw = docSnap.data() as Student;
-          if (raw && (raw.nama || raw.id)) {
-            list.push({ ...raw, id: raw.id || docSnap.id });
-          }
-        });
+  void getDocs(query(tenantCollection(STUDENTS_COLLECTION, npsn), limit(1000)))
+    .then(async (snapshot) => {
+      if (cancelled || isDeletingRef.current) return;
+      const list: Student[] = [];
+      snapshot.forEach((docSnap) => {
+        const raw = docSnap.data() as Student;
+        if (raw && (raw.nama || raw.id)) {
+          list.push({ ...raw, id: raw.id || docSnap.id });
+        }
+      });
 
-        if (list.length > 0) {
-          const sorted = sortStudentsAlphabetically(list);
+      if (list.length > 0) {
+        const sorted = sortStudentsAlphabetically(list);
+        saveStoredStudents(sorted);
+        try {
+          localStorage.setItem('sekolahku_students_seeded', 'true');
+        } catch {}
+        onUpdate(sorted);
+        return;
+      }
+
+      if (!snapshot.metadata?.fromCache) {
+        const bundledData = await readBundledDocOnce<Record<string, any>>(IMMUTABLE_BUNDLE_IDS.STUDENTS, npsn);
+        if (cancelled || isDeletingRef.current) return;
+        const bundledList = extractStudentsFromBundledDoc(bundledData);
+        if (bundledList.length > 0) {
+          const sorted = sortStudentsAlphabetically(bundledList);
           saveStoredStudents(sorted);
-          try {
-            localStorage.setItem('sekolahku_students_seeded', 'true');
-          } catch {}
           onUpdate(sorted);
           return;
         }
-
-        // Jika koleksi terpisah masih kosong saat online, cek fallback sekali ke bundled/students & root legacy
-        if (!snapshot.metadata?.fromCache && !checkedFallback) {
-          checkedFallback = true;
-          void readBundledDocOnce<Record<string, any>>(IMMUTABLE_BUNDLE_IDS.STUDENTS, npsn)
-            .then(async (bundledData) => {
-              const bundledList = extractStudentsFromBundledDoc(bundledData);
-              if (bundledList.length > 0) {
-                const sorted = sortStudentsAlphabetically(bundledList);
-                saveStoredStudents(sorted);
-                onUpdate(sorted);
-                return;
-              }
-              const legacySnap = await getDocs(query(collection(db, STUDENTS_COLLECTION), limit(1000)));
-              const legacyList: Student[] = [];
-              legacySnap.forEach((d) => {
-                const raw = d.data() as Student;
-                if (raw && (raw.nama || raw.id)) {
-                  legacyList.push({ ...raw, id: raw.id || d.id });
-                }
-              });
-              if (legacyList.length > 0) {
-                const sorted = sortStudentsAlphabetically(legacyList);
-                saveStoredStudents(sorted);
-                onUpdate(sorted);
-              }
-            })
-            .catch(() => {});
+        const legacySnap = await getDocs(query(collection(db, STUDENTS_COLLECTION), limit(1000)));
+        if (cancelled || isDeletingRef.current) return;
+        const legacyList: Student[] = [];
+        legacySnap.forEach((d) => {
+          const raw = d.data() as Student;
+          if (raw && (raw.nama || raw.id)) {
+            legacyList.push({ ...raw, id: raw.id || d.id });
+          }
+        });
+        if (legacyList.length > 0) {
+          const sorted = sortStudentsAlphabetically(legacyList);
+          saveStoredStudents(sorted);
+          onUpdate(sorted);
         }
-      },
-      (error) => {
-        logFirestoreError(error, OperationType.LIST, tenantPath);
-        if (onError) onError(error);
       }
-    );
-  } catch (e) {
-    logFirestoreError(e, OperationType.LIST, tenantPath);
-    return () => {};
-  }
+    })
+    .catch((error) => {
+      if (cancelled) return;
+      logFirestoreError(error, OperationType.LIST, tenantPath);
+      if (onError) onError(error);
+    });
+
+  return () => {
+    cancelled = true;
+  };
 }

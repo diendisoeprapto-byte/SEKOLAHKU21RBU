@@ -2,8 +2,8 @@ import {
   collection,
   doc,
   getDoc,
+  getDocs,
   limit,
-  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
@@ -441,60 +441,57 @@ export function subscribeToCpTpRegulerCollection(
     onSubjectsByClass(synced);
   };
 
-  try {
-    const colRef = collection(db, 'schools', npsn, CP_TP_REGULER_COLLECTION);
-    return onSnapshot(
-      query(colRef, limit(800)),
-      (snap) => {
-        const matchingDocs: CpTpRegulerDocPayload[] = [];
-        if (!snap.empty) {
-          snap.forEach((d) => {
-            const data = d.data() as CpTpRegulerDocPayload;
-            if (data && data.subject && doesCpTpDocMatchTerm(data, targetYear, targetSemester)) {
-              matchingDocs.push({ ...data, id: d.id });
-            }
-          });
-        }
-
-        if (matchingDocs.length > 0) {
-          applySplitDocs(matchingDocs);
-          return;
-        }
-
-        if (!snap.metadata?.fromCache && !checkedLegacyBundled && !isCurrentSessionReadOnly()) {
-          checkedLegacyBundled = true;
-          void getDoc(doc(db, 'schools', npsn, 'bundled', IMMUTABLE_BUNDLE_IDS.CP_TP))
-            .then((bundleSnap) => {
-              if (!bundleSnap.exists()) return;
-              const bundleData = bundleSnap.data() as Record<string, any>;
-              const termSeg = makeTermSegment(targetYear, targetSemester);
-              const subjectsByClass = isDefaultTerm
-                ? bundleData?.subjectsByClass
-                : bundleData?.subjectsByTerm?.[termSeg];
-              if (
-                subjectsByClass &&
-                typeof subjectsByClass === 'object' &&
-                Object.keys(subjectsByClass).length > 0
-              ) {
-                const synced = syncSubjectsByClassPerGrade(
-                  subjectsByClass,
-                  targetYear,
-                  targetSemester
-                );
-                runWithoutStorageSync(() => {
-                  saveStoredSubjectsByClassForTerm(synced, targetYear, targetSemester);
-                });
-                onSubjectsByClass(synced);
-              }
-            })
-            .catch(() => {});
-        }
-      },
-      (err) => {
-        console.warn('CP & TP Reguler collection listener warning:', err);
+  let cancelled = false;
+  if (isFirestoreQuotaPaused()) return () => {};
+  const colRef = collection(db, 'schools', npsn, CP_TP_REGULER_COLLECTION);
+  void getDocs(query(colRef, limit(800)))
+    .then(async (snap) => {
+      if (cancelled) return;
+      const matchingDocs: CpTpRegulerDocPayload[] = [];
+      if (!snap.empty) {
+        snap.forEach((d) => {
+          const data = d.data() as CpTpRegulerDocPayload;
+          if (data && data.subject && doesCpTpDocMatchTerm(data, targetYear, targetSemester)) {
+            matchingDocs.push({ ...data, id: d.id });
+          }
+        });
       }
-    );
-  } catch {
-    return () => {};
-  }
+
+      if (matchingDocs.length > 0) {
+        applySplitDocs(matchingDocs);
+        return;
+      }
+
+      if (!snap.metadata?.fromCache && !checkedLegacyBundled && !isCurrentSessionReadOnly()) {
+        checkedLegacyBundled = true;
+        const bundleSnap = await getDoc(doc(db, 'schools', npsn, 'bundled', IMMUTABLE_BUNDLE_IDS.CP_TP));
+        if (cancelled || !bundleSnap.exists()) return;
+        const bundleData = bundleSnap.data() as Record<string, any>;
+        const termSeg = makeTermSegment(targetYear, targetSemester);
+        const subjectsByClass = isDefaultTerm
+          ? bundleData?.subjectsByClass
+          : bundleData?.subjectsByTerm?.[termSeg];
+        if (
+          subjectsByClass &&
+          typeof subjectsByClass === 'object' &&
+          Object.keys(subjectsByClass).length > 0
+        ) {
+          const synced = syncSubjectsByClassPerGrade(
+            subjectsByClass,
+            targetYear,
+            targetSemester
+          );
+          runWithoutStorageSync(() => {
+            saveStoredSubjectsByClassForTerm(synced, targetYear, targetSemester);
+          });
+          onSubjectsByClass(synced);
+        }
+      }
+    })
+    .catch((err) => {
+      if (!cancelled) console.warn('CP & TP Reguler fetch warning:', err);
+    });
+  return () => {
+    cancelled = true;
+  };
 }

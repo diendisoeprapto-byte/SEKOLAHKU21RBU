@@ -117,6 +117,8 @@ import {
   subscribeClassSchedule,
 } from '../../utils/attendanceSchedule';
 import { AttendanceSchedulePanel } from '../AttendanceSchedulePanel';
+import { useSmartPolling } from '../../hooks/useSmartPolling';
+import { RefreshStatusBar } from '../common/RefreshStatusBar';
 
 interface Props {
   students: Student[];
@@ -136,6 +138,7 @@ interface Props {
   activeUser?: ActiveUser;
   schoolNpsn?: string;
   onSaveStudents?: (students: Student[], skipCloudWrite?: boolean) => void;
+  onRefreshAttendanceDate?: (dateKey: string) => Promise<void>;
 }
 
 type CameraDevice = DeviceCameraInfo;
@@ -174,12 +177,28 @@ export const AbsensiTab: React.FC<Props> = ({
   activeUser,
   schoolNpsn,
   onSaveStudents,
+  onRefreshAttendanceDate,
 }) => {
   const activeDate = selectedDate || liveTodayStr;
   const setActiveDate = onChangeDate;
   const [liveClock, setLiveClock] = useState<string>(() => getLocalTimeStr(new Date(), true));
   const [isBatchSaving, setIsBatchSaving] = useState(false);
   const batchSaveSeqRef = useRef<number>(0);
+
+  const {
+    lastUpdated: attendanceLastUpdated,
+    isRefreshing: isRefreshingAttendance,
+    refresh: refreshAttendance,
+  } = useSmartPolling({
+    fetchData: async () => {
+      if (onRefreshAttendanceDate) {
+        await onRefreshAttendanceDate(activeDate);
+      }
+    },
+    intervalMs: 10 * 60 * 1000,
+    enabled: Boolean(onRefreshAttendanceDate),
+    deps: [activeDate],
+  });
 
   useEffect(() => {
     // Pastikan tombol "Tandai Semua Hadir" selalu aktif kembali saat berganti kelas atau tanggal
@@ -2165,6 +2184,16 @@ export const AbsensiTab: React.FC<Props> = ({
             <Clock className="w-3.5 h-3.5 text-emerald-400" />
             <span>{liveClock} WIB</span>
           </div>
+          {onRefreshAttendanceDate && (
+            <RefreshStatusBar
+              onRefresh={refreshAttendance}
+              isRefreshing={isRefreshingAttendance}
+              lastUpdated={attendanceLastUpdated}
+              badgeLabel="Auto-Refresh 10 Menit"
+              badgeTone="emerald"
+              compact
+            />
+          )}
           <button
             type="button"
             onClick={() => onOpenCalendarForDate(activeDate)}

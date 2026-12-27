@@ -1,7 +1,6 @@
 import {
   collection,
   doc,
-  onSnapshot,
   getDoc,
   getDocs,
   deleteField,
@@ -603,77 +602,58 @@ export function subscribeToTeachersCollection(
   onError?: (err: any) => void
 ): () => void {
   const npsn = resolveTenantNpsn();
-  let checkedLegacy = false;
+  let cancelled = false;
+  if (isFirestoreQuotaPaused()) return () => {};
 
-  try {
-    const unsubBundled = onSnapshot(
-      doc(db, 'schools', npsn, 'bundled', IMMUTABLE_BUNDLE_IDS.TEACHERS),
-      (snap) => {
-        if (isDeletingRef.current) return;
-
-        if (!snap.exists()) {
-          if (!snap.metadata?.fromCache && !checkedLegacy) {
-            checkedLegacy = true;
-            void getDocs(query(tenantCollection(TEACHERS_COLLECTION, npsn), limit(100)))
-              .then((legacySnap) => {
-                const list: Teacher[] = [];
-                legacySnap.forEach((docSnap) => {
-                  const data = docSnap.data() as Teacher;
-                  if (data && data.nama) {
-                    list.push({ ...data, id: docSnap.id });
-                  }
-                });
-                if (list.length > 0) {
-                  const sorted = sortTeachersAlphabetically(list);
-                  saveStoredTeachers(sorted);
-                  localStorage.setItem('sekolahku_teachers_seeded', 'true');
-                  onUpdate(sorted);
-                  void safeWriteBundledDoc({
-                    bundleId: IMMUTABLE_BUNDLE_IDS.TEACHERS,
-                    npsn,
-                    guardNonEmptyTarget: sorted,
-                    payload: {
-                      count: sorted.length,
-                      itemsById: buildTeachersBundleItemsMap(sorted),
-                    },
-                    merge: false,
-                  });
-                }
-              })
-              .catch(() => {});
+  void getDoc(doc(db, 'schools', npsn, 'bundled', IMMUTABLE_BUNDLE_IDS.TEACHERS))
+    .then(async (snap) => {
+      if (cancelled || isDeletingRef.current) return;
+      if (!snap.exists()) {
+        if (!snap.metadata?.fromCache) {
+          const legacySnap = await getDocs(query(tenantCollection(TEACHERS_COLLECTION, npsn), limit(100)));
+          if (cancelled || isDeletingRef.current) return;
+          const list: Teacher[] = [];
+          legacySnap.forEach((docSnap) => {
+            const data = docSnap.data() as Teacher;
+            if (data && data.nama) {
+              list.push({ ...data, id: docSnap.id });
+            }
+          });
+          if (list.length > 0) {
+            const sorted = sortTeachersAlphabetically(list);
+            saveStoredTeachers(sorted);
+            localStorage.setItem('sekolahku_teachers_seeded', 'true');
+            onUpdate(sorted);
           }
-          return;
         }
-
-        const data = snap.data() as Record<string, any>;
-        const sorted = extractTeachersFromBundledDoc(data);
-        const hasExplicitEmpty =
-          !snap.metadata?.fromCache &&
-          ((Array.isArray(data.list) && data.list.length === 0) ||
-            (data.itemsById &&
-              typeof data.itemsById === 'object' &&
-              !Array.isArray(data.itemsById) &&
-              Object.keys(data.itemsById).length === 0));
-
-        if (sorted.length > 0 || hasExplicitEmpty) {
-          saveStoredTeachers(sorted);
-          localStorage.setItem('sekolahku_teachers_seeded', 'true');
-          onUpdate(sorted);
-        }
-      },
-      (error) => {
-        console.warn('Realtime bundled teachers listener warning:', error?.message || error);
-        onError?.(error);
+        return;
       }
-    );
 
-    return () => {
-      unsubBundled();
-    };
-  } catch (e) {
-    if (onError) onError(e);
-    return () => {};
-  }
+      const data = snap.data() as Record<string, any>;
+      const sorted = extractTeachersFromBundledDoc(data);
+      const hasExplicitEmpty =
+        !snap.metadata?.fromCache &&
+        ((Array.isArray(data.list) && data.list.length === 0) ||
+          (data.itemsById &&
+            typeof data.itemsById === 'object' &&
+            !Array.isArray(data.itemsById) &&
+            Object.keys(data.itemsById).length === 0));
+
+      if (sorted.length > 0 || hasExplicitEmpty) {
+        saveStoredTeachers(sorted);
+        localStorage.setItem('sekolahku_teachers_seeded', 'true');
+        onUpdate(sorted);
+      }
+    })
+    .catch((error) => {
+      if (cancelled) return;
+      console.warn('Teachers fetch warning:', error?.message || error);
+      onError?.(error);
+    });
+
+  return () => {
+    cancelled = true;
+  };
 }
 
 export function subscribeToUsersCollection(
@@ -681,41 +661,42 @@ export function subscribeToUsersCollection(
   onError?: (err: any) => void
 ): () => void {
   const npsn = resolveTenantNpsn();
-  try {
-    return onSnapshot(
-      doc(db, 'schools', npsn, 'bundled', IMMUTABLE_BUNDLE_IDS.USERS),
-      (snap) => {
-        if (isDeletingRef.current) return;
-        if (!snap.exists()) return;
+  let cancelled = false;
+  if (isFirestoreQuotaPaused()) return () => {};
 
-        const data = snap.data();
-        let usersMap: Record<string, any> = {};
-        let usersList: any[] = [];
+  void getDoc(doc(db, 'schools', npsn, 'bundled', IMMUTABLE_BUNDLE_IDS.USERS))
+    .then((snap) => {
+      if (cancelled || isDeletingRef.current) return;
+      if (!snap.exists()) return;
 
-        if (data.usersById && typeof data.usersById === 'object') {
-          usersMap = { ...data.usersById };
-          usersList = Object.values(usersMap);
-        }
-        if (Array.isArray(data.list)) {
-          usersList = data.list;
-          if (Object.keys(usersMap).length === 0) {
-            data.list.forEach((u: any, idx: number) => {
-              const k = sanitizeBundleSegment(u.id || u.username || u.nip || `u_${idx}`);
-              usersMap[k] = u;
-            });
-          }
-        }
+      const data = snap.data();
+      let usersMap: Record<string, any> = {};
+      let usersList: any[] = [];
 
-        writeImmutableLocalJson(IMMUTABLE_LOCAL_KEYS.USERS, usersMap);
-        onUpdate?.(usersMap, usersList);
-      },
-      (err) => {
-        console.warn('Realtime bundled users listener warning:', err);
-        onError?.(err);
+      if (data.usersById && typeof data.usersById === 'object') {
+        usersMap = { ...data.usersById };
+        usersList = Object.values(usersMap);
       }
-    );
-  } catch (err) {
-    onError?.(err);
-    return () => {};
-  }
+      if (Array.isArray(data.list)) {
+        usersList = data.list;
+        if (Object.keys(usersMap).length === 0) {
+          data.list.forEach((u: any, idx: number) => {
+            const k = sanitizeBundleSegment(u.id || u.username || u.nip || `u_${idx}`);
+            usersMap[k] = u;
+          });
+        }
+      }
+
+      writeImmutableLocalJson(IMMUTABLE_LOCAL_KEYS.USERS, usersMap);
+      onUpdate?.(usersMap, usersList);
+    })
+    .catch((err) => {
+      if (cancelled) return;
+      console.warn('Users fetch warning:', err);
+      onError?.(err);
+    });
+
+  return () => {
+    cancelled = true;
+  };
 }

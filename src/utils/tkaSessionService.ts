@@ -1,7 +1,6 @@
 import {
   doc,
   getDoc,
-  onSnapshot,
   serverTimestamp,
   setDoc,
 } from 'firebase/firestore';
@@ -597,34 +596,37 @@ export function subscribeToTkaSessionConfig(
   const activeNpsn = getActiveSchoolNpsn(npsnOverride);
   onUpdate(getCachedTkaSessionConfig(activeNpsn));
 
-  try {
-    const docRef = doc(
-      db,
-      SCHOOLS_COLLECTION,
-      activeNpsn,
-      TKA_SESSION_SETTINGS_SUBCOLLECTION,
-      TKA_SESSION_CONFIG_DOC_ID
-    );
-    return onSnapshot(
-      docRef,
-      (snap) => {
-        if (snap.exists()) {
+  let cancelled = false;
+  if (!isFirestoreQuotaPaused()) {
+    try {
+      const docRef = doc(
+        db,
+        SCHOOLS_COLLECTION,
+        activeNpsn,
+        TKA_SESSION_SETTINGS_SUBCOLLECTION,
+        TKA_SESSION_CONFIG_DOC_ID
+      );
+      void getDoc(docRef)
+        .then((snap) => {
+          if (cancelled || !snap.exists()) return;
           const sanitized = sanitizeTkaSessionConfig(
             snap.data() as Partial<TkaSessionScheduleConfig>,
             activeNpsn
           );
           cacheTkaSessionConfig(sanitized);
           onUpdate(sanitized);
-        }
-      },
-      (err) => {
-        console.warn('Listener pengaturan sesi TKA error:', err);
-      }
-    );
-  } catch (err) {
-    console.warn('Gagal subscribe pengaturan sesi TKA:', err);
-    return () => {};
+        })
+        .catch((err) => {
+          if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
+          console.warn('Fetch pengaturan sesi TKA error:', err);
+        });
+    } catch (err) {
+      console.warn('Gagal mengambil pengaturan sesi TKA:', err);
+    }
   }
+  return () => {
+    cancelled = true;
+  };
 }
 
 export async function saveTkaSessionsToFirestore(
@@ -710,31 +712,36 @@ export function subscribeToTkaSessionsByDate(
     onUpdate(cached);
   }
 
-  try {
-    const docRef = doc(
-      db,
-      SCHOOLS_COLLECTION,
-      activeNpsn,
-      TKA_SESSIONS_SUBCOLLECTION,
-      dateKey
-    );
-    return onSnapshot(
-      docRef,
-      (snap) => {
-        if (snap.exists()) {
-          const data = snap.data() as TkaSessionsDateDoc;
-          cacheTkaSessionsDoc(data);
-          onUpdate(data);
-        } else {
-          onUpdate(null);
-        }
-      },
-      (err) => {
-        console.warn('Listener sesi TKA error:', err);
-      }
-    );
-  } catch (err) {
-    console.warn('Gagal subscribe daftar sesi TKA:', err);
-    return () => {};
+  let cancelled = false;
+  if (!isFirestoreQuotaPaused()) {
+    try {
+      const docRef = doc(
+        db,
+        SCHOOLS_COLLECTION,
+        activeNpsn,
+        TKA_SESSIONS_SUBCOLLECTION,
+        dateKey
+      );
+      void getDoc(docRef)
+        .then((snap) => {
+          if (cancelled) return;
+          if (snap.exists()) {
+            const data = snap.data() as TkaSessionsDateDoc;
+            cacheTkaSessionsDoc(data);
+            onUpdate(data);
+          } else {
+            onUpdate(null);
+          }
+        })
+        .catch((err) => {
+          if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
+          console.warn('Fetch sesi TKA error:', err);
+        });
+    } catch (err) {
+      console.warn('Gagal mengambil daftar sesi TKA:', err);
+    }
   }
+  return () => {
+    cancelled = true;
+  };
 }

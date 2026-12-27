@@ -2,7 +2,7 @@ import {
   collection,
   deleteDoc,
   doc,
-  onSnapshot,
+  getDocs,
   query,
   serverTimestamp,
   setDoc,
@@ -25,6 +25,8 @@ import {
   guardReadOnlyFirestore,
   handleFirestoreError,
   isFirestoreQuotaPaused,
+  isQuotaExhaustedError,
+  markFirestoreQuotaPaused,
 } from './firebase';
 
 export const STUDENT_INCIDENT_CATEGORIES: StudentIncidentCategory[] = [
@@ -347,46 +349,52 @@ export function subscribeStudentIncidents(
   const colRef = collection(db, 'schools', tenant, 'student_incidents');
   const targetQuery = isParent ? query(colRef, where('visibleToParent', '==', true)) : colRef;
 
-  const unsubscribe = onSnapshot(
-    targetQuery,
-    (snapshot) => {
-      const cloudItems: StudentIncidentRecord[] = [];
-      snapshot.forEach((docSnap) => {
-        const data = docSnap.data() as StudentIncidentRecord;
-        if (data && data.id) {
-          cloudItems.push({
-            ...data,
-            id: docSnap.id,
-            npsn: data.npsn || tenant,
-            visibleToParent: Boolean(data.visibleToParent),
-          });
+  let cancelled = false;
+  if (!isFirestoreQuotaPaused()) {
+    void getDocs(targetQuery)
+      .then((snapshot) => {
+        if (cancelled) return;
+        const cloudItems: StudentIncidentRecord[] = [];
+        snapshot.forEach((docSnap) => {
+          const data = docSnap.data() as StudentIncidentRecord;
+          if (data && data.id) {
+            cloudItems.push({
+              ...data,
+              id: docSnap.id,
+              npsn: data.npsn || tenant,
+              visibleToParent: Boolean(data.visibleToParent),
+            });
+          }
+        });
+
+        if (!isParent) {
+          writeLocalIncidents(tenant, cloudItems);
+          onChange(sortIncidentsDesc(cloudItems));
+        } else {
+          const scoped = filterParentVisibleRecords(cloudItems, childId, childNisn);
+          onChange(sortIncidentsDesc(scoped));
+        }
+      })
+      .catch((error) => {
+        if (isQuotaExhaustedError(error)) markFirestoreQuotaPaused(error);
+        if (cancelled) return;
+        console.error(
+          'Firestore Fetch Error (student_incidents):',
+          JSON.stringify({
+            path,
+            operationType: OperationType.LIST,
+            error: error instanceof Error ? error.message : String(error),
+          })
+        );
+        if (options?.onError) {
+          options.onError(error);
         }
       });
+  }
 
-      if (!isParent) {
-        writeLocalIncidents(tenant, cloudItems);
-        onChange(sortIncidentsDesc(cloudItems));
-      } else {
-        const scoped = filterParentVisibleRecords(cloudItems, childId, childNisn);
-        onChange(sortIncidentsDesc(scoped));
-      }
-    },
-    (error) => {
-      console.error(
-        'Firestore Listener Error (student_incidents):',
-        JSON.stringify({
-          path,
-          operationType: OperationType.LIST,
-          error: error instanceof Error ? error.message : String(error),
-        })
-      );
-      if (options?.onError) {
-        options.onError(error);
-      }
-    }
-  );
-
-  return unsubscribe;
+  return () => {
+    cancelled = true;
+  };
 }
 
 export async function saveStudentIncident(

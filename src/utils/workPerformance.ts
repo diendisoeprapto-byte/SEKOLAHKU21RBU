@@ -3,7 +3,8 @@ import {
   collection,
   deleteDoc,
   doc,
-  onSnapshot,
+  getDoc,
+  getDocs,
   query,
   serverTimestamp,
   setDoc,
@@ -2476,54 +2477,61 @@ export function subscribeWorkActivities(
 
   const colRef = collection(db, SCHOOLS_COLLECTION, safeNpsn, WORK_ACTIVITIES_SUBCOLLECTION);
   const q = query(colRef);
+  let cancelled = false;
 
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const list: WorkActivityRecord[] = [];
-      snapshot.forEach((d) => {
-        const data = d.data() as Partial<WorkActivityRecord>;
-        if (!data || !data.date || !data.aktivitas) return;
-        list.push({
-          id: data.id || d.id,
-          npsn: data.npsn || safeNpsn,
-          userId: data.userId,
-          date: data.date,
-          jenis: data.jenis === 'Umum' ? 'Umum' : 'Utama',
-          sectionType: data.sectionType,
-          jamMulai: data.jamMulai || '07:00',
-          jamSelesai: data.jamSelesai || '08:00',
-          waktuEfektif: Number(data.waktuEfektif) || 0,
-          indikatorId: data.indikatorId,
-          indikatorKinerja: data.indikatorKinerja || '',
-          rawIndicator: data.rawIndicator,
-          aktivitas: data.aktivitas,
-          keterangan: data.keterangan || '',
-          volume: Number(data.volume) || 1,
-          satuanVolume: data.satuanVolume || 'Dokumen',
-          statusValidasi:
-            data.statusValidasi === 'Disetujui' || data.statusValidasi === 'Ditolak'
-              ? data.statusValidasi
-              : 'Belum validasi',
-          rawStatus: data.rawStatus,
-          normalizedStatus: data.normalizedStatus,
-          kode: data.kode || d.id,
-          sourceCode: data.sourceCode || data.kode || d.id,
-          pegawaiNama: data.pegawaiNama,
-          pegawaiNip: data.pegawaiNip,
-          createdBy: data.createdBy,
-          createdAt: data.createdAt || new Date().toISOString(),
-          updatedAt: data.updatedAt || new Date().toISOString(),
+  if (!isFirestoreQuotaPaused()) {
+    void getDocs(q)
+      .then((snapshot) => {
+        if (cancelled) return;
+        const list: WorkActivityRecord[] = [];
+        snapshot.forEach((d) => {
+          const data = d.data() as Partial<WorkActivityRecord>;
+          if (!data || !data.date || !data.aktivitas) return;
+          list.push({
+            id: data.id || d.id,
+            npsn: data.npsn || safeNpsn,
+            userId: data.userId,
+            date: data.date,
+            jenis: data.jenis === 'Umum' ? 'Umum' : 'Utama',
+            sectionType: data.sectionType,
+            jamMulai: data.jamMulai || '07:00',
+            jamSelesai: data.jamSelesai || '08:00',
+            waktuEfektif: Number(data.waktuEfektif) || 0,
+            indikatorId: data.indikatorId,
+            indikatorKinerja: data.indikatorKinerja || '',
+            rawIndicator: data.rawIndicator,
+            aktivitas: data.aktivitas,
+            keterangan: data.keterangan || '',
+            volume: Number(data.volume) || 1,
+            satuanVolume: data.satuanVolume || 'Dokumen',
+            statusValidasi:
+              data.statusValidasi === 'Disetujui' || data.statusValidasi === 'Ditolak'
+                ? data.statusValidasi
+                : 'Belum validasi',
+            rawStatus: data.rawStatus,
+            normalizedStatus: data.normalizedStatus,
+            kode: data.kode || d.id,
+            sourceCode: data.sourceCode || data.kode || d.id,
+            pegawaiNama: data.pegawaiNama,
+            pegawaiNip: data.pegawaiNip,
+            createdBy: data.createdBy,
+            createdAt: data.createdAt || new Date().toISOString(),
+            updatedAt: data.updatedAt || new Date().toISOString(),
+          });
         });
+        list.sort((a, b) => b.date.localeCompare(a.date) || a.jamMulai.localeCompare(b.jamMulai));
+        saveStoredWorkActivitiesLocal(list);
+        onData(list);
+      })
+      .catch((err) => {
+        if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
+        console.warn('[workPerformance] Fetch work_activities warning:', err);
       });
-      list.sort((a, b) => b.date.localeCompare(a.date) || a.jamMulai.localeCompare(b.jamMulai));
-      saveStoredWorkActivitiesLocal(list);
-      onData(list);
-    },
-    (err) => {
-      console.warn('[workPerformance] Snapshot work_activities warning:', err);
-    }
-  );
+  }
+
+  return () => {
+    cancelled = true;
+  };
 }
 
 function stripUndefinedFields<T extends Record<string, any>>(obj: T): Partial<T> {
@@ -2703,55 +2711,62 @@ export function subscribeRenkinIndicators(
     RENKIN_INDICATORS_SUBCOLLECTION,
     String(year)
   );
+  let cancelled = false;
 
-  return onSnapshot(
-    docRef,
-    (snap) => {
-      if (!snap.exists()) {
-        onData(getStoredRenkinIndicatorsLocal(year));
-        return;
-      }
-      const data = snap.data() as Partial<RenkinYearConfigDoc>;
-      const rawIndicators =
-        Array.isArray(data.indicators) && data.indicators.length > 0
-          ? data.indicators
-          : getDefaultRenkinIndicators(year);
+  if (!isFirestoreQuotaPaused()) {
+    void getDoc(docRef)
+      .then((snap) => {
+        if (cancelled) return;
+        if (!snap.exists()) {
+          onData(getStoredRenkinIndicatorsLocal(year));
+          return;
+        }
+        const data = snap.data() as Partial<RenkinYearConfigDoc>;
+        const rawIndicators =
+          Array.isArray(data.indicators) && data.indicators.length > 0
+            ? data.indicators
+            : getDefaultRenkinIndicators(year);
 
-      const needsMigration = shouldReplaceWithUploadedFinalIndicators(
-        rawIndicators,
-        data.schemaVersion
-      );
-      const indicators = needsMigration
-        ? getDefaultRenkinIndicators(year)
-        : rawIndicators;
+        const needsMigration = shouldReplaceWithUploadedFinalIndicators(
+          rawIndicators,
+          data.schemaVersion
+        );
+        const indicators = needsMigration
+          ? getDefaultRenkinIndicators(year)
+          : rawIndicators;
 
-      const normalized: RenkinYearConfigDoc = {
-        year,
-        npsn: safeNpsn,
-        indicators,
-        item1213Mode:
-          data.item1213Mode === 'item12_only' || data.item1213Mode === 'item13_only'
-            ? data.item1213Mode
-            : 'both',
-        schemaVersion: needsMigration
-          ? LATEST_GURU_RENKIN_SCHEMA_VERSION
-          : data.schemaVersion || LATEST_GURU_RENKIN_SCHEMA_VERSION,
-        updatedAt: needsMigration
-          ? new Date().toISOString()
-          : data.updatedAt || new Date().toISOString(),
-        updatedBy: data.updatedBy || 'admin',
-      };
-      try {
-        safeSetLocalStorage(`${LOCAL_RENKIN_CONFIG_PREFIX}${year}`, JSON.stringify(normalized));
-      } catch {
-        // Ignore storage error
-      }
-      onData(normalized);
-    },
-    (err) => {
-      console.warn('[workPerformance] Snapshot renkin_indicators warning:', err);
-    }
-  );
+        const normalized: RenkinYearConfigDoc = {
+          year,
+          npsn: safeNpsn,
+          indicators,
+          item1213Mode:
+            data.item1213Mode === 'item12_only' || data.item1213Mode === 'item13_only'
+              ? data.item1213Mode
+              : 'both',
+          schemaVersion: needsMigration
+            ? LATEST_GURU_RENKIN_SCHEMA_VERSION
+            : data.schemaVersion || LATEST_GURU_RENKIN_SCHEMA_VERSION,
+          updatedAt: needsMigration
+            ? new Date().toISOString()
+            : data.updatedAt || new Date().toISOString(),
+          updatedBy: data.updatedBy || 'admin',
+        };
+        try {
+          safeSetLocalStorage(`${LOCAL_RENKIN_CONFIG_PREFIX}${year}`, JSON.stringify(normalized));
+        } catch {
+          // Ignore storage error
+        }
+        onData(normalized);
+      })
+      .catch((err) => {
+        if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
+        console.warn('[workPerformance] Fetch renkin_indicators warning:', err);
+      });
+  }
+
+  return () => {
+    cancelled = true;
+  };
 }
 
 export async function saveRenkinIndicatorsForYear(params: {
@@ -2836,37 +2851,44 @@ export function subscribeWorkPerformanceProfile(
   onData(getStoredWorkPerformanceProfileLocal(schoolProfile, teachers));
 
   const docRef = doc(db, SCHOOLS_COLLECTION, safeNpsn, 'settings', EKINERJA_PROFILE_SETTING_DOC_ID);
-  return onSnapshot(
-    docRef,
-    (snap) => {
-      if (!snap.exists()) return;
-      const base = buildInitialWorkPerformanceProfile(schoolProfile, teachers);
-      const data = snap.data() as Partial<WorkPerformanceProfileSettings>;
-      const merged: WorkPerformanceProfileSettings = {
-        ...base,
-        ...data,
-        pegawaiNama: data.pegawaiNama || base.pegawaiNama,
-        penilaiNama: data.penilaiNama || base.penilaiNama,
-        unitKerja: data.unitKerja || base.unitKerja,
-        dailyEffectiveMinutes: Number(data.dailyEffectiveMinutes) || 300,
-        includeSaturday: Boolean(data.includeSaturday),
-        item1213Mode:
-          data.item1213Mode === 'item12_only' || data.item1213Mode === 'item13_only'
-            ? data.item1213Mode
-            : 'both',
-        customHolidays: Array.isArray(data.customHolidays) ? data.customHolidays : [],
-      };
-      try {
-        safeSetLocalStorage(LOCAL_EKINERJA_PROFILE_KEY, JSON.stringify(merged));
-      } catch {
-        // Ignore storage error
-      }
-      onData(merged);
-    },
-    (err) => {
-      console.warn('[workPerformance] Snapshot ekinerja_profile warning:', err);
-    }
-  );
+  let cancelled = false;
+
+  if (!isFirestoreQuotaPaused()) {
+    void getDoc(docRef)
+      .then((snap) => {
+        if (cancelled || !snap.exists()) return;
+        const base = buildInitialWorkPerformanceProfile(schoolProfile, teachers);
+        const data = snap.data() as Partial<WorkPerformanceProfileSettings>;
+        const merged: WorkPerformanceProfileSettings = {
+          ...base,
+          ...data,
+          pegawaiNama: data.pegawaiNama || base.pegawaiNama,
+          penilaiNama: data.penilaiNama || base.penilaiNama,
+          unitKerja: data.unitKerja || base.unitKerja,
+          dailyEffectiveMinutes: Number(data.dailyEffectiveMinutes) || 300,
+          includeSaturday: Boolean(data.includeSaturday),
+          item1213Mode:
+            data.item1213Mode === 'item12_only' || data.item1213Mode === 'item13_only'
+              ? data.item1213Mode
+              : 'both',
+          customHolidays: Array.isArray(data.customHolidays) ? data.customHolidays : [],
+        };
+        try {
+          safeSetLocalStorage(LOCAL_EKINERJA_PROFILE_KEY, JSON.stringify(merged));
+        } catch {
+          // Ignore storage error
+        }
+        onData(merged);
+      })
+      .catch((err) => {
+        if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
+        console.warn('[workPerformance] Fetch ekinerja_profile warning:', err);
+      });
+  }
+
+  return () => {
+    cancelled = true;
+  };
 }
 
 export async function saveWorkPerformanceProfile(
@@ -3238,46 +3260,53 @@ export function subscribeBehaviorAssessments(
 
   const colRef = collection(db, SCHOOLS_COLLECTION, safeNpsn, BEHAVIOR_ASSESSMENTS_SUBCOLLECTION);
   const q = query(colRef);
+  let cancelled = false;
 
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const list: BehaviorAssessmentRecord[] = [];
-      snapshot.forEach((d) => {
-        const data = d.data() as Partial<BehaviorAssessmentRecord>;
-        if (!data || !data.teacherName || !data.year || !data.month) return;
-        list.push({
-          id: data.id || d.id,
-          npsn: data.npsn || safeNpsn,
-          year: Number(data.year),
-          month: Number(data.month),
-          teacherId: data.teacherId || d.id,
-          nrk: data.nrk || '',
-          teacherName: data.teacherName,
-          jabatan: data.jabatan || 'GURU AHLI PERTAMA',
-          unitKerja: data.unitKerja || 'SDN RAWA BADAK UTARA 21',
-          ratings: Array.isArray(data.ratings) ? data.ratings : createDefaultBehaviorRatings(2),
-          totalNilai: Number(data.totalNilai) || 0,
-          rataRataNilai: Number(data.rataRataNilai) || 0,
-          predikatPerilaku:
-            data.predikatPerilaku === 'Di atas ekspektasi' ||
-            data.predikatPerilaku === 'Di bawah ekspektasi'
-              ? data.predikatPerilaku
-              : 'Sesuai ekspektasi',
-          catatanPenilai: data.catatanPenilai || '',
-          penilaiNama: data.penilaiNama || 'Darti Isyanti, M.Pd',
-          penilaiNip: data.penilaiNip || '',
-          updatedAt: data.updatedAt || new Date().toISOString(),
-          updatedBy: data.updatedBy || 'Kepala Sekolah',
+  if (!isFirestoreQuotaPaused()) {
+    void getDocs(q)
+      .then((snapshot) => {
+        if (cancelled) return;
+        const list: BehaviorAssessmentRecord[] = [];
+        snapshot.forEach((d) => {
+          const data = d.data() as Partial<BehaviorAssessmentRecord>;
+          if (!data || !data.teacherName || !data.year || !data.month) return;
+          list.push({
+            id: data.id || d.id,
+            npsn: data.npsn || safeNpsn,
+            year: Number(data.year),
+            month: Number(data.month),
+            teacherId: data.teacherId || d.id,
+            nrk: data.nrk || '',
+            teacherName: data.teacherName,
+            jabatan: data.jabatan || 'GURU AHLI PERTAMA',
+            unitKerja: data.unitKerja || 'SDN RAWA BADAK UTARA 21',
+            ratings: Array.isArray(data.ratings) ? data.ratings : createDefaultBehaviorRatings(2),
+            totalNilai: Number(data.totalNilai) || 0,
+            rataRataNilai: Number(data.rataRataNilai) || 0,
+            predikatPerilaku:
+              data.predikatPerilaku === 'Di atas ekspektasi' ||
+              data.predikatPerilaku === 'Di bawah ekspektasi'
+                ? data.predikatPerilaku
+                : 'Sesuai ekspektasi',
+            catatanPenilai: data.catatanPenilai || '',
+            penilaiNama: data.penilaiNama || 'Darti Isyanti, M.Pd',
+            penilaiNip: data.penilaiNip || '',
+            updatedAt: data.updatedAt || new Date().toISOString(),
+            updatedBy: data.updatedBy || 'Kepala Sekolah',
+          });
         });
+        saveStoredBehaviorAssessmentsLocal(list);
+        onData(list);
+      })
+      .catch((err) => {
+        if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
+        console.warn('[workPerformance] Fetch behavior_assessments warning:', err);
       });
-      saveStoredBehaviorAssessmentsLocal(list);
-      onData(list);
-    },
-    (err) => {
-      console.warn('[workPerformance] Snapshot behavior_assessments warning:', err);
-    }
-  );
+  }
+
+  return () => {
+    cancelled = true;
+  };
 }
 
 export async function saveBehaviorAssessment(
@@ -3399,44 +3428,51 @@ export function subscribeIndicatorRealizations(
 
   const colRef = collection(db, SCHOOLS_COLLECTION, safeNpsn, INDICATOR_REALIZATIONS_SUBCOLLECTION);
   const q = query(colRef);
+  let cancelled = false;
 
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const list: IndicatorRealizationRecord[] = [];
-      snapshot.forEach((d) => {
-        const data = d.data() as Partial<IndicatorRealizationRecord>;
-        if (!data || !data.indicatorId || !data.year || !data.month) return;
-        list.push({
-          id: data.id || d.id,
-          npsn: data.npsn || safeNpsn,
-          year: Number(data.year),
-          month: Number(data.month),
-          ...(data.teacherId ? { teacherId: String(data.teacherId) } : {}),
-          ...(data.teacherName ? { teacherName: String(data.teacherName) } : {}),
-          indicatorId: String(data.indicatorId),
-          indicatorTitle: String(data.indicatorTitle || ''),
-          targetBulan: Math.max(0, Number(data.targetBulan) || 0),
-          realisasi: Math.max(0, Number(data.realisasi) || 0),
-          keterangan: data.keterangan || '',
-          ...(data.kepsekVerified !== undefined ? { kepsekVerified: Boolean(data.kepsekVerified) } : {}),
-          ...(data.kepsekRealisasi !== undefined
-            ? { kepsekRealisasi: Math.max(0, Number(data.kepsekRealisasi) || 0) }
-            : {}),
-          ...(data.kepsekVerifiedAt ? { kepsekVerifiedAt: String(data.kepsekVerifiedAt) } : {}),
-          ...(data.kepsekVerifiedBy ? { kepsekVerifiedBy: String(data.kepsekVerifiedBy) } : {}),
-          ...(data.kepsekNote ? { kepsekNote: String(data.kepsekNote) } : {}),
-          updatedAt: data.updatedAt || new Date().toISOString(),
-          updatedBy: data.updatedBy || 'Pegawai',
+  if (!isFirestoreQuotaPaused()) {
+    void getDocs(q)
+      .then((snapshot) => {
+        if (cancelled) return;
+        const list: IndicatorRealizationRecord[] = [];
+        snapshot.forEach((d) => {
+          const data = d.data() as Partial<IndicatorRealizationRecord>;
+          if (!data || !data.indicatorId || !data.year || !data.month) return;
+          list.push({
+            id: data.id || d.id,
+            npsn: data.npsn || safeNpsn,
+            year: Number(data.year),
+            month: Number(data.month),
+            ...(data.teacherId ? { teacherId: String(data.teacherId) } : {}),
+            ...(data.teacherName ? { teacherName: String(data.teacherName) } : {}),
+            indicatorId: String(data.indicatorId),
+            indicatorTitle: String(data.indicatorTitle || ''),
+            targetBulan: Math.max(0, Number(data.targetBulan) || 0),
+            realisasi: Math.max(0, Number(data.realisasi) || 0),
+            keterangan: data.keterangan || '',
+            ...(data.kepsekVerified !== undefined ? { kepsekVerified: Boolean(data.kepsekVerified) } : {}),
+            ...(data.kepsekRealisasi !== undefined
+              ? { kepsekRealisasi: Math.max(0, Number(data.kepsekRealisasi) || 0) }
+              : {}),
+            ...(data.kepsekVerifiedAt ? { kepsekVerifiedAt: String(data.kepsekVerifiedAt) } : {}),
+            ...(data.kepsekVerifiedBy ? { kepsekVerifiedBy: String(data.kepsekVerifiedBy) } : {}),
+            ...(data.kepsekNote ? { kepsekNote: String(data.kepsekNote) } : {}),
+            updatedAt: data.updatedAt || new Date().toISOString(),
+            updatedBy: data.updatedBy || 'Pegawai',
+          });
         });
+        saveStoredIndicatorRealizationsLocal(list);
+        onData(list);
+      })
+      .catch((err) => {
+        if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
+        console.warn('[workPerformance] Fetch indicator_realizations warning:', err);
       });
-      saveStoredIndicatorRealizationsLocal(list);
-      onData(list);
-    },
-    (err) => {
-      console.warn('[workPerformance] Snapshot indicator_realizations warning:', err);
-    }
-  );
+  }
+
+  return () => {
+    cancelled = true;
+  };
 }
 
 export async function saveIndicatorRealization(

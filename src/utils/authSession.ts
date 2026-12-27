@@ -1,4 +1,4 @@
-import { doc, onSnapshot } from 'firebase/firestore';
+import { doc, getDoc } from 'firebase/firestore';
 import { ActiveUser } from '../types';
 import { auth, db } from './firebase';
 import {
@@ -132,28 +132,28 @@ export function setCachedLoginAppearanceUrl(dataUrl: string): void {
 export function subscribeToLoginAppearance(
   onChange: (data: LoginAppearanceDoc | null) => void
 ): () => void {
-  try {
-    return onSnapshot(
-      doc(db, 'settings', 'login_appearance'),
-      (snap) => {
-        if (snap.exists()) {
-          const data = snap.data() as LoginAppearanceDoc;
-          const img = typeof data?.imageDataUrl === 'string' ? data.imageDataUrl : '';
-          setCachedLoginAppearanceUrl(img);
-          onChange({ ...data, imageDataUrl: img });
-        } else {
-          setCachedLoginAppearanceUrl('');
-          onChange(null);
-        }
-      },
-      () => {
-        const cached = getCachedLoginAppearanceUrl();
-        onChange(cached ? { imageDataUrl: cached } : null);
+  let cancelled = false;
+  void getDoc(doc(db, 'settings', 'login_appearance'))
+    .then((snap) => {
+      if (cancelled) return;
+      if (snap.exists()) {
+        const data = snap.data() as LoginAppearanceDoc;
+        const img = typeof data?.imageDataUrl === 'string' ? data.imageDataUrl : '';
+        setCachedLoginAppearanceUrl(img);
+        onChange({ ...data, imageDataUrl: img });
+      } else {
+        setCachedLoginAppearanceUrl('');
+        onChange(null);
       }
-    );
-  } catch {
-    return () => {};
-  }
+    })
+    .catch(() => {
+      if (cancelled) return;
+      const cached = getCachedLoginAppearanceUrl();
+      onChange(cached ? { imageDataUrl: cached } : null);
+    });
+  return () => {
+    cancelled = true;
+  };
 }
 
 export function getLocalAdminLockout(): AdminLockoutState {
@@ -194,32 +194,32 @@ export function clearLocalAdminLockout(): void {
 export function subscribeToAdminCredentials(
   onChange: (data: AdminCredentialsDoc | null) => void
 ): () => void {
-  try {
-    return onSnapshot(
-      doc(db, 'settings', 'admin_credentials'),
-      (snap) => {
-        if (snap.exists()) {
-          const data = snap.data() as AdminCredentialsDoc;
-          try {
-            window.localStorage.setItem(ADMIN_CREDENTIAL_CACHE_KEY, JSON.stringify(data));
-          } catch {
-            // ignore
-          }
-          onChange(data);
-        } else {
-          onChange(null);
-        }
-      },
-      () => {
+  let cancelled = false;
+  void getDoc(doc(db, 'settings', 'admin_credentials'))
+    .then((snap) => {
+      if (cancelled) return;
+      if (snap.exists()) {
+        const data = snap.data() as AdminCredentialsDoc;
         try {
-          const raw = window.localStorage.getItem(ADMIN_CREDENTIAL_CACHE_KEY);
-          onChange(raw ? (JSON.parse(raw) as AdminCredentialsDoc) : null);
+          window.localStorage.setItem(ADMIN_CREDENTIAL_CACHE_KEY, JSON.stringify(data));
         } catch {
-          onChange(null);
+          // ignore
         }
+        onChange(data);
+      } else {
+        onChange(null);
       }
-    );
-  } catch {
-    return () => {};
-  }
+    })
+    .catch(() => {
+      if (cancelled) return;
+      try {
+        const raw = window.localStorage.getItem(ADMIN_CREDENTIAL_CACHE_KEY);
+        onChange(raw ? (JSON.parse(raw) as AdminCredentialsDoc) : null);
+      } catch {
+        onChange(null);
+      }
+    });
+  return () => {
+    cancelled = true;
+  };
 }

@@ -2,7 +2,6 @@ import {
   deleteField,
   doc,
   getDoc,
-  onSnapshot,
   serverTimestamp,
   setDoc,
   Unsubscribe,
@@ -499,24 +498,19 @@ export function subscribeToBundledDoc<T = Record<string, any>>(params: {
   onError?: (err: unknown) => void;
 }): Unsubscribe {
   const tenant = resolveTenantNpsn(params.npsn);
-  try {
-    return onSnapshot(
-      doc(db, 'schools', tenant, 'bundled', params.bundleId),
-      (snap) => {
-        if (isDeletingRef.current) {
-          // Abaikan snapshot server sementara selama aksi hapus lokal berlangsung
-          return;
-        }
-        if (snap.exists()) {
-          params.onData(snap.data() as T, { fromCache: Boolean(snap.metadata?.fromCache) });
-        }
-      },
-      (err) => {
-        params.onError?.(err);
+  let cancelled = false;
+  if (isFirestoreQuotaPaused()) return () => {};
+  void getDoc(doc(db, 'schools', tenant, 'bundled', params.bundleId))
+    .then((snap) => {
+      if (cancelled || isDeletingRef.current) return;
+      if (snap.exists()) {
+        params.onData(snap.data() as T, { fromCache: Boolean(snap.metadata?.fromCache) });
       }
-    );
-  } catch (err) {
-    params.onError?.(err);
-    return () => {};
-  }
+    })
+    .catch((err) => {
+      if (!cancelled) params.onError?.(err);
+    });
+  return () => {
+    cancelled = true;
+  };
 }

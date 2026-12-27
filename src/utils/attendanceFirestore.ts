@@ -2,7 +2,6 @@ import {
   collection,
   doc,
   writeBatch,
-  onSnapshot,
   setDoc,
   deleteField,
   serverTimestamp,
@@ -791,124 +790,151 @@ export function subscribeToAttendanceCollection(
     onUpdate(overlaid, { empty: isEmpty, fromCache });
   };
 
-  try {
-    const bundleRef = doc(db, 'schools', npsn, 'bundled', IMMUTABLE_BUNDLE_IDS.ATTENDANCE);
-    const dailyQuery = query(
-      collection(db, 'schools', npsn, 'bundled'),
-      where('bundleType', '==', 'attendance_day'),
-      limit(400)
-    );
+  let cancelled = false;
+  if (isFirestoreQuotaPaused()) return () => {};
 
-    const unsubLegacy = onSnapshot(
-      bundleRef,
-      (snap) => {
-        const fromCache = Boolean(snap.metadata?.fromCache);
-        if (!fromCache && snap.exists()) {
-          recordFirestoreReads(1);
+  const bundleRef = doc(db, 'schools', npsn, 'bundled', IMMUTABLE_BUNDLE_IDS.ATTENDANCE);
+  const dailyQuery = query(
+    collection(db, 'schools', npsn, 'bundled'),
+    where('bundleType', '==', 'attendance_day'),
+    limit(400)
+  );
+
+  void Promise.all([
+    getDoc(bundleRef).catch((error) => {
+      if (isQuotaExhaustedError(error)) markFirestoreQuotaPaused(error);
+      const msg = String((error as any)?.message || error).toLowerCase();
+      if (msg.includes('offline') || msg.includes('client is offline')) {
+        notifyCloudSyncState('offline');
+      } else {
+        console.warn('Fetch bundled attendance info:', error);
+      }
+      if (onError) onError(error);
+      return null;
+    }),
+    getDocs(dailyQuery).catch((error) => {
+      console.warn('Attendance daily fetch warning:', error);
+      return null;
+    }),
+  ]).then(async ([bundleSnap, dailySnap]) => {
+    if (cancelled) return;
+    let combinedFromCache = true;
+
+    if (bundleSnap) {
+      const fromCache = Boolean(bundleSnap.metadata?.fromCache);
+      combinedFromCache = combinedFromCache && fromCache;
+      if (!fromCache && bundleSnap.exists()) recordFirestoreReads(1);
+      const data = bundleSnap.exists() ? (bundleSnap.data() as Record<string, any>) : null;
+      if (data && data.scanByDate && typeof data.scanByDate === 'object') {
+        hasLegacyScanBucket = true;
+        legacyBundleDateKeys.clear();
+        legacyMap = extractAttendanceMapFromScanByDate(data.scanByDate);
+      }
+    }
+
+    if (dailySnap) {
+      const fromCache = Boolean(dailySnap.metadata?.fromCache);
+      combinedFromCache = combinedFromCache && fromCache;
+      if (!fromCache && dailySnap.size > 0) recordFirestoreReads(dailySnap.size);
+      const nextDaily: Record<string, AttendanceRecordItem> = {};
+      dailySnap.forEach((docSnap) => {
+        const d = docSnap.data() as Record<string, any>;
+        const dk = String(d?.dateKey || docSnap.id.replace(ATTENDANCE_DAY_PREFIX, '')).trim();
+        if (dk && d?.students && typeof d.students === 'object') {
+          Object.assign(nextDaily, extractAttendanceMapFromStudentsBucket(dk, d.students));
         }
-        const data = snap.exists() ? (snap.data() as Record<string, any>) : null;
-        if (data && data.scanByDate && typeof data.scanByDate === 'object') {
+      });
+      dailyMap = nextDaily;
+      if (!dailySnap.empty) hasDailyDocs = true;
+    }
+
+    if (!hasDailyDocs && !hasLegacyScanBucket && !checkedLegacy && !combinedFromCache) {
+      checkedLegacy = true;
+      try {
+        const legacySnap = await getDocs(query(tenantCollection(ATTENDANCE_COLLECTION, npsn), limit(1200)));
+        if (cancelled) return;
+        if (!legacySnap.empty) {
+          const colMap: Record<string, AttendanceRecordItem> = {};
+          const colArr: AttendanceRecordItem[] = [];
+          legacySnap.forEach((docSnap) => {
+            const d = docSnap.data() as AttendanceRecordItem;
+            const key = d.date && d.studentId ? `${d.date}_${d.studentId}` : docSnap.id;
+            const rec: AttendanceRecordItem = {
+              id: docSnap.id,
+              studentId: d.studentId,
+              date: d.date,
+              status: d.status,
+              time: d.time || '07:00',
+              ...(d.updatedAt ? { updatedAt: d.updatedAt } : {}),
+            };
+            colMap[key] = rec;
+            colArr.push(rec);
+          });
+          legacyMap = colMap;
           hasLegacyScanBucket = true;
-          legacyBundleDateKeys.clear();
-          legacyMap = extractAttendanceMapFromScanByDate(data.scanByDate);
-          emitCombined(fromCache);
-          return;
+          if (colArr.length > 0 && !isCurrentSessionReadOnly()) {
+            void commitAttendanceUpsertToBundle(colArr);
+          }
         }
-
-        if (!hasDailyDocs && !fromCache && !checkedLegacy) {
-          checkedLegacy = true;
-          void getDocs(query(tenantCollection(ATTENDANCE_COLLECTION, npsn), limit(1200)))
-            .then((legacySnap) => {
-              if (legacySnap.empty) {
-                const overlaid = applyPendingAttendanceOverlay({ ...dailyMap });
-                onUpdate(overlaid, { empty: Object.keys(overlaid).length === 0, fromCache: false });
-                return;
-              }
-              const colMap: Record<string, AttendanceRecordItem> = {};
-              const colArr: AttendanceRecordItem[] = [];
-              legacySnap.forEach((docSnap) => {
-                const d = docSnap.data() as AttendanceRecordItem;
-                const key = d.date && d.studentId ? `${d.date}_${d.studentId}` : docSnap.id;
-                const rec: AttendanceRecordItem = {
-                  id: docSnap.id,
-                  studentId: d.studentId,
-                  date: d.date,
-                  status: d.status,
-                  time: d.time || '07:00',
-                  ...(d.updatedAt ? { updatedAt: d.updatedAt } : {}),
-                };
-                colMap[key] = rec;
-                colArr.push(rec);
-              });
-              legacyMap = colMap;
-              hasLegacyScanBucket = true;
-              emitCombined(false);
-              if (colArr.length > 0 && !isCurrentSessionReadOnly()) {
-                void commitAttendanceUpsertToBundle(colArr);
-              }
-            })
-            .catch(() => {});
-        }
-      },
-      (error) => {
-        if (isQuotaExhaustedError(error)) {
-          markFirestoreQuotaPaused(error);
-        }
-        const msg = String((error as any)?.message || error).toLowerCase();
-        if (msg.includes('offline') || msg.includes('client is offline')) {
-          notifyCloudSyncState('offline');
-        } else {
-          console.warn('Listener onSnapshot bundled attendance info:', error);
-        }
-        if (onError) onError(error);
+      } catch {
+        // ignore fallback read error
       }
-    );
+    }
 
-    const dailyBucketsByDate: Record<string, Record<string, AttendanceRecordItem>> = {};
-    const unsubDaily = onSnapshot(
-      dailyQuery,
-      (snap) => {
-        const fromCache = Boolean(snap.metadata?.fromCache);
-        const changes = snap.docChanges();
-        if (!fromCache && changes.length > 0) {
-          recordFirestoreReads(changes.length);
-        }
-        if (changes.length > 0) {
-          changes.forEach((change) => {
-            const d = change.doc.data() as Record<string, any>;
-            const dk = String(d?.dateKey || change.doc.id.replace(ATTENDANCE_DAY_PREFIX, '')).trim();
-            if (!dk) return;
-            if (change.type === 'removed') {
-              delete dailyBucketsByDate[dk];
-            } else if (d?.students && typeof d.students === 'object') {
-              dailyBucketsByDate[dk] = extractAttendanceMapFromStudentsBucket(dk, d.students);
-            }
-          });
-          const nextDaily: Record<string, AttendanceRecordItem> = {};
-          Object.values(dailyBucketsByDate).forEach((bucket) => {
-            Object.assign(nextDaily, bucket);
-          });
-          dailyMap = nextDaily;
-        }
-        if (!snap.empty) {
-          hasDailyDocs = true;
-        }
-        if (hasDailyDocs || hasLegacyScanBucket) {
-          emitCombined(fromCache && lastFromCache);
-        }
-      },
-      (error) => {
-        console.warn('Attendance daily listener warning:', error);
+    emitCombined(combinedFromCache);
+  });
+
+  return () => {
+    cancelled = true;
+  };
+}
+
+/**
+ * Mengambil absensi 1 tanggal spesifik (hemat kuota read untuk Smart Polling layar Absensi).
+ */
+export async function fetchAttendanceByDate(
+  dateKey: string
+): Promise<Record<string, AttendanceRecordItem>> {
+  const cleanDate = String(dateKey || '').trim();
+  if (!cleanDate || isFirestoreQuotaPaused()) return {};
+  const npsn = resolveTenantNpsn();
+  try {
+    const dayRef = doc(db, 'schools', npsn, 'bundled', `${ATTENDANCE_DAY_PREFIX}${cleanDate}`);
+    const snap = await getDoc(dayRef);
+    if (!snap.metadata?.fromCache && snap.exists()) {
+      recordFirestoreReads(1);
+    }
+    if (snap.exists()) {
+      const d = snap.data() as Record<string, any>;
+      if (d?.students && typeof d.students === 'object') {
+        return extractAttendanceMapFromStudentsBucket(cleanDate, d.students);
       }
+    }
+    // Fallback query ketat where('date', '==', cleanDate)
+    const legacySnap = await getDocs(
+      query(tenantCollection(ATTENDANCE_COLLECTION, npsn), where('date', '==', cleanDate))
     );
-
-    return () => {
-      unsubLegacy();
-      unsubDaily();
-    };
-  } catch (e) {
-    console.error('Gagal mendaftarkan listener attendance:', e);
-    return () => {};
+    if (!legacySnap.metadata?.fromCache && legacySnap.size > 0) {
+      recordFirestoreReads(legacySnap.size);
+    }
+    const result: Record<string, AttendanceRecordItem> = {};
+    legacySnap.forEach((docSnap) => {
+      const d = docSnap.data() as AttendanceRecordItem;
+      const key = d.date && d.studentId ? `${d.date}_${d.studentId}` : docSnap.id;
+      result[key] = {
+        id: docSnap.id,
+        studentId: d.studentId,
+        date: d.date || cleanDate,
+        status: d.status,
+        time: d.time || '07:00',
+        ...(d.updatedAt ? { updatedAt: d.updatedAt } : {}),
+      };
+    });
+    return result;
+  } catch (err) {
+    if (isQuotaExhaustedError(err)) markFirestoreQuotaPaused(err);
+    console.warn('fetchAttendanceByDate warning:', err);
+    return {};
   }
 }
 
@@ -961,23 +987,23 @@ export async function fetchKaldikFromFirestore(): Promise<KaldikDay[] | null> {
 export function subscribeToKaldikDoc(
   onUpdate: (days: KaldikDay[]) => void
 ): () => void {
-  try {
-    const docRef = tenantDoc(KALDIK_DOC_COLLECTION, KALDIK_DOC_ID);
-    return onSnapshot(
-      docRef,
-      (snap) => {
-        if (snap.exists()) {
-          const data = snap.data() as { days?: KaldikDay[] };
-          if (Array.isArray(data.days)) {
-            onUpdate(data.days);
-          }
+  let cancelled = false;
+  if (isFirestoreQuotaPaused()) return () => {};
+  void getDoc(tenantDoc(KALDIK_DOC_COLLECTION, KALDIK_DOC_ID))
+    .then((snap) => {
+      if (cancelled) return;
+      if (!snap.metadata?.fromCache && snap.exists()) recordFirestoreReads(1);
+      if (snap.exists()) {
+        const data = snap.data() as { days?: KaldikDay[] };
+        if (Array.isArray(data.days)) {
+          onUpdate(data.days);
         }
-      },
-      (err) => {
-        console.warn('Kaldik listener warning:', err);
       }
-    );
-  } catch {
-    return () => {};
-  }
+    })
+    .catch((err) => {
+      if (!cancelled) console.warn('Kaldik fetch warning:', err);
+    });
+  return () => {
+    cancelled = true;
+  };
 }

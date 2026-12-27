@@ -1,4 +1,4 @@
-import { doc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
+import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { Student } from '../types';
 import {
   db,
@@ -135,28 +135,26 @@ export const saveNotificationConfig = (
 export const subscribeNotificationConfigFromCloud = (
   onSync: (config: AttendanceNotificationConfig) => void
 ): (() => void) => {
-  try {
-    const unsub = onSnapshot(
-      doc(db, NOTIF_FIRESTORE_COLLECTION, NOTIF_CONFIG_DOC),
-      (snap) => {
-        if (!snap.exists()) return;
-        const data = snap.data() as { config?: Partial<AttendanceNotificationConfig> } | undefined;
-        if (!data?.config || typeof data.config !== 'object') return;
-        const merged: AttendanceNotificationConfig = {
-          ...DEFAULT_NOTIFICATION_CONFIG,
-          ...data.config,
-        };
-        saveNotificationConfig(merged, { skipCloudWrite: true });
-        onSync(merged);
-      },
-      (err) => {
-        console.warn('Notification config listener warning:', err);
-      }
-    );
-    return unsub;
-  } catch {
-    return () => {};
-  }
+  let cancelled = false;
+  if (isFirestoreQuotaPaused()) return () => {};
+  void getDoc(doc(db, NOTIF_FIRESTORE_COLLECTION, NOTIF_CONFIG_DOC))
+    .then((snap) => {
+      if (cancelled || !snap.exists()) return;
+      const data = snap.data() as { config?: Partial<AttendanceNotificationConfig> } | undefined;
+      if (!data?.config || typeof data.config !== 'object') return;
+      const merged: AttendanceNotificationConfig = {
+        ...DEFAULT_NOTIFICATION_CONFIG,
+        ...data.config,
+      };
+      saveNotificationConfig(merged, { skipCloudWrite: true });
+      onSync(merged);
+    })
+    .catch((err) => {
+      if (!cancelled) console.warn('Notification config fetch warning:', err);
+    });
+  return () => {
+    cancelled = true;
+  };
 };
 
 export const getStoredNotificationLogs = (): AttendanceNotificationLog[] => {
@@ -203,38 +201,36 @@ export const saveNotificationLogs = (
 export const subscribeNotificationLogsFromCloud = (
   onSync: (logs: AttendanceNotificationLog[]) => void
 ): (() => void) => {
-  try {
-    const unsub = onSnapshot(
-      doc(db, NOTIF_FIRESTORE_COLLECTION, NOTIF_LOGS_DOC),
-      (snap) => {
-        if (!snap.exists()) return;
-        const data = snap.data() as { logs?: AttendanceNotificationLog[] } | undefined;
-        if (!Array.isArray(data?.logs)) return;
+  let cancelled = false;
+  if (isFirestoreQuotaPaused()) return () => {};
+  void getDoc(doc(db, NOTIF_FIRESTORE_COLLECTION, NOTIF_LOGS_DOC))
+    .then((snap) => {
+      if (cancelled || !snap.exists()) return;
+      const data = snap.data() as { logs?: AttendanceNotificationLog[] } | undefined;
+      if (!Array.isArray(data?.logs)) return;
 
-        const local = getStoredNotificationLogs();
-        const byId = new Map<string, AttendanceNotificationLog>();
-        [...data.logs, ...local].forEach((item) => {
-          if (!item || !item.id) return;
-          const prev = byId.get(item.id);
-          if (!prev || new Date(item.createdAt).getTime() >= new Date(prev.createdAt).getTime()) {
-            byId.set(item.id, item);
-          }
-        });
-        const merged = Array.from(byId.values())
-          .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
-          .slice(0, MAX_STORED_LOGS);
+      const local = getStoredNotificationLogs();
+      const byId = new Map<string, AttendanceNotificationLog>();
+      [...data.logs, ...local].forEach((item) => {
+        if (!item || !item.id) return;
+        const prev = byId.get(item.id);
+        if (!prev || new Date(item.createdAt).getTime() >= new Date(prev.createdAt).getTime()) {
+          byId.set(item.id, item);
+        }
+      });
+      const merged = Array.from(byId.values())
+        .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+        .slice(0, MAX_STORED_LOGS);
 
-        saveNotificationLogs(merged, { skipCloudWrite: true });
-        onSync(merged);
-      },
-      (err) => {
-        console.warn('Notification logs listener warning:', err);
-      }
-    );
-    return unsub;
-  } catch {
-    return () => {};
-  }
+      saveNotificationLogs(merged, { skipCloudWrite: true });
+      onSync(merged);
+    })
+    .catch((err) => {
+      if (!cancelled) console.warn('Notification logs fetch warning:', err);
+    });
+  return () => {
+    cancelled = true;
+  };
 };
 
 const escapeHtml = (val: string): string =>

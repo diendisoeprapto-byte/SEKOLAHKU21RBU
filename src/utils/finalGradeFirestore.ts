@@ -2,7 +2,6 @@ import {
   doc,
   getDoc,
   setDoc,
-  onSnapshot,
   serverTimestamp,
   collection,
   getDocs,
@@ -914,28 +913,25 @@ export function subscribeFinalGradeLock(
   onChange: (lock: FinalGradeLockDoc) => void
 ): () => void {
   const tenant = getActiveSchoolNpsn(npsn);
-  try {
-    const ref = doc(db, 'schools', tenant, 'settings', getFinalGradeLockDocId(tenant));
-    const unsub = onSnapshot(
-      ref,
-      (snap) => {
-        if (snap.exists()) {
-          const data = snap.data() as FinalGradeLockDoc;
-          onChange({
-            isLocked: Boolean(data.isLocked),
-            updatedBy: data.updatedBy || '',
-            updatedAt: data.updatedAt || '',
-          });
-        }
-      },
-      (err) => {
-        console.warn('Final grade lock snapshot warning:', err);
-      }
-    );
-    return unsub;
-  } catch {
-    return () => {};
-  }
+  let cancelled = false;
+  if (isFirestoreQuotaPaused()) return () => {};
+  const ref = doc(db, 'schools', tenant, 'settings', getFinalGradeLockDocId(tenant));
+  void getDoc(ref)
+    .then((snap) => {
+      if (cancelled || !snap.exists()) return;
+      const data = snap.data() as FinalGradeLockDoc;
+      onChange({
+        isLocked: Boolean(data.isLocked),
+        updatedBy: data.updatedBy || '',
+        updatedAt: data.updatedAt || '',
+      });
+    })
+    .catch((err) => {
+      if (!cancelled) console.warn('Final grade lock fetch warning:', err);
+    });
+  return () => {
+    cancelled = true;
+  };
 }
 
 export function subscribeToFinalGradeBundle(params: {
@@ -986,110 +982,90 @@ export function subscribeToFinalGradeBundle(params: {
     params.onUpdate(result);
   };
 
-  const unsubs: Array<() => void> = [];
+  let cancelled = false;
+  if (isFirestoreQuotaPaused()) return () => {};
 
-  try {
-    if (params.subjectId) {
-      const subjectDocId = getFinalGradeSubjectDocId(
-        params.academicYear,
-        params.semester,
-        params.className,
-        params.subjectId
-      );
-      unsubs.push(
-        onSnapshot(
-          doc(db, 'schools', tenant, 'final_grades', subjectDocId),
-          (snap) => {
-            if (!snap.exists()) return;
-            const { result, localAll } = readLocalFiltered();
-            const changed = extractSplitFinalGradeDocIntoMap(
-              snap.data(),
-              snap.id,
+  if (params.subjectId) {
+    const subjectDocId = getFinalGradeSubjectDocId(
+      params.academicYear,
+      params.semester,
+      params.className,
+      params.subjectId
+    );
+    void getDoc(doc(db, 'schools', tenant, 'final_grades', subjectDocId))
+      .then((snap) => {
+        if (cancelled || !snap.exists()) return;
+        const { result, localAll } = readLocalFiltered();
+        const changed = extractSplitFinalGradeDocIntoMap(
+          snap.data(),
+          snap.id,
+          {
+            academicYear: params.academicYear,
+            semester: params.semester,
+            className: params.className,
+            subjectId: params.subjectId,
+          },
+          result,
+          localAll
+        );
+        if (changed) persistLocalAndEmit(localAll, result);
+      })
+      .catch(() => {});
+  } else {
+    const splitQ = query(
+      collection(db, 'schools', tenant, 'final_grades'),
+      where('className', '==', params.className),
+      limit(250)
+    );
+    void getDocs(splitQ)
+      .then((snap) => {
+        if (cancelled || snap.empty) return;
+        const { result, localAll } = readLocalFiltered();
+        let changed = false;
+        snap.forEach((d) => {
+          if (
+            extractSplitFinalGradeDocIntoMap(
+              d.data(),
+              d.id,
               {
                 academicYear: params.academicYear,
                 semester: params.semester,
                 className: params.className,
-                subjectId: params.subjectId,
               },
               result,
               localAll
-            );
-            if (changed) persistLocalAndEmit(localAll, result);
-          },
-          () => {}
-        )
-      );
-    } else {
-      const splitQ = query(
-        collection(db, 'schools', tenant, 'final_grades'),
-        where('className', '==', params.className),
-        limit(250)
-      );
-      unsubs.push(
-        onSnapshot(
-          splitQ,
-          (snap) => {
-            if (snap.empty) return;
-            const { result, localAll } = readLocalFiltered();
-            let changed = false;
-            snap.forEach((d) => {
-              if (
-                extractSplitFinalGradeDocIntoMap(
-                  d.data(),
-                  d.id,
-                  {
-                    academicYear: params.academicYear,
-                    semester: params.semester,
-                    className: params.className,
-                  },
-                  result,
-                  localAll
-                )
-              ) {
-                changed = true;
-              }
-            });
-            if (changed) persistLocalAndEmit(localAll, result);
-          },
-          () => {}
-        )
-      );
-    }
-
-    // Tetap dengarkan dokumen bundled lama untuk kompatibilitas migrasi satu arah
-    const bundleDocId = getFinalGradeBundleDocId(params.className, params.semester);
-    unsubs.push(
-      onSnapshot(
-        doc(db, 'schools', tenant, 'bundled', bundleDocId),
-        (snap) => {
-          if (!snap.exists()) return;
-          const { result, localAll } = readLocalFiltered();
-          const changed = extractBundledGradesIntoMap(
-            snap.data(),
-            {
-              academicYear: params.academicYear,
-              semester: params.semester,
-              className: params.className,
-              subjectId: params.subjectId,
-            },
-            result,
-            localAll
-          );
-          if (changed) persistLocalAndEmit(localAll, result);
-        },
-        () => {}
-      )
-    );
-  } catch {
-    // ignore listener errors
+            )
+          ) {
+            changed = true;
+          }
+        });
+        if (changed) persistLocalAndEmit(localAll, result);
+      })
+      .catch(() => {});
   }
 
+  const bundleDocId = getFinalGradeBundleDocId(params.className, params.semester);
+  void getDoc(doc(db, 'schools', tenant, 'bundled', bundleDocId))
+    .then((snap) => {
+      if (cancelled || !snap.exists()) return;
+      const { result, localAll } = readLocalFiltered();
+      const changed = extractBundledGradesIntoMap(
+        snap.data(),
+        {
+          academicYear: params.academicYear,
+          semester: params.semester,
+          className: params.className,
+          subjectId: params.subjectId,
+        },
+        result,
+        localAll
+      );
+      if (changed) persistLocalAndEmit(localAll, result);
+    })
+    .catch(() => {});
+
   return () => {
-    unsubs.forEach((u) => {
-      try {
-        u();
-      } catch {}
-    });
+    cancelled = true;
   };
 }
 
